@@ -270,6 +270,51 @@ Steps 1 to 4 plus streaming: the complete tool module, the client module in both
 non-streaming and streaming form, and the agent module features (loop, events, builder,
 `run` and `run_stream`). Retry, memory, config and workflow follow after it.
 
+### North star
+
+Tati grows toward the level of the Strands Agents Rust SDK (a small core crate plus a
+harness crate on top), built for local models. Take its architecture, not its cloud
+features: Bedrock, Cedar and heavy telemetry stay out of the core and arrive only as
+optional features or separate crates. Local models change the priorities: tool-call
+fallback and repair, grammar or JSON-schema constrained output, context-window management,
+single-GPU request limits and on-disk sessions come early.
+
+| Milestone | Scope |
+| --- | --- |
+| 1 | Message, client (stream and non-stream), tool module, agent loop, events |
+| 2 | Local-model robustness: retry, tool-call fallback and repair, constrained output, context management |
+| 3 | Harness layer: hooks, sessions, memory, `as_tool`, multi-agent; then workflow |
+
+Strands is a read-only reference clone outside this repo (see `AGENTS.md`). Milestone 1 keeps
+the event enum non-exhaustive, `ChatModel` and `Tool` object-safe, usage and history on the
+run context, and `response_format` plus an `extra` map on `ChatRequest`, so 2 and 3 need no
+rewrite. Live tests use the local Ollama and `llama-server`, driven by environment
+variables and skipped when unset.
+
+### Lessons from Strands and agentbyte's gaps (Milestone 1)
+
+Read from the Strands Rust SDK (read-only reference) and checked against agentbyte; the
+agentbyte side is recorded in agentbyte's `docs/gaps/`.
+
+- **`FinishReason`** is a non-exhaustive enum with an `Other(String)` fallback. Framework
+  reasons (end of turn, tool use, max tokens, cancelled, iteration limit, context window
+  exceeded) stay separate from raw provider values. Agentbyte mixes both in one string.
+- **`ModelError::ContextOverflow`** next to `RateLimit`. Errors are classified from HTTP
+  status, error code and message text, verified against real Ollama and `llama-server` output.
+- **Tool isolation:** each call runs on its own task; a panic or error becomes an error
+  `ToolOutput`, and dropping the stream aborts calls in flight. `ToolError` converts from any
+  `std::error::Error`, and the model sees `Error: <message>`.
+- **Cancellation** ends the run with `FinishReason::Cancelled` and an optional final message;
+  an option lets the current tool batch finish first.
+- **Schema normalization** (no `$schema`, handled `$defs`, `additionalProperties: false`) in
+  one shared function, so strict local servers accept derived schemas.
+- **Streaming** uses granular events (message start, content start, delta, stop, usage
+  metadata, message stop with finish reason), including reasoning deltas. `Message::Assistant`
+  gains an optional `reasoning` field for thinking models.
+- **`testing::MockModel`** is a public scripted `ChatModel` that replays turns, tool calls,
+  reasoning, usage and errors and records every request. It is a helper for users and for
+  fast loop tests, not a test seam; seam 1 stays the stub HTTP server.
+
 ### Educational docs
 
 Like agentbyte, each part ships with a guide that explains its internals for readers of the
