@@ -19,7 +19,7 @@ weaves models, tools, agents and workflows into intelligent systems.
 
 - Library code: `src/`
 - Integration tests: `tests/`; unit tests live next to the code in `#[cfg(test)]` modules
-- Rust edition 2024, minimum Rust `1.85` (`rust-version` in `Cargo.toml`)
+- Rust edition 2024, minimum Rust `1.88` (`rust-version` in `Cargo.toml`)
 - License: MIT
 
 ## Layout

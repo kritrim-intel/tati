@@ -2,7 +2,7 @@
 name = "tati"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 description = "Tati (তাঁতি, the weaver): a lightweight, local-first, modular AI agent library that weaves models, tools, agents and workflows together."
 readme = "README.md"
 license = "MIT"

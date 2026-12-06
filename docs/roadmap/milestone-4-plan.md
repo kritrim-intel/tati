@@ -1,0 +1,89 @@
+# Milestone 4 plan: qualified and shippable
+
+Status: proposed, revised after a read-only Codex review. Milestone 3 (hooks, sessions, memory,
+`as_tool`, delegation, workflow) is on `main`. Trajectory capture and reward export live in
+Kritrim OS, not here.
+
+## Goal
+
+Prove tati on both backends and both target models, add the missing generation and thinking
+controls, close the two designed-but-unbuilt parts (config, approval), and make the repository
+ready to open-source.
+
+## Tickets
+
+Order: M4.0 first. M4.1 and M4.2 run together and gate sign-off. M4.3 stays off the
+qualification critical path. M4.4 splits in two. M4.5 last.
+
+### M4.0 MSRV fix (done)
+
+`rust-version` said 1.85 but the code uses let chains, stable from 1.88. Raised to 1.88 in
+`Cargo.toml` and `AGENTS.md`. Remaining: test the resolved dependencies on 1.88 in CI.
+
+### M4.1 Reproducible 32k qualification
+
+- Four cells: Qwen3.5 4B and 9B on Ollama and llama-server. Each passes tool call, two tools,
+  verdict and delegation. Delegation live test is Ollama-only today: add llama-server.
+- Pin backend build, model file and quantization, the llama-server chat template, `--jinja`,
+  slot count (`-np 1`) and context. Verify effective per-slot context from `/props`.
+- Measure a near-limit request including tool schemas and output reserve. Test overflow
+  separately. The context test skips without `TATI_CTX`; make it part of the documented run.
+- Predefine pass thresholds, record seeds, failure classes and redacted transcripts. The eval
+  harness collapses errors to `false`; keep the error class.
+- Status: 4B on llama-server (`qwen3.5-4b`, Q4_K_M, 32768 per slot) passes the opt-in live
+  suite (chat, constrained output). 9B and the other cells are not run yet.
+
+### M4.2 Sampling, thinking and streamed tool calls
+
+- `ModelCapabilities` is only a caller-declared response-format gate. Add generation and
+  backend profiles: temperature, top-p, top-k, min-p, penalties, seed, thinking on or off.
+  Verify each is honored on both backends and expose them through the agent path.
+- Inline thinking text is forwarded as answer text. Keep reasoning out of PromptJson and verdict
+  parsing.
+- Agents always use `chat_stream`. Capture sanitized SSE fixtures from both backends: interleaved
+  calls, late metadata, fragmented arguments, truncation, finish markers, optional usage.
+  Assert stable call and result pairing and no dispatch from incomplete streams.
+- Find why 9B is worse than 4B on two tools (2/5 to 4/5) and why 4B PromptJson plus repair is
+  3/5, using matched runs of 20 per cell. Add nested delegation and budget exhaustion on a real
+  model.
+
+### M4.3 Config
+
+- `config.rs`: a serde file and environment layer over the existing builders, with explicit
+  precedence, injected clients and tools, secrets from the environment only. `build()` validates
+  up front. `serde_json` only unless another crate is approved.
+
+### M4.4 Tool approval
+
+Split in two.
+
+- **4.4a Root pause and resume.** The executor already denies `Approval::Always` calls with a
+  paired error. Specify a versioned continuation record stored outside message history: batch
+  dispatch boundary, hook precedence on resume, decisions bound to a call, rejection of stale or
+  duplicate decisions, crash behavior around side effects. Tests: mixed batches, rejection,
+  restart without redispatching completed siblings.
+- **4.4b Run-tree approval.** `AgentTool` drains child events into a `ToolOutput`, so a pause
+  event alone is swallowed. Add typed child-to-root propagation and persist child continuations,
+  parent call ids, remaining budgets and completed sibling results. Strands snapshots interrupted
+  subagents the same way. Test nested restart and cancellation.
+
+### M4.5 Open-source readiness
+
+- Verify from the packaged crate, not the working tree: `cargo package`, model-free CI, doctests
+  from a fresh checkout.
+- Scrub local paths, agentbyte and Kritrim references (`AGENTS.md` mentions a sibling Strands
+  checkout; `milestone-2-research.md`). Replace the private remote with the public one.
+- Add public repository metadata, a CHANGELOG, Strands Apache-2.0 notice if material was copied,
+  and check MIT ownership and provenance.
+- Decide what history is published (squash to a clean root or keep).
+
+## Out of scope
+
+Trajectory and reward export (Kritrim OS), training, graphs and checkpoints in workflow, vector
+stores, cloud telemetry.
+
+## Risks
+
+- 32k context for 9B may not fit GPU memory on the laptop GPU; this machine's NVML driver is
+  currently mismatched, so GPU use needs a check.
+- 9B results may need a model-specific profile (M4.2).
