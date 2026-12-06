@@ -131,7 +131,8 @@ Approved set: `tokio`, `reqwest`, `serde`, `serde_json`, `thiserror`, `async-tra
 
 - Do not create or switch branches unless the user asks.
 - Commit only when the user asks. Use a single short one-line commit message.
-- Do not push; there is no remote configured yet.
+- Remote: `origin` is `git@gitlab.com:kritrim-intelligence/core-libs/tati.git` (private, SSH),
+  default branch `main`. Push only when the user asks; never force-push.
 - Do not add tool-specific instruction files that duplicate this one.
 - Keep `docs/design.md` and `README.md` current when behavior or the dependency set
   changes.
@@ -146,3 +147,23 @@ Agentbyte (Python) is a reference for ideas, not a source to translate line by l
   resulting `port.rs` and recorded cases into tati, adapted to tati's types and
   dependencies. Tati must not depend on the generated crate.
 - Interfaces (tools, models, agents) are written by hand from `docs/design.md`.
+
+Strands (Rust SDK) is a second reference, cloned outside this repo at
+`../strands-harness-sdk` (sparse checkout of `strands-rs`, `harness-rs`, `shared`; Apache-2.0).
+It is read-only: never link it as a submodule or dependency, never push to it, and write
+tati's code by hand. Check what is new with `git -C ../strands-harness-sdk pull` and
+`git -C ../strands-harness-sdk log --oneline -- strands-rs harness-rs`.
+
+## Agent skills
+
+### Issue tracker
+
+Issues are tracked in GitLab Issues for this repo, using `glab`. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The five default triage labels (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
