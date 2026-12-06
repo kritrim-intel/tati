@@ -1,0 +1,454 @@
+//! [`ToolSet`]: tools by exact name, with safe execution.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use serde_json::{Map, Value};
+use thiserror::Error;
+
+use super::{Approval, Tool, ToolContext, ToolOutput, cap_chars, validate_args};
+use crate::message::ToolCall;
+use crate::model::ToolSpec;
+
+/// Failure to build a [`ToolSet`].
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[non_exhaustive]
+pub enum ToolSetError {
+    /// Two tools share a name.
+    #[error("duplicate tool name `{0}`")]
+    Duplicate(String),
+    /// A tool has an empty name.
+    #[error("tool name must not be empty")]
+    EmptyName,
+    /// A tool has an empty description; models rely on it to choose the tool.
+    #[error("tool `{0}` has an empty description")]
+    EmptyDescription(String),
+}
+
+struct Entry {
+    tool: Arc<dyn Tool>,
+    spec: ToolSpec,
+}
+
+/// Tools addressable by exact name, in insertion order.
+///
+/// Parameter schemas are normalized once, when a tool is added.
+#[derive(Default)]
+pub struct ToolSet {
+    entries: Vec<Entry>,
+    index: HashMap<String, usize>,
+}
+
+impl ToolSet {
+    /// An empty set.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Add a tool, rejecting an empty (or blank) name, an empty description and an already
+    /// used name.
+    ///
+    /// Names and descriptions go to the model on the wire. For a name every provider
+    /// accepts, use 1 to 64 ASCII letters, digits, `_` or `-`; this is advice, not
+    /// enforced, because local servers are more lenient. Lookup is by exact name.
+    pub fn add(&mut self, tool: impl Tool + 'static) -> Result<&mut Self, ToolSetError> {
+        self.add_shared(Arc::new(tool))
+    }
+
+    /// Add an already shared tool.
+    pub fn add_shared(&mut self, tool: Arc<dyn Tool>) -> Result<&mut Self, ToolSetError> {
+        let name = tool.name().to_owned();
+        if name.trim().is_empty() {
+            return Err(ToolSetError::EmptyName);
+        }
+        if tool.description().trim().is_empty() {
+            return Err(ToolSetError::EmptyDescription(name));
+        }
+        if self.index.contains_key(&name) {
+            return Err(ToolSetError::Duplicate(name));
+        }
+        let spec = tool.spec();
+        self.index.insert(name, self.entries.len());
+        self.entries.push(Entry { tool, spec });
+        Ok(self)
+    }
+
+    /// Exact-name lookup.
+    pub fn get(&self, name: &str) -> Option<&Arc<dyn Tool>> {
+        self.index.get(name).map(|&i| &self.entries[i].tool)
+    }
+
+    /// Whether a tool with this name exists.
+    pub fn contains(&self, name: &str) -> bool {
+        self.index.contains_key(name)
+    }
+
+    /// Number of tools.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Whether the set has no tools.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Tool names in insertion order.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.entries.iter().map(|e| e.spec.name.as_str())
+    }
+
+    /// The specs to put in a `ChatRequest`, in insertion order.
+    pub fn specs(&self) -> Vec<ToolSpec> {
+        self.entries.iter().map(|e| e.spec.clone()).collect()
+    }
+
+    /// The approval policy of a tool, or `None` if it does not exist.
+    pub fn approval(&self, name: &str) -> Option<Approval> {
+        self.get(name).map(|t| t.approval())
+    }
+
+    /// Check a whole reply's tool calls without running any: every call must name a
+    /// registered tool and its arguments must match the tool's schema. All problems are
+    /// reported together, one per call, so the model can fix them in one go. The agent loop
+    /// uses this to reject a batch before dispatching anything.
+    pub(crate) fn check_batch(&self, calls: &[ToolCall]) -> Result<(), String> {
+        let problems: Vec<String> = calls
+            .iter()
+            .filter_map(|call| self.check(call).err())
+            .collect();
+        if problems.is_empty() {
+            Ok(())
+        } else {
+            Err(problems.join("; "))
+        }
+    }
+
+    /// The tool and normalized arguments for a call, or what is wrong with it. Null
+    /// arguments (some models send them for a no-argument tool) are treated as `{}`.
+    fn check(&self, call: &ToolCall) -> Result<(&Entry, Value), String> {
+        let Some(&i) = self.index.get(&call.name) else {
+            return Err(format!("unknown tool `{}`", call.name));
+        };
+        let entry = &self.entries[i];
+        let args = if call.arguments.is_null() {
+            Value::Object(Map::new())
+        } else {
+            call.arguments.clone()
+        };
+        validate_args(&entry.spec.parameters, &args)
+            .map_err(|e| format!("invalid arguments for `{}`: {e}", call.name))?;
+        entry
+            .tool
+            .check_args(&args)
+            .map_err(|e| format!("invalid arguments for `{}`: {e}", call.name))?;
+        Ok((entry, args))
+    }
+
+    /// The `(max_depth, max_turns)` of the delegation tree any tool here starts, if one does.
+    pub(crate) fn delegation_limits(&self) -> Option<(usize, usize)> {
+        self.entries
+            .iter()
+            .find_map(|entry| entry.tool.delegation_limits())
+    }
+
+    /// Run one model tool call.
+    ///
+    /// Never fails: an unknown tool, arguments that do not match the schema, and a tool
+    /// error each become an error [`ToolOutput`] the model can read and retry. Null
+    /// arguments (some models send them for a no-argument tool) are treated as `{}`.
+    /// Approval is not enforced here; the agent loop checks [`ToolSet::approval`] first.
+    pub async fn execute(&self, call: &ToolCall, ctx: &ToolContext) -> ToolOutput {
+        let (entry, args) = match self.check(call) {
+            Ok(checked) => checked,
+            Err(problem) => {
+                let mut output = ToolOutput::error(format!("Error: {problem}"));
+                // A tool's own bound holds for the errors raised on its behalf too.
+                let cap = self
+                    .index
+                    .get(&call.name)
+                    .and_then(|&i| self.entries[i].tool.result_cap());
+                if let Some(cap) = cap {
+                    output.content = cap_chars(&output.content, cap);
+                }
+                return output;
+            }
+        };
+        match entry.tool.call(args, ctx).await {
+            Ok(output) => output,
+            Err(e) => e.into_output(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use async_trait::async_trait;
+    use schemars::JsonSchema;
+    use serde::Deserialize;
+    use serde_json::json;
+
+    use super::*;
+    use crate::tool::{ToolError, schema_for};
+
+    #[derive(JsonSchema, Deserialize)]
+    struct AddArgs {
+        a: i64,
+        b: i64,
+    }
+
+    struct Add;
+
+    #[async_trait]
+    impl Tool for Add {
+        fn name(&self) -> &str {
+            "add"
+        }
+        fn description(&self) -> &str {
+            "Add two integers."
+        }
+        fn parameters(&self) -> Value {
+            schema_for::<AddArgs>()
+        }
+        async fn call(&self, args: Value, _ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
+            let AddArgs { a, b } = serde_json::from_value(args)?;
+            Ok(ToolOutput::new((a + b).to_string()))
+        }
+    }
+
+    /// Hand-written schema, fails on demand, asks for approval.
+    struct Fussy;
+
+    #[async_trait]
+    impl Tool for Fussy {
+        fn name(&self) -> &str {
+            "fussy"
+        }
+        fn description(&self) -> &str {
+            "Always fails."
+        }
+        fn parameters(&self) -> Value {
+            json!({"$schema": "x", "type": "object", "properties": {}})
+        }
+        fn approval(&self) -> Approval {
+            Approval::Always
+        }
+        async fn call(&self, _args: Value, _ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
+            Err(ToolError::msg("disk on fire"))
+        }
+    }
+
+    fn set() -> ToolSet {
+        let mut set = ToolSet::new();
+        set.add(Add).unwrap().add(Fussy).unwrap();
+        set
+    }
+
+    fn call(name: &str, args: Value) -> ToolCall {
+        ToolCall::new("c1", name, args)
+    }
+
+    #[test]
+    fn rejects_duplicate_and_empty_names() {
+        let mut set = set();
+        assert_eq!(
+            set.add(Add).err(),
+            Some(ToolSetError::Duplicate("add".into()))
+        );
+        assert_eq!(set.len(), 2);
+
+        struct Nameless;
+        #[async_trait]
+        impl Tool for Nameless {
+            fn name(&self) -> &str {
+                ""
+            }
+            fn description(&self) -> &str {
+                ""
+            }
+            fn parameters(&self) -> Value {
+                json!({})
+            }
+            async fn call(&self, _: Value, _: &ToolContext) -> Result<ToolOutput, ToolError> {
+                Ok(ToolOutput::new(""))
+            }
+        }
+        assert_eq!(set.add(Nameless).err(), Some(ToolSetError::EmptyName));
+    }
+
+    struct Meta(&'static str, &'static str);
+    #[async_trait]
+    impl Tool for Meta {
+        fn name(&self) -> &str {
+            self.0
+        }
+        fn description(&self) -> &str {
+            self.1
+        }
+        fn parameters(&self) -> Value {
+            json!({})
+        }
+        async fn call(&self, _: Value, _: &ToolContext) -> Result<ToolOutput, ToolError> {
+            Ok(ToolOutput::new(""))
+        }
+    }
+
+    #[test]
+    fn rejects_blank_names_and_empty_descriptions() {
+        let mut set = ToolSet::new();
+        assert_eq!(
+            set.add(Meta("  ", "d")).err(),
+            Some(ToolSetError::EmptyName)
+        );
+        assert_eq!(
+            set.add(Meta("ok", "")).err(),
+            Some(ToolSetError::EmptyDescription("ok".into()))
+        );
+        assert_eq!(
+            set.add(Meta("ok", " \n")).err(),
+            Some(ToolSetError::EmptyDescription("ok".into()))
+        );
+        assert!(set.is_empty());
+    }
+
+    #[test]
+    fn lookup_stays_exact_for_unusual_names() {
+        let mut set = ToolSet::new();
+        set.add(Meta("Get Weather", "d")).unwrap();
+        assert!(set.contains("Get Weather"));
+        assert!(!set.contains("get weather"));
+        assert!(!set.contains("Get Weather "));
+    }
+
+    #[test]
+    fn duplicate_converts_to_the_crate_error() {
+        let err: crate::Error = ToolSetError::Duplicate("add".into()).into();
+        assert_eq!(err.to_string(), "tool error: duplicate tool name `add`");
+        assert!(matches!(
+            err,
+            crate::Error::Tool(ToolSetError::Duplicate(ref name)) if name == "add"
+        ));
+    }
+
+    #[test]
+    fn lookup_is_exact_and_ordered() {
+        let set = set();
+        assert!(set.contains("add"));
+        assert!(!set.contains("Add"));
+        assert!(!set.contains("add_v2"));
+        assert!(set.get("fussy").is_some());
+        assert!(set.get("nope").is_none());
+        assert_eq!(set.names().collect::<Vec<_>>(), ["add", "fussy"]);
+        assert_eq!(set.approval("fussy"), Some(Approval::Always));
+        assert_eq!(set.approval("add"), Some(Approval::Never));
+        assert_eq!(set.approval("nope"), None);
+        assert!(!set.is_empty());
+        assert!(ToolSet::new().is_empty());
+    }
+
+    #[test]
+    fn specs_carry_normalized_schemas() {
+        let specs = set().specs();
+        assert_eq!(specs.len(), 2);
+        assert_eq!(specs[0].name, "add");
+        assert_eq!(specs[0].description, "Add two integers.");
+        assert_eq!(specs[0].parameters["required"], json!(["a", "b"]));
+        assert_eq!(specs[0].parameters["additionalProperties"], false);
+        // Hand-written schemas are normalized too.
+        assert_eq!(
+            specs[1].parameters,
+            json!({"type": "object", "properties": {}, "additionalProperties": false})
+        );
+    }
+
+    #[tokio::test]
+    async fn execute_runs_a_valid_call() {
+        let out = set()
+            .execute(
+                &call("add", json!({"a": 2, "b": 3})),
+                &ToolContext::default(),
+            )
+            .await;
+        assert_eq!(out, ToolOutput::new("5"));
+    }
+
+    #[tokio::test]
+    async fn execute_reports_failures_as_error_output() {
+        let set = set();
+        let ctx = ToolContext::default();
+
+        let unknown = set.execute(&call("nope", json!({})), &ctx).await;
+        assert_eq!(unknown, ToolOutput::error("Error: unknown tool `nope`"));
+
+        let missing = set.execute(&call("add", json!({"a": 1})), &ctx).await;
+        assert_eq!(
+            missing,
+            ToolOutput::error("Error: invalid arguments for `add`: missing required field `b`")
+        );
+
+        let wrong = set
+            .execute(&call("add", json!({"a": "x", "b": 1})), &ctx)
+            .await;
+        assert!(wrong.is_error);
+        assert!(wrong.content.contains("/a: expected integer, got string"));
+
+        let failed = set.execute(&call("fussy", json!({})), &ctx).await;
+        assert_eq!(failed, ToolOutput::error("Error: disk on fire"));
+    }
+
+    #[test]
+    fn check_batch_reports_every_bad_call_and_accepts_a_clean_batch() {
+        let set = set();
+        assert_eq!(
+            set.check_batch(&[
+                call("add", json!({"a": 1, "b": 2})),
+                call("fussy", Value::Null)
+            ]),
+            Ok(())
+        );
+        let problems = set
+            .check_batch(&[
+                call("add", json!({"a": 1, "b": 2})),
+                call("nope", json!({})),
+                call("add", json!({"a": 1})),
+            ])
+            .unwrap_err();
+        assert!(problems.contains("unknown tool `nope`"), "{problems}");
+        assert!(
+            problems.contains("invalid arguments for `add`"),
+            "{problems}"
+        );
+    }
+
+    #[tokio::test]
+    async fn null_arguments_count_as_an_empty_object() {
+        let out = set()
+            .execute(&call("fussy", Value::Null), &ToolContext::default())
+            .await;
+        // Passed validation and reached the tool body.
+        assert_eq!(out.content, "Error: disk on fire");
+    }
+
+    #[tokio::test]
+    async fn deserialization_errors_inside_a_tool_reach_the_model() {
+        // `a` is a float: valid JSON number but not an i64, so validation passes
+        // only if integral; 1.5 fails validation first.
+        let out = set()
+            .execute(
+                &call("add", json!({"a": 1.5, "b": 1})),
+                &ToolContext::default(),
+            )
+            .await;
+        assert!(out.is_error);
+    }
+
+    #[tokio::test]
+    async fn tool_is_object_safe_and_shareable() {
+        let shared: Arc<dyn Tool> = Arc::new(Add);
+        let mut set = ToolSet::new();
+        set.add_shared(shared.clone()).unwrap();
+        let boxed: Box<dyn Tool> = Box::new(Fussy);
+        assert_eq!(boxed.name(), "fussy");
+        assert_eq!(set.len(), 1);
+    }
+}

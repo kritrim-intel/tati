@@ -1,0 +1,301 @@
+//! Request and response types for [`ChatModel`](super::ChatModel).
+
+use std::fmt;
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::{Map, Value};
+
+use crate::message::{Message, Usage};
+
+/// A tool the model may call, as advertised in a request.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ToolSpec {
+    /// Exact tool name.
+    pub name: String,
+    /// What the tool does, shown to the model.
+    pub description: String,
+    /// JSON Schema of the arguments object.
+    pub parameters: Value,
+}
+
+/// The shape the model's answer must take.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ResponseFormat {
+    /// Free text (the default behavior).
+    Text,
+    /// Any valid JSON object.
+    JsonObject,
+    /// JSON matching a schema.
+    JsonSchema {
+        /// Schema name.
+        name: String,
+        /// The JSON Schema.
+        schema: Value,
+        /// Ask the server to enforce the schema strictly.
+        #[serde(default)]
+        strict: bool,
+    },
+}
+
+/// Sampling and length controls. Unset fields use the server default.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct GenerationOptions {
+    /// Sampling temperature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f32>,
+    /// Nucleus sampling mass.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_p: Option<f32>,
+    /// Cap on generated tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u32>,
+    /// Sequences that stop generation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stop: Vec<String>,
+    /// Sampling seed for reproducible output.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u64>,
+}
+
+/// One request to a chat model.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ChatRequest {
+    /// The conversation so far.
+    pub messages: Vec<Message>,
+    /// Tools the model may call.
+    #[serde(default)]
+    pub tools: Vec<ToolSpec>,
+    /// Required answer shape.
+    #[serde(default)]
+    pub response_format: Option<ResponseFormat>,
+    /// Sampling and length controls.
+    #[serde(default)]
+    pub options: GenerationOptions,
+    /// Provider-specific fields passed through untouched (for example `top_k` or a grammar).
+    ///
+    /// Typed fields own their wire keys (`model`, `stream`, `stream_options`, `messages`,
+    /// `tools`, `temperature`, `top_p`, `max_tokens`, `stop`, `seed`, `response_format`). A
+    /// key colliding with one is rejected with `ModelError::InvalidRequest` when the request
+    /// is sent; it never overwrites a typed field.
+    #[serde(default)]
+    pub extra: Map<String, Value>,
+    /// Who watches `Retry` backoffs for this request. Not serialized and ignored by
+    /// equality; see [`RetryObserver`](super::RetryObserver).
+    #[serde(skip)]
+    pub observer: super::RequestObserver,
+}
+
+impl ChatRequest {
+    /// A request for these messages with every other field at its default.
+    pub fn new(messages: Vec<Message>) -> Self {
+        Self {
+            messages,
+            ..Self::default()
+        }
+    }
+
+    /// Set the advertised tools.
+    pub fn with_tools(mut self, tools: Vec<ToolSpec>) -> Self {
+        self.tools = tools;
+        self
+    }
+
+    /// Set the required answer shape.
+    pub fn with_response_format(mut self, format: ResponseFormat) -> Self {
+        self.response_format = Some(format);
+        self
+    }
+
+    /// Set the generation options.
+    pub fn with_options(mut self, options: GenerationOptions) -> Self {
+        self.options = options;
+        self
+    }
+
+    /// Let `observer` watch the `Retry` backoffs of this request, wherever it is polled.
+    pub fn with_observer(mut self, observer: std::sync::Arc<dyn super::RetryObserver>) -> Self {
+        self.observer = super::RequestObserver::new(observer);
+        self
+    }
+
+    /// Add one provider-specific field.
+    pub fn with_extra(mut self, key: impl Into<String>, value: Value) -> Self {
+        self.extra.insert(key.into(), value);
+        self
+    }
+}
+
+/// Why a model call or an agent run ended.
+///
+/// The named variants are framework values. Provider strings map onto them through
+/// [`FinishReason::from_provider`]; anything unrecognized is kept verbatim in
+/// [`FinishReason::Other`], so unknown values round-trip.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum FinishReason {
+    /// The model finished its answer.
+    EndTurn,
+    /// The model stopped to call tools.
+    ToolUse,
+    /// The output hit the token limit.
+    MaxTokens,
+    /// The run was cancelled.
+    Cancelled,
+    /// An agent run used all its iterations.
+    IterationLimit,
+    /// The prompt overflowed the context window.
+    ContextWindowExceeded,
+    /// An agent run ended because a model call failed.
+    Error,
+    /// A value tati does not model.
+    Other(String),
+}
+
+impl FinishReason {
+    /// The stable wire name.
+    pub fn as_str(&self) -> &str {
+        match self {
+            FinishReason::EndTurn => "end_turn",
+            FinishReason::ToolUse => "tool_use",
+            FinishReason::MaxTokens => "max_tokens",
+            FinishReason::Cancelled => "cancelled",
+            FinishReason::IterationLimit => "iteration_limit",
+            FinishReason::ContextWindowExceeded => "context_window_exceeded",
+            FinishReason::Error => "error",
+            FinishReason::Other(s) => s,
+        }
+    }
+
+    /// Parse a framework name; unknown text becomes [`FinishReason::Other`].
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "end_turn" => FinishReason::EndTurn,
+            "tool_use" => FinishReason::ToolUse,
+            "max_tokens" => FinishReason::MaxTokens,
+            "cancelled" => FinishReason::Cancelled,
+            "iteration_limit" => FinishReason::IterationLimit,
+            "context_window_exceeded" => FinishReason::ContextWindowExceeded,
+            "error" => FinishReason::Error,
+            other => FinishReason::Other(other.to_owned()),
+        }
+    }
+
+    /// Map an OpenAI-compatible `finish_reason` string to a framework value.
+    pub fn from_provider(s: &str) -> Self {
+        match s {
+            "stop" => FinishReason::EndTurn,
+            "tool_calls" | "function_call" => FinishReason::ToolUse,
+            "length" => FinishReason::MaxTokens,
+            other => FinishReason::Other(other.to_owned()),
+        }
+    }
+}
+
+impl fmt::Display for FinishReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl Serialize for FinishReason {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for FinishReason {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(FinishReason::parse(&String::deserialize(d)?))
+    }
+}
+
+/// A complete model reply.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChatResponse {
+    /// The reply; always [`Message::Assistant`].
+    pub message: Message,
+    /// Token usage of this call.
+    pub usage: Usage,
+    /// Model name the server reported.
+    pub model: String,
+    /// Why generation stopped.
+    pub finish_reason: FinishReason,
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn finish_reason_round_trips_known_and_unknown_values() {
+        for reason in [
+            FinishReason::EndTurn,
+            FinishReason::ToolUse,
+            FinishReason::MaxTokens,
+            FinishReason::Cancelled,
+            FinishReason::IterationLimit,
+            FinishReason::ContextWindowExceeded,
+            FinishReason::Error,
+            FinishReason::Other("content_filter".into()),
+        ] {
+            let v = serde_json::to_value(&reason).unwrap();
+            assert_eq!(serde_json::from_value::<FinishReason>(v).unwrap(), reason);
+        }
+        assert_eq!(
+            serde_json::to_value(FinishReason::ToolUse).unwrap(),
+            json!("tool_use")
+        );
+        assert_eq!(
+            serde_json::to_value(FinishReason::Error).unwrap(),
+            json!("error")
+        );
+        assert_eq!(
+            serde_json::from_value::<FinishReason>(json!("weird")).unwrap(),
+            FinishReason::Other("weird".into())
+        );
+    }
+
+    #[test]
+    fn provider_values_map_to_framework_values() {
+        assert_eq!(FinishReason::from_provider("stop"), FinishReason::EndTurn);
+        assert_eq!(
+            FinishReason::from_provider("tool_calls"),
+            FinishReason::ToolUse
+        );
+        assert_eq!(
+            FinishReason::from_provider("length"),
+            FinishReason::MaxTokens
+        );
+        assert_eq!(
+            FinishReason::from_provider("content_filter"),
+            FinishReason::Other("content_filter".into())
+        );
+    }
+
+    #[test]
+    fn request_defaults_are_empty_and_extra_is_kept() {
+        let req = ChatRequest::new(vec![Message::user("hi")])
+            .with_extra("top_k", json!(40))
+            .with_response_format(ResponseFormat::JsonObject);
+        assert!(req.tools.is_empty());
+        assert_eq!(req.extra["top_k"], json!(40));
+        let back: ChatRequest =
+            serde_json::from_value(serde_json::to_value(&req).unwrap()).unwrap();
+        assert_eq!(back, req);
+    }
+
+    #[test]
+    fn json_schema_format_serializes_with_type_tag() {
+        let f = ResponseFormat::JsonSchema {
+            name: "answer".into(),
+            schema: json!({"type": "object"}),
+            strict: true,
+        };
+        let v = serde_json::to_value(&f).unwrap();
+        assert_eq!(v["type"], "json_schema");
+        assert_eq!(serde_json::from_value::<ResponseFormat>(v).unwrap(), f);
+    }
+}

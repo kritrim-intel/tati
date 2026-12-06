@@ -1,29 +1,37 @@
+//! Smoke test: an agent wired together through the public API.
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
 use tati::{
-    Result,
-    agent::Agent,
-    model::EchoModel,
-    workflow::{Step, Workflow},
+    agent::{Agent, Context},
+    error::ModelError,
+    message::{Message, Usage},
+    model::{ChatModel, ChatRequest, ChatResponse, FinishReason},
 };
 
-struct Upper;
+/// Replies with the content of the last message.
+struct EchoModel;
 
-impl Step for Upper {
-    fn name(&self) -> &str {
-        "upper"
-    }
-    fn run(&self, input: &str) -> Result<String> {
-        Ok(input.to_uppercase())
+#[async_trait]
+impl ChatModel for EchoModel {
+    async fn chat(&self, request: ChatRequest) -> std::result::Result<ChatResponse, ModelError> {
+        let last = request.messages.last().map(Message::content).unwrap_or("");
+        Ok(ChatResponse {
+            message: Message::assistant(last),
+            usage: Usage::default(),
+            model: "echo".into(),
+            finish_reason: FinishReason::EndTurn,
+        })
     }
 }
 
-#[test]
-fn agent_runs_one_turn() {
-    let agent = Agent::new("echo", EchoModel).with_instructions("be brief");
-    assert_eq!(agent.run("hello").unwrap(), "hello");
-}
-
-#[test]
-fn workflow_chains_steps() {
-    let wf = Workflow::new().then(Upper).then(Upper);
-    assert_eq!(wf.run("tati").unwrap(), "TATI");
+#[tokio::test]
+async fn agent_runs_one_turn() {
+    let agent = Agent::builder("echo", Arc::new(EchoModel))
+        .instructions("be brief")
+        .build()
+        .unwrap();
+    let response = agent.run("hello", Context::new()).await.unwrap();
+    assert_eq!(response.text(), "hello");
 }

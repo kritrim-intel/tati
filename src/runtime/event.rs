@@ -1,0 +1,126 @@
+//! Events the agent loop emits, and the response a run ends with.
+
+use crate::error::ModelError;
+use crate::message::{Message, ToolCall, Usage};
+use crate::model::{FinishReason, StreamEvent};
+use crate::tool::ToolOutput;
+
+use super::{Context, HookError};
+
+/// Something that happened during a run. Non-exhaustive: match with a wildcard arm.
+///
+/// Order within one iteration: `ModelCall`, any number of `Model` events,
+/// `ModelResponse`, then for tool turns one `ToolCall` per call (request order) and one
+/// `ToolResult` per call (completion order). The last event of a run is `Done`, or `HookFailed` when a hook failed.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub enum AgentEvent {
+    /// A model call is about to start (`iteration` counts from 1).
+    ModelCall {
+        /// Iteration number.
+        iteration: usize,
+    },
+    /// A granular event of the streamed model reply.
+    Model(StreamEvent),
+    /// The model reply is complete.
+    ModelResponse {
+        /// Iteration number.
+        iteration: usize,
+        /// The assistant message.
+        message: Message,
+        /// Usage of this call.
+        usage: Usage,
+        /// Why the model stopped.
+        finish_reason: FinishReason,
+    },
+    /// A tool call is starting.
+    ToolCall(ToolCall),
+    /// A tool call finished (or was cancelled; then `output.is_error` is set).
+    ToolResult {
+        /// Id of the call this answers.
+        call_id: String,
+        /// Tool name.
+        tool_name: String,
+        /// What the model will see.
+        output: ToolOutput,
+    },
+    /// A malformed tool call was rejected before anything ran; the next model call is the
+    /// corrective turn (see `ToolRepairPolicy`).
+    ToolRepair {
+        /// Iteration whose reply was rejected.
+        iteration: usize,
+        /// What was wrong, as told to the model.
+        problem: String,
+    },
+    /// The request view of the history was trimmed to the context budget before a model
+    /// call (see `ContextPolicy`). Canonical history is untouched. Emitted after
+    /// `ModelCall`, once per attempt that trimmed anything.
+    ContextTrimmed {
+        /// Iteration of the model call.
+        iteration: usize,
+        /// Messages left out of the request.
+        dropped_messages: usize,
+        /// Tool results shortened in the request.
+        shortened_results: usize,
+    },
+    /// Recalling from the agent's memory failed. The run continues without recall.
+    MemoryFailed(crate::memory::MemoryError),
+    /// The model call failed; the run ends next.
+    Error(ModelError),
+    /// A hook failed and the run was stopped (see [`HookError`]). Last event of the run, in
+    /// place of `Done`.
+    HookFailed(HookError),
+    /// The run is over. Always the last event, unless a hook failed.
+    Done(Box<AgentResponse>),
+}
+
+/// How a run ended.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AgentResponse {
+    /// The updated context (history and usage), ready to reuse.
+    pub context: Context,
+    /// The final message: the last assistant message, the result of the `stop_at_tools` tool
+    /// that ended the run, or the cancellation notice. `None` if the run produced none.
+    pub message: Option<Message>,
+    /// Why the run ended. A failed model call is `FinishReason::Error` with
+    /// [`error`](AgentResponse::error) set. With a `ContextPolicy`, a request that cannot
+    /// fit the context window ends with `FinishReason::ContextWindowExceeded` and the error
+    /// set; a preflight failure does so before any request was sent.
+    pub finish_reason: FinishReason,
+    /// Usage of this run only (`context.usage` is the running total).
+    pub usage: Usage,
+    /// Number of agent loop iterations that started a model call. It is not a count of
+    /// requests: a preflight failure counts one iteration with zero requests sent, and
+    /// overflow recovery can send two or more requests within one iteration.
+    pub iterations: usize,
+    /// The model failure that ended the run, if any.
+    pub error: Option<ModelError>,
+}
+
+impl AgentResponse {
+    /// Text of the final message, or `""` if there is none.
+    pub fn text(&self) -> &str {
+        self.message.as_ref().map_or("", Message::content)
+    }
+
+    /// Validate and decode the final message into `T` under `constraint`.
+    ///
+    /// Fails with `OutputError::Model` when the run ended on a model error and
+    /// `OutputError::Truncated` when it stopped at the token limit. Only a run that ended with
+    /// `FinishReason::EndTurn` decodes; any other ending (cancelled, iteration limit) is
+    /// `OutputError::Incomplete`, so a cancel message never passes as an answer.
+    pub fn decode_output<T: serde::de::DeserializeOwned>(
+        &self,
+        constraint: &crate::output::OutputConstraint,
+    ) -> Result<T, crate::output::OutputError> {
+        if let Some(error) = &self.error {
+            return Err(crate::output::OutputError::Model(error.clone()));
+        }
+        match &self.finish_reason {
+            FinishReason::EndTurn => {}
+            FinishReason::MaxTokens => return Err(crate::output::OutputError::Truncated),
+            other => return Err(crate::output::OutputError::Incomplete(other.clone())),
+        }
+        constraint.decode(self.text())
+    }
+}

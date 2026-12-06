@@ -1,0 +1,74 @@
+# Model client: OpenAiCompatClient
+
+Read this when you talk to Ollama, `llama-server` or any OpenAI-compatible server, stream a
+reply, or test code that depends on a `ChatModel`.
+
+## Contents
+
+- Build a client
+- Chat and stream
+- Errors
+- Testing with the stub server
+- Rules
+
+## Build a client
+
+```rust
+use tati::model::{ChatModel, ChatRequest, OpenAiCompatClient};
+
+let client = OpenAiCompatClient::ollama("qwen3.5:9b").build()?;      // http://localhost:11434/v1
+let client = OpenAiCompatClient::llama_server("my-model").build()?;  // http://localhost:8080/v1
+let client = OpenAiCompatClient::builder("https://host/v1", "m")
+    .api_key_env("MY_API_KEY")        // read at build(); never hardcode keys
+    .timeout(std::time::Duration::from_secs(60))
+    .build()?;
+```
+
+Builder methods: `base_url`, `api_key`, `api_key_env`, `stream_usage(bool)` (default true; false omits `stream_options`), `timeout` (default 300 s; also the
+idle gap for streams), `http_client(reqwest::Client)`, `capabilities(ModelCapabilities)`, `tool_call_mode` (`Native`, or
+`PromptJson` for models without native tools; see [prompt-tools.md](prompt-tools.md)). `build()` returns
+`Result<_, ModelError>`. Constants `OLLAMA_URL`, `LLAMA_SERVER_URL`. Accessors `base_url()`,
+`model()`. `OpenAiCompatClient` is `Clone` and implements `ChatModel`, so hold it as
+`Arc<dyn ChatModel>`.
+
+## Chat and stream
+
+- `client.chat(request).await` returns a `ChatResponse` (assistant message with
+  `tool_calls` and `reasoning`, `usage`, `model`, `finish_reason`).
+- `client.chat_stream(request).await` returns a `ChatStream` of `StreamEvent`s; fold them
+  with `StreamAccumulator` to get the same `ChatResponse`. Tool arguments stream as raw JSON
+  text fragments; fragments are merged by index.
+- Unknown server options go in `ChatRequest::with_extra(key, value)` and are merged into the
+  request body.
+- `stop` reported with tool calls present is returned as `FinishReason::ToolUse`.
+
+## Errors
+
+`ModelError`: `RateLimit { retry_after, .. }` (from `Retry-After`), `ContextOverflow`,
+`Auth`, `InvalidRequest`, `Api { status, body, retry_after }`, `Transport` (connect, timeout, stalled
+stream), `Decode` (bad body, bad tool arguments, stream without a finish reason).
+`chat_stream` returns pre-stream failures from the call and later ones as an `Err` item
+(including an SSE `error` payload after partial text). Dropping a stream or call aborts the
+HTTP request. With finish `length`, cut-off tool arguments keep `MaxTokens` and yield no tool
+calls; with a tool-use finish they are a `Decode` error.
+
+## Testing with the stub server
+
+`tests/common/mod.rs` (declare `mod common;` in an integration test file):
+
+- `StubServer::start(vec![replies]).await` binds `127.0.0.1:0`; replies are served in
+  order, then 500. `.base_url()` is the `http://127.0.0.1:<port>/v1` to give the client;
+  `.requests()` returns `RecordedRequest { method, path, headers (lowercase keys), body }`.
+- `StubReply::json(v)`, `::status(code, v)`, `::text(code, s)`, `.with_header(k, v)`,
+  `.delayed(d)`, `::sse(vec![chunk json..])` (ends with `[DONE]`), `::sse_raw(packets)`.
+- Builders `completion(model, text, finish_reason, (in, out))` and
+  `chunk(model, delta, finish_reason)`.
+
+Live tests: `TATI_LIVE_OLLAMA_MODEL`, `TATI_LIVE_LLAMA_SERVER_MODEL` (and `*_URL`); skipped
+when unset.
+
+## Rules
+
+- One client for every OpenAI-compatible server; never add a per-provider client.
+- Test against the stub server; live tests stay opt-in and assert structure only.
+- Do not leak `reqwest` types into agent code; errors are `ModelError`.

@@ -12,8 +12,13 @@
 
 pub mod agent;
 pub mod error;
+pub mod memory;
 pub mod message;
 pub mod model;
+pub mod output;
+pub mod runtime;
+pub mod session;
+pub mod testing;
 pub mod tool;
 pub mod workflow;
 

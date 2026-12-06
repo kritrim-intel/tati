@@ -1,0 +1,61 @@
+# Sessions: Session, SessionStore, FileSessionStore
+
+Read this to save a conversation and resume it by id after a restart, or to plug in your own
+session storage.
+
+## Contents
+
+- Use a session
+- Rules and errors
+- FileSessionStore guarantees
+- Custom store
+- Gotchas
+
+## Use a session
+
+```rust
+use tati::session::{FileSessionStore, Session, SessionId, SessionStore};
+
+let store: Arc<dyn SessionStore> = Arc::new(FileSessionStore::new("sessions"));
+let mut session = Session::open(store, SessionId::new("ada-chat")?).await?; // resume or empty
+let reply = session.run(&agent, "My name is Ada.").await?;                 // run, then save
+```
+
+- `Session::resume` fails with `NotFound` instead of starting empty; `Session::fresh` never loads.
+- A snapshot holds `Context` only: messages, cumulative usage, metadata. Build the agent
+  again on every start and pass it to `run`.
+- `context_mut()` edits (for example metadata) and marks the session unsaved; `save()` persists.
+- A failed save keeps the new context in memory (`is_saved() == false`); call `save()` to retry.
+  The stored snapshot stays the previous one.
+- Resumed history is reprojected by the agent's `ContextPolicy`; tool-call/result groups stay
+  whole.
+
+## Rules and errors
+
+- `SessionId::new`: 1 to 128 chars of `A-Z a-z 0-9 - _ .`, no leading dot; else `InvalidId`.
+- Revisions count from 1. `save(id, ctx, expected)` needs `expected` equal to the stored
+  revision (0 = new session); else `StaleRevision`. `Error::Session` wraps all of these.
+- Distinct errors: `NotFound`, `Corrupt`, `UnsupportedVersion`, `StaleRevision`, `InvalidId`, `Io`.
+  A save never overwrites a file it cannot read.
+
+## FileSessionStore guarantees
+
+`<dir>/s-<name>.json` (uppercase escaped, so ids differing by case stay distinct), version 1,
+id stored inside and checked. Save: exclusive unique temp file, `sync_all`, atomic rename (live
+readers see old or new), best-effort Unix directory sync (a first save can still be lost on
+power failure). The commit runs in a spawned task holding the lock, so dropping the future
+cannot half-commit. Serialized per store value, not across processes. Tool-call/result groups
+are validated on save and load (`Corrupt`).
+
+## Custom store
+
+Implement `SessionStore` (`#[async_trait]`, object-safe): `load(&SessionId)` and
+`save(&SessionId, &Context, expected_revision) -> new revision`. Keep the same contract:
+atomic replace, stale rejection, the distinct errors.
+
+## Gotchas
+
+- Only an `EndTurn` run is committed; other outcomes (error, cancel, limits) and `Err` runs
+  keep the prior context and save nothing, so a retry adds one user message.
+- Two handles on one id: the second save is `StaleRevision`; reload and retry.
+- Guide: `docs/guide/13-sessions.md`; example: `examples/sessions.rs`.

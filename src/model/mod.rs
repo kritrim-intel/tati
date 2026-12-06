@@ -1,0 +1,132 @@
+//! Model layer: the [`ChatModel`] trait and its request, response and stream types.
+
+mod capabilities;
+mod openai;
+mod openai_wire;
+mod prompt_tools;
+mod retry;
+mod retry_after;
+mod stream;
+mod types;
+
+use async_trait::async_trait;
+
+pub use capabilities::ModelCapabilities;
+pub use openai::{
+    LLAMA_SERVER_URL, OLLAMA_URL, OpenAiCompatBuilder, OpenAiCompatClient, ToolCallMode,
+};
+pub use retry::{
+    Clock, ConcurrencyLimit, JitterMode, JitterSource, RequestObserver, Retry, RetryBuilder,
+    RetryControl, RetryEvent, RetryObserver, RetryPolicy, RetryPolicyError, SystemClock,
+    SystemJitter,
+};
+pub use stream::{
+    BlockDelta, BlockStart, ChannelStream, ChatStream, EventSender, StreamAccumulator, StreamEvent,
+    response_to_events,
+};
+pub use types::{
+    ChatRequest, ChatResponse, FinishReason, GenerationOptions, ResponseFormat, ToolSpec,
+};
+
+use crate::error::ModelError;
+
+/// A language-model backend, local or remote. Object-safe: hold it as
+/// `Arc<dyn ChatModel>` or `Box<dyn ChatModel>` and wrap it with retry or logging types.
+#[async_trait]
+pub trait ChatModel: Send + Sync {
+    /// Send a request and wait for the complete reply.
+    async fn chat(&self, request: ChatRequest) -> Result<ChatResponse, ModelError>;
+
+    /// The request as this model puts it on the wire, at message level: a client that
+    /// carries tools in the prompt returns the request with the protocol text added and the
+    /// native tools removed. The agent loop shows this view to hooks and counts it against
+    /// the context budget; the request actually sent is unchanged. The default is the request
+    /// itself; a wrapper forwards to the model it wraps.
+    fn wire_request(&self, request: &ChatRequest) -> Result<ChatRequest, ModelError> {
+        Ok(request.clone())
+    }
+
+    /// Send a request and stream the reply as granular events.
+    ///
+    /// The default calls [`chat`](ChatModel::chat) and replays the result as events, so a
+    /// backend without native streaming still works. Errors before the first event are
+    /// returned directly; later failures arrive as `Err` items in the stream.
+    async fn chat_stream(&self, request: ChatRequest) -> Result<ChatStream, ModelError> {
+        let response = self.chat(request).await?;
+        let events = response_to_events(&response);
+        let (tx, stream) = ChannelStream::channel(events.len().max(1));
+        for event in events {
+            // The channel holds every event, so this cannot block or fail.
+            let _ = tx.try_send(Ok(event));
+        }
+        Ok(stream.boxed())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::future::poll_fn;
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::message::{Message, Usage};
+
+    struct Fixed;
+
+    #[async_trait]
+    impl ChatModel for Fixed {
+        async fn chat(&self, request: ChatRequest) -> Result<ChatResponse, ModelError> {
+            if request.messages.is_empty() {
+                return Err(ModelError::InvalidRequest("no messages".into()));
+            }
+            Ok(ChatResponse {
+                message: Message::assistant("pong"),
+                usage: Usage {
+                    input_tokens: 1,
+                    output_tokens: 1,
+                    cached_tokens: 0,
+                },
+                model: "fixed".into(),
+                finish_reason: FinishReason::EndTurn,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn usable_as_dyn_chat_model() {
+        let model: Arc<dyn ChatModel> = Arc::new(Fixed);
+        let resp = model
+            .chat(ChatRequest::new(vec![Message::user("ping")]))
+            .await
+            .unwrap();
+        assert_eq!(resp.message.content(), "pong");
+        assert_eq!(resp.finish_reason, FinishReason::EndTurn);
+    }
+
+    #[tokio::test]
+    async fn default_chat_stream_replays_chat_as_events() {
+        let model: Box<dyn ChatModel> = Box::new(Fixed);
+        let mut stream = model
+            .chat_stream(ChatRequest::new(vec![Message::user("ping")]))
+            .await
+            .unwrap();
+        let mut acc = StreamAccumulator::new();
+        while let Some(event) = poll_fn(|cx| stream.as_mut().poll_next(cx)).await {
+            acc.push(&event.unwrap());
+        }
+        let resp = acc.finish().unwrap();
+        assert_eq!(resp.message.content(), "pong");
+        assert_eq!(resp.model, "fixed");
+    }
+
+    #[tokio::test]
+    async fn default_chat_stream_surfaces_chat_errors_up_front() {
+        let model: Box<dyn ChatModel> = Box::new(Fixed);
+        let err = model
+            .chat_stream(ChatRequest::default())
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(err, ModelError::InvalidRequest("no messages".into()));
+    }
+}

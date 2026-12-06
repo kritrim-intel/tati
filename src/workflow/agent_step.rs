@@ -1,0 +1,173 @@
+//! [`AgentStep`]: run an [`Agent`] as a workflow step.
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use serde_json::Value;
+
+use crate::agent::{Agent, AgentEvent, AgentResponse, Context};
+use crate::model::FinishReason;
+use crate::output::OutputConstraint;
+
+use super::step::{Step, StepContext, StepError};
+
+type TaskFn = Box<dyn Fn(&Value) -> String + Send + Sync>;
+
+/// Adapts an [`Agent`] into a [`Step`].
+///
+/// Each run starts the agent on a **fresh** [`Context`] with a task derived from the
+/// step's input: a JSON string is used as is, any other value as compact JSON, or whatever
+/// [`task_with`](Self::task_with) returns. The step's output is the agent's final text as a
+/// JSON string, or, with [`output`](Self::output), that text parsed and validated under the
+/// constraint. Build the agent with the same constraint
+/// ([`AgentBuilder::output`](crate::agent::AgentBuilder::output)) so the server enforces
+/// the shape too; the step still validates locally.
+///
+/// An agent that fails, is cancelled, or stops before finishing fails the step. Every
+/// agent event goes to the workflow's observer tagged with the workflow and step name. An
+/// agent with delegation tools (see [`Agent::as_tool`]) works unchanged.
+pub struct AgentStep {
+    name: String,
+    agent: Arc<Agent>,
+    task: Option<TaskFn>,
+    output: Option<OutputConstraint>,
+}
+
+impl AgentStep {
+    /// A step called `name` that runs `agent`.
+    pub fn new(name: impl Into<String>, agent: Arc<Agent>) -> Self {
+        Self {
+            name: name.into(),
+            agent,
+            task: None,
+            output: None,
+        }
+    }
+
+    /// Build the agent's task from the step input yourself.
+    #[must_use]
+    pub fn task_with(mut self, f: impl Fn(&Value) -> String + Send + Sync + 'static) -> Self {
+        self.task = Some(Box::new(f));
+        self
+    }
+
+    /// Decode the agent's answer as JSON under `constraint` and use that value as the
+    /// step's output.
+    #[must_use]
+    pub fn output(mut self, constraint: OutputConstraint) -> Self {
+        self.output = Some(constraint);
+        self
+    }
+
+    fn task_for(&self, input: &Value) -> String {
+        match (&self.task, input) {
+            (Some(f), _) => f(input),
+            (None, Value::String(text)) => text.clone(),
+            (None, other) => other.to_string(),
+        }
+    }
+}
+
+#[async_trait]
+impl Step for AgentStep {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    async fn run(&self, input: Value, ctx: &StepContext) -> Result<Value, StepError> {
+        let mut stream = self.agent.run_stream_with_cancel(
+            self.task_for(&input),
+            Context::new(),
+            ctx.cancel().clone(),
+        );
+        let mut response = None;
+        loop {
+            // Cancellation wins over a run that cannot notice it (a hook that never
+            // returns); dropping the stream aborts the run.
+            let event = tokio::select! {
+                biased;
+                () = ctx.cancel().cancelled() => return Err(StepError::Cancelled),
+                event = stream.next() => event,
+            };
+            let Some(event) = event else { break };
+            match event {
+                AgentEvent::HookFailed(error) => {
+                    ctx.emit_agent(AgentEvent::HookFailed(error.clone()));
+                    return Err(StepError::Hook(error));
+                }
+                AgentEvent::Done(done) => {
+                    ctx.emit_agent(AgentEvent::Done(done.clone()));
+                    response = Some(*done);
+                }
+                other => ctx.emit_agent(other),
+            }
+        }
+        let response = response.ok_or_else(|| {
+            StepError::Failed("the agent run ended without a final response".into())
+        })?;
+        finish(response, self.output.as_ref())
+    }
+}
+
+/// Turn a finished run into the step's result.
+fn finish(response: AgentResponse, output: Option<&OutputConstraint>) -> Result<Value, StepError> {
+    match response.finish_reason {
+        FinishReason::EndTurn => {}
+        FinishReason::Cancelled => return Err(StepError::Cancelled),
+        // Only a failed model call is a model error; other endings that carry an error
+        // (the context window) stay "did not finish".
+        FinishReason::Error => {
+            return Err(match response.error {
+                Some(error) => StepError::Model(error),
+                None => StepError::Failed("the model call failed".into()),
+            });
+        }
+        other => return Err(StepError::Incomplete(other)),
+    }
+    match output {
+        Some(constraint) => constraint
+            .decode::<Value>(response.message.as_ref().map_or("", |m| m.content()))
+            .map_err(StepError::Output),
+        None => Ok(Value::String(response.text().to_owned())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::AgentResponse;
+    use crate::error::ModelError;
+    use crate::message::Usage;
+
+    fn response(finish_reason: FinishReason, error: Option<ModelError>) -> AgentResponse {
+        AgentResponse {
+            context: Context::new(),
+            message: None,
+            finish_reason,
+            usage: Usage::default(),
+            iterations: 1,
+            error,
+        }
+    }
+
+    #[test]
+    fn a_context_window_ending_is_incomplete_not_a_model_failure() {
+        let r = response(
+            FinishReason::ContextWindowExceeded,
+            Some(ModelError::ContextOverflow("full".into())),
+        );
+        assert_eq!(
+            finish(r, None),
+            Err(StepError::Incomplete(FinishReason::ContextWindowExceeded))
+        );
+    }
+
+    #[test]
+    fn a_failed_model_call_is_a_model_error() {
+        let r = response(FinishReason::Error, Some(ModelError::Auth("no".into())));
+        assert_eq!(
+            finish(r, None),
+            Err(StepError::Model(ModelError::Auth("no".into())))
+        );
+    }
+}

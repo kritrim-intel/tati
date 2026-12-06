@@ -79,6 +79,10 @@ Approved set: `tokio`, `reqwest`, `serde`, `serde_json`, `thiserror`, `async-tra
   Rust `Err`. `Err` is for framework faults.
 - Async: I/O paths are `async` on `tokio`. Do not wrap blocking I/O in async-looking
   functions. `Tool` and `ChatModel` use `async-trait` so they work as `dyn` objects.
+- Third-party clients are injected, never built privately (agentbyte principle): a module
+  that talks to an external service takes its client (or a small trait over it) through its
+  constructor or builder, with a sensible default. Example: `OpenAiCompatClient` accepts a
+  `reqwest::Client`. Wrappers (retry, hooks) wrap an injected `ChatModel`.
 - Fixed sets of options are enums, not strings.
 - Prefer builders for types with many optional fields; `build()` returns `Result` and
   validates configuration up front.

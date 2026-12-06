@@ -1,0 +1,402 @@
+//! `OpenAiCompatClient`: one client for every OpenAI-compatible server (Ollama,
+//! `llama-server`, hosted APIs). Presets only set the default base URL.
+
+use std::fmt;
+use std::future::poll_fn;
+use std::time::{Duration, SystemTime};
+
+use async_trait::async_trait;
+use reqwest::header::RETRY_AFTER;
+use serde_json::Value;
+
+use super::ChatModel;
+use super::capabilities::ModelCapabilities;
+use super::openai_wire::{ChunkTranslator, SseDecoder, parse_response, request_body};
+use super::prompt_tools;
+use super::stream::{
+    ChannelStream, ChatStream, EventSender, StreamAccumulator, StreamEvent, response_to_events,
+};
+use super::types::{ChatRequest, ChatResponse};
+use crate::error::ModelError;
+use crate::message::Usage;
+
+/// Default base URL of a local Ollama server.
+pub const OLLAMA_URL: &str = "http://localhost:11434/v1";
+/// Default base URL of a local `llama-server` (llama.cpp).
+pub const LLAMA_SERVER_URL: &str = "http://localhost:8080/v1";
+
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(300);
+const STREAM_BUFFER: usize = 64;
+
+/// How tool specs reach the model. Choose it per model: it is a property of the model's
+/// chat template, not of the server.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ToolCallMode {
+    /// Send tools in the OpenAI `tools` field and read native `tool_calls`.
+    #[default]
+    Native,
+    /// For models without native tool calling: describe the tools in the system prompt,
+    /// ask for a small text-or-call JSON envelope, and decode it into canonical
+    /// [`ToolCall`](crate::message::ToolCall)s. Prior calls and results are sent as
+    /// ordinary messages. Streaming buffers the reply until the envelope is complete.
+    PromptJson,
+}
+
+/// Builds an [`OpenAiCompatClient`].
+#[derive(Clone)]
+pub struct OpenAiCompatBuilder {
+    base_url: String,
+    model: String,
+    api_key: Option<String>,
+    api_key_env: Option<String>,
+    timeout: Duration,
+    http: Option<reqwest::Client>,
+    tool_call_mode: ToolCallMode,
+    stream_usage: bool,
+    capabilities: ModelCapabilities,
+}
+
+impl OpenAiCompatBuilder {
+    fn new(base_url: &str, model: &str) -> Self {
+        Self {
+            base_url: base_url.to_owned(),
+            model: model.to_owned(),
+            api_key: None,
+            api_key_env: None,
+            timeout: DEFAULT_TIMEOUT,
+            http: None,
+            tool_call_mode: ToolCallMode::default(),
+            stream_usage: true,
+            capabilities: ModelCapabilities::default(),
+        }
+    }
+
+    /// Override the base URL (everything before `/chat/completions`).
+    pub fn base_url(mut self, base_url: impl Into<String>) -> Self {
+        self.base_url = base_url.into();
+        self
+    }
+
+    /// Send `Authorization: Bearer <key>`. Local servers need no key.
+    pub fn api_key(mut self, key: impl Into<String>) -> Self {
+        self.api_key = Some(key.into());
+        self
+    }
+
+    /// Read the API key from this environment variable when `build` runs. An unset or
+    /// empty variable means no key. An explicit [`api_key`](Self::api_key) wins.
+    pub fn api_key_env(mut self, var: impl Into<String>) -> Self {
+        self.api_key_env = Some(var.into());
+        self
+    }
+
+    /// Time limit for a non-streaming call, for response headers, and for the gap between
+    /// two chunks of a stream. Default 300 seconds (a cold local model can load slowly).
+    pub fn timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    /// Use your own `reqwest::Client` (proxies, TLS, pooling).
+    pub fn http_client(mut self, client: reqwest::Client) -> Self {
+        self.http = Some(client);
+        self
+    }
+
+    /// Choose how tools are sent (default [`ToolCallMode::Native`]).
+    pub fn tool_call_mode(mut self, mode: ToolCallMode) -> Self {
+        self.tool_call_mode = mode;
+        self
+    }
+
+    /// Whether streaming requests send `stream_options.include_usage` (default `true`) so
+    /// the server reports token usage. Turn it off for a server that rejects the field;
+    /// usage is then zero unless the server sends it anyway.
+    pub fn stream_usage(mut self, enabled: bool) -> Self {
+        self.stream_usage = enabled;
+        self
+    }
+
+    /// Declare what this server supports. A request that needs more (a JSON-schema
+    /// constraint on a server declared without it) fails with `ModelError::InvalidRequest`
+    /// before any network call. Default: [`ModelCapabilities::default`].
+    pub fn capabilities(mut self, capabilities: ModelCapabilities) -> Self {
+        self.capabilities = capabilities;
+        self
+    }
+
+    /// Validate and build the client.
+    pub fn build(self) -> Result<OpenAiCompatClient, ModelError> {
+        if self.base_url.trim().is_empty() {
+            return Err(ModelError::InvalidRequest("base URL is empty".into()));
+        }
+        if self.model.trim().is_empty() {
+            return Err(ModelError::InvalidRequest("model name is empty".into()));
+        }
+        let api_key = self.api_key.or_else(|| {
+            let var = self.api_key_env?;
+            std::env::var(var).ok().filter(|k| !k.is_empty())
+        });
+        let http = match self.http {
+            Some(client) => client,
+            None => reqwest::Client::builder()
+                .build()
+                .map_err(|e| ModelError::Transport(format!("cannot build HTTP client: {e}")))?,
+        };
+        Ok(OpenAiCompatClient {
+            http,
+            base_url: self.base_url.trim_end_matches('/').to_owned(),
+            model: self.model,
+            api_key,
+            timeout: self.timeout,
+            tool_call_mode: self.tool_call_mode,
+            stream_usage: self.stream_usage,
+            capabilities: self.capabilities,
+        })
+    }
+}
+
+/// A [`ChatModel`] for any OpenAI-compatible `/chat/completions` server.
+#[derive(Clone)]
+pub struct OpenAiCompatClient {
+    http: reqwest::Client,
+    base_url: String,
+    model: String,
+    api_key: Option<String>,
+    timeout: Duration,
+    tool_call_mode: ToolCallMode,
+    stream_usage: bool,
+    capabilities: ModelCapabilities,
+}
+
+impl fmt::Debug for OpenAiCompatClient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OpenAiCompatClient")
+            .field("base_url", &self.base_url)
+            .field("model", &self.model)
+            .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .field("timeout", &self.timeout)
+            .finish_non_exhaustive()
+    }
+}
+
+impl OpenAiCompatClient {
+    /// A builder for any server at `base_url`.
+    pub fn builder(base_url: &str, model: &str) -> OpenAiCompatBuilder {
+        OpenAiCompatBuilder::new(base_url, model)
+    }
+
+    /// Preset for Ollama at [`OLLAMA_URL`].
+    pub fn ollama(model: &str) -> OpenAiCompatBuilder {
+        OpenAiCompatBuilder::new(OLLAMA_URL, model)
+    }
+
+    /// Preset for `llama-server` at [`LLAMA_SERVER_URL`].
+    pub fn llama_server(model: &str) -> OpenAiCompatBuilder {
+        OpenAiCompatBuilder::new(LLAMA_SERVER_URL, model)
+    }
+
+    /// The base URL requests go to, without a trailing slash.
+    pub fn base_url(&self) -> &str {
+        &self.base_url
+    }
+
+    /// The model name sent in every request.
+    pub fn model(&self) -> &str {
+        &self.model
+    }
+
+    /// The capabilities declared for this server.
+    pub fn capabilities(&self) -> ModelCapabilities {
+        self.capabilities
+    }
+
+    fn body(&self, request: &ChatRequest, stream: bool) -> Result<Value, ModelError> {
+        self.capabilities.check(request)?;
+        request_body(&self.model, request, stream, stream && self.stream_usage)
+    }
+
+    /// The request as it goes on the wire, and whether the reply is a prompt-JSON envelope
+    /// that must be decoded (only when tools were offered).
+    fn prepare(&self, request: ChatRequest) -> Result<(ChatRequest, bool), ModelError> {
+        match self.tool_call_mode {
+            ToolCallMode::PromptJson => {
+                let decode = !request.tools.is_empty();
+                Ok((prompt_tools::project(&request)?, decode))
+            }
+            _ => Ok((request, false)),
+        }
+    }
+
+    async fn raw_chat(&self, request: &ChatRequest) -> Result<ChatResponse, ModelError> {
+        let response = self.post(&self.body(request, false)?).await?;
+        let text = tokio::time::timeout(self.timeout, response.text())
+            .await
+            .map_err(|_| ModelError::Transport("timed out reading the response".into()))?
+            .map_err(|e| ModelError::Transport(e.to_string()))?;
+        parse_response(&text, &self.model)
+    }
+
+    async fn raw_stream(&self, request: &ChatRequest) -> Result<ChatStream, ModelError> {
+        let response = self.post(&self.body(request, true)?).await?;
+        let (tx, stream) = ChannelStream::channel(STREAM_BUFFER);
+        tokio::spawn(pump(response, tx, self.timeout));
+        Ok(stream.boxed())
+    }
+
+    async fn post(&self, body: &Value) -> Result<reqwest::Response, ModelError> {
+        let mut req = self
+            .http
+            .post(format!("{}/chat/completions", self.base_url))
+            .json(body);
+        if let Some(key) = &self.api_key {
+            req = req.bearer_auth(key);
+        }
+        let response = tokio::time::timeout(self.timeout, req.send())
+            .await
+            .map_err(|_| ModelError::Transport("timed out waiting for the response".into()))?
+            .map_err(|e| ModelError::Transport(e.to_string()))?;
+        let status = response.status();
+        if status.is_success() {
+            return Ok(response);
+        }
+        let retry_after = response
+            .headers()
+            .get(RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| super::retry_after::parse(v, SystemTime::now()));
+        let text = response
+            .text()
+            .await
+            .map_err(|e| ModelError::Transport(e.to_string()))?;
+        Err(ModelError::from_http(status.as_u16(), &text, retry_after))
+    }
+}
+
+#[async_trait]
+impl ChatModel for OpenAiCompatClient {
+    fn wire_request(&self, request: &ChatRequest) -> Result<ChatRequest, ModelError> {
+        self.prepare(request.clone()).map(|(wire, _)| wire)
+    }
+
+    async fn chat(&self, request: ChatRequest) -> Result<ChatResponse, ModelError> {
+        let (request, decode) = self.prepare(request)?;
+        let response = self.raw_chat(&request).await?;
+        if decode {
+            prompt_tools::decode(response)
+        } else {
+            Ok(response)
+        }
+    }
+
+    async fn chat_stream(&self, request: ChatRequest) -> Result<ChatStream, ModelError> {
+        let (request, decode) = self.prepare(request)?;
+        let mut stream = self.raw_stream(&request).await?;
+        if !decode {
+            return Ok(stream);
+        }
+        // The envelope is only meaningful whole: buffer the reply, decode it with the same
+        // codec as `chat`, and replay the canonical response as events. A failure here is
+        // reported before any event is forwarded.
+        let mut acc = StreamAccumulator::new();
+        while let Some(event) = poll_fn(|cx| stream.as_mut().poll_next(cx)).await {
+            acc.push(&event?);
+        }
+        let mut response = prompt_tools::decode(acc.finish()?)?;
+        if response.model.is_empty() {
+            // Same fallback as the non-streaming parser.
+            response.model.clone_from(&self.model);
+        }
+        let mut events = response_to_events(&response);
+        // A provider that sent no usage gets no usage event, as in the original stream.
+        events.retain(|e| !matches!(e, StreamEvent::Usage(u) if *u == Usage::default()));
+        let (tx, replay) = ChannelStream::channel(events.len().max(1));
+        for event in events {
+            // The channel holds every event, so this cannot block or fail.
+            let _ = tx.try_send(Ok(event));
+        }
+        Ok(replay.boxed())
+    }
+}
+
+/// Send events; `false` means the consumer dropped the stream and the pump should stop.
+async fn emit(tx: &EventSender, events: Vec<StreamEvent>) -> bool {
+    for event in events {
+        if tx.send(Ok(event)).await.is_err() {
+            return false;
+        }
+    }
+    true
+}
+
+/// Read the SSE body and feed translated events into the channel until the stream ends,
+/// fails, stalls past `idle`, or the consumer drops it.
+async fn pump(mut response: reqwest::Response, tx: EventSender, idle: Duration) {
+    let mut decoder = SseDecoder::default();
+    let mut translator = ChunkTranslator::default();
+    let mut done = false;
+    while !done {
+        // Select against the receiver closing, so a consumer that drops the stream aborts
+        // a request stalled between chunks instead of waiting out the idle timeout.
+        let next = tokio::select! {
+            () = tx.closed() => return,
+            next = tokio::time::timeout(idle, response.chunk()) => next,
+        };
+        let bytes = match next {
+            Err(_) => {
+                let _ = tx
+                    .send(Err(ModelError::Transport("stream stalled".into())))
+                    .await;
+                return;
+            }
+            Ok(Err(e)) => {
+                let _ = tx.send(Err(ModelError::Transport(e.to_string()))).await;
+                return;
+            }
+            Ok(Ok(None)) => break,
+            Ok(Ok(Some(bytes))) => bytes,
+        };
+        for payload in decoder.feed(&bytes) {
+            if payload == "[DONE]" {
+                done = true;
+                break;
+            }
+            match translator.push(&payload) {
+                Ok(events) => {
+                    if !emit(&tx, events).await {
+                        return;
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send(Err(e)).await;
+                    return;
+                }
+            }
+        }
+    }
+    if !done
+        && let Some(payload) = decoder.finish()
+        && payload != "[DONE]"
+    {
+        match translator.push(&payload) {
+            Ok(events) => {
+                if !emit(&tx, events).await {
+                    return;
+                }
+            }
+            Err(e) => {
+                let _ = tx.send(Err(e)).await;
+                return;
+            }
+        }
+    }
+    match translator.finish() {
+        Ok(events) => {
+            emit(&tx, events).await;
+        }
+        Err(e) => {
+            let _ = tx.send(Err(e)).await;
+        }
+    }
+}

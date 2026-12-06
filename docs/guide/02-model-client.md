@@ -1,0 +1,121 @@
+# The OpenAI-compatible client
+
+Ollama and llama.cpp's `llama-server` both speak the OpenAI chat completions API, so tati
+has exactly one client for them: `OpenAiCompatClient`. This guide explains how it is built,
+how it turns tati's types into HTTP and back, and how streaming works. Run the companion
+program with `TATI_MODEL=<model> cargo run --example openai_client`
+([`examples/openai_client.rs`](../../examples/openai_client.rs)).
+
+## Building a client
+
+```rust
+use tati::model::{ChatModel, ChatRequest, OpenAiCompatClient};
+use tati::message::Message;
+
+let client = OpenAiCompatClient::ollama("qwen3.5:9b").build()?;
+let reply = client.chat(ChatRequest::new(vec![Message::user("hi")])).await?;
+```
+
+| Constructor | Default base URL |
+| --- | --- |
+| `OpenAiCompatClient::ollama(model)` | `http://localhost:11434/v1` (`OLLAMA_URL`) |
+| `OpenAiCompatClient::llama_server(model)` | `http://localhost:8080/v1` (`LLAMA_SERVER_URL`) |
+| `OpenAiCompatClient::builder(base_url, model)` | whatever you pass |
+
+All three return an `OpenAiCompatBuilder`. A preset only picks the default URL; there is no
+provider-specific type. The builder methods are `base_url`, `api_key`, `api_key_env`,
+`timeout`, `http_client` and `tool_call_mode`, then `build()`, which returns
+`Result<_, ModelError>` and rejects an empty model or URL up front.
+
+- **API key.** Local servers need none. For others use `api_key_env("MY_VAR")`, which reads
+  the variable when `build` runs, or `api_key(..)`. The key is sent as
+  `Authorization: Bearer ..` and never appears in `Debug` output. Never hardcode it.
+- **Timeout.** One duration, default 300 s (a cold local model can take a while to load). It
+  bounds a non-streaming call, the wait for response headers, and, for streams, the gap
+  between two chunks, so a long generation that keeps producing tokens is never cut off.
+- **`http_client`.** Inject your own `reqwest::Client` for proxies, TLS roots or pooling.
+- **`tool_call_mode`.** `ToolCallMode::Native` (default: tools go in the `tools` field and
+  replies carry native `tool_calls`) or `ToolCallMode::PromptJson` for models whose template
+  has no tool support: tools move into the prompt and calls are decoded from a JSON envelope.
+  See [08-prompt-tool-protocol.md](08-prompt-tool-protocol.md).
+
+## One place for the wire format
+
+`src/model/openai_wire.rs` is the only code that knows the OpenAI JSON shape.
+
+Request: `model`, `stream`, `messages`, `tools` (as `{"type":"function","function":{..}}`),
+`temperature`, `top_p`, `max_tokens`, `stop`, `seed`, `response_format`, then every key of
+`ChatRequest::extra` merged in (so you can pass `keep_alive` or `chat_template_kwargs`
+without waiting for the library; a key that collides with a typed field is an
+`InvalidRequest` error, see [constrained output](07-constrained-output.md)). Messages convert like this:
+
+| tati | wire |
+| --- | --- |
+| `System`, `User` | `{"role", "content"}` |
+| `Assistant` | `content` (null when empty and there are tool calls) plus `tool_calls` whose `arguments` is a JSON string |
+| `Tool` | `{"role":"tool","tool_call_id","content"}`; `is_error` stays in tati, the model sees the text |
+
+Response: the first choice's `message` becomes the assistant message. Reasoning text is read
+from `reasoning_content` (llama-server) or `reasoning` (Ollama) into its own field. Tool
+arguments are parsed from the JSON string (or taken as-is if a server sends an object); bad
+JSON is a `ModelError::Decode`. A missing tool-call id is generated (`call_0`, ...). Usage
+reads `prompt_tokens`, `completion_tokens` and `prompt_tokens_details.cached_tokens`.
+`finish_reason` maps through `FinishReason::from_provider`; some servers say `stop` while
+returning tool calls, so tool calls present with `stop` is reported as `ToolUse`.
+
+## Errors
+
+Nothing from `reqwest` escapes. A non-2xx status goes through
+`ModelError::from_http(status, body, retry_after)` (the `Retry-After` header in seconds is
+kept on `RateLimit`), which sorts the response into `RateLimit`, `ContextOverflow`, `Auth`,
+`InvalidRequest` or `Api`. Connection failures, timeouts and stalled streams are
+`Transport`; unparseable bodies, bad tool arguments and streams that end without a finish
+reason are `Decode`. For `chat_stream`, failures before the first event come back as the
+`Err` of the call itself; later ones arrive as an `Err` item and end the stream.
+
+## Streaming
+
+`chat_stream` posts with `stream: true` and `stream_options.include_usage` (turn the latter
+off with the builder's `stream_usage(false)` for a server that rejects it), then spawns a
+task that reads the body and sends events into a bounded channel; the returned
+`ChannelStream` is boxed as a `ChatStream`. Dropping the stream closes the channel, the
+task stops reading and the connection closes. The task also waits on the channel closing
+while it is blocked reading the next chunk, so dropping a stream that is stalled between
+chunks aborts the request at once. Dropping the `chat` or `chat_stream` future before the
+response headers arrive cancels the request the same way.
+
+The pipeline has two small state machines, both pure and unit-testable:
+
+1. **`SseDecoder`** buffers raw bytes and splits on newlines, so a line cut across network
+   packets (even in the middle of a multibyte character) is reassembled before it is decoded.
+   It accepts `\n` and `\r\n`, ignores comment lines and returns the payload of each
+   `data:` line.
+2. **`ChunkTranslator`** turns each JSON chunk into granular `StreamEvent`s: `MessageStart`
+   on the first chunk, then `ContentStart`/`ContentDelta`/`ContentStop` for text, reasoning
+   and tool-call blocks. Tool-call fragments are merged **by their `index`**: the first
+   fragment opens a `ToolCall` block (id and name), the rest are `ToolArguments` deltas that
+   carry raw JSON text. The finish reason and the usage chunk (which arrives after it) are
+   held back and emitted as `Usage` then `MessageStop` when the stream ends with
+   `data: [DONE]` or the connection closes. Usage is picked up wherever it arrives: on the
+   finish chunk, or on a later chunk with `choices: []`. A server that never sends it
+   gives zero usage, not an error. A top-level `error` payload becomes an `Err` item even
+   after HTTP 200 and partial text; the text deltas already sent stay delivered.
+
+### Token-limit truncation
+
+When the finish reason is `length` (`MaxTokens`) and a tool call's JSON arguments were cut
+off, the response keeps `MaxTokens`, carries no tool calls (dispatching a half-written call
+is unsafe) and is not an error. The same cut-off with a tool-use finish is a `Decode` error.
+This holds for `chat` and for `StreamAccumulator`.
+
+`StreamAccumulator` folds the events back into a `ChatResponse`, and a test asserts it equals
+what `chat` returns for the same reply, so both paths have one shape.
+
+## Testing it
+
+The client is tested against a local stub server (`tests/common/mod.rs`), never a real
+model: `StubServer::start(vec![StubReply::json(..), StubReply::sse(..)])` answers requests in
+order and records them. Live tests are opt-in: set `TATI_LIVE_OLLAMA_MODEL` and/or
+`TATI_LIVE_LLAMA_SERVER_MODEL` (plus `TATI_LIVE_OLLAMA_URL` / `TATI_LIVE_LLAMA_SERVER_URL`
+to move the endpoint) and run `cargo test --test openai_client live_`. They assert structure
+(roles, usage present, stream completes), never exact wording.

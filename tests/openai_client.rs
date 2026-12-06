@@ -1,0 +1,913 @@
+//! Seam 2: `OpenAiCompatClient` against a local stub OpenAI-compatible server.
+
+mod common;
+
+use std::future::poll_fn;
+use std::time::Duration;
+
+use serde_json::json;
+use tati::error::ModelError;
+use tati::message::{Message, ToolCall, Usage};
+use tati::model::{
+    ChatModel, ChatRequest, ChatStream, FinishReason, GenerationOptions, OpenAiCompatClient,
+    ResponseFormat, StreamAccumulator, StreamEvent, ToolSpec,
+};
+
+use common::{StubReply, StubServer, chunk, completion};
+
+async fn client_for(stub: &StubServer) -> OpenAiCompatClient {
+    OpenAiCompatClient::builder(&stub.base_url(), "test-model")
+        .build()
+        .unwrap()
+}
+
+fn ask(text: &str) -> ChatRequest {
+    ChatRequest::new(vec![Message::user(text)])
+}
+
+async fn collect(mut stream: ChatStream) -> Vec<Result<StreamEvent, ModelError>> {
+    let mut out = Vec::new();
+    while let Some(item) = poll_fn(|cx| stream.as_mut().poll_next(cx)).await {
+        out.push(item);
+    }
+    out
+}
+
+// ---------------------------------------------------------------- non-streaming chat
+
+#[tokio::test]
+async fn chat_returns_text_usage_model_and_finish_reason() {
+    let stub = StubServer::start(vec![StubReply::json(completion(
+        "served-model",
+        "pong",
+        "stop",
+        (11, 3),
+    ))])
+    .await;
+    let client = client_for(&stub).await;
+
+    let resp = client.chat(ask("ping")).await.unwrap();
+
+    assert_eq!(resp.message.content(), "pong");
+    assert!(matches!(resp.message, Message::Assistant { .. }));
+    assert_eq!(
+        resp.usage,
+        Usage {
+            input_tokens: 11,
+            output_tokens: 3,
+            cached_tokens: 0
+        }
+    );
+    assert_eq!(resp.model, "served-model");
+    assert_eq!(resp.finish_reason, FinishReason::EndTurn);
+}
+
+#[tokio::test]
+async fn chat_posts_to_chat_completions_with_wire_format_messages() {
+    let stub =
+        StubServer::start(vec![StubReply::json(completion("m", "ok", "stop", (1, 1)))]).await;
+    let client = client_for(&stub).await;
+    let request = ChatRequest::new(vec![
+        Message::system("be brief"),
+        Message::user("add 2 and 3"),
+        Message::assistant_with_tools(
+            "",
+            vec![ToolCall::new("c1", "add", json!({"a": 2, "b": 3}))],
+        ),
+        Message::tool("c1", "add", "5"),
+    ])
+    .with_tools(vec![ToolSpec {
+        name: "add".into(),
+        description: "Add numbers".into(),
+        parameters: json!({"type": "object", "properties": {"a": {"type": "number"}}}),
+    }])
+    .with_options(GenerationOptions {
+        temperature: Some(0.5),
+        max_tokens: Some(64),
+        stop: vec!["END".into()],
+        seed: Some(7),
+        ..Default::default()
+    })
+    .with_response_format(ResponseFormat::JsonObject)
+    .with_extra("keep_alive", json!("5m"));
+
+    client.chat(request).await.unwrap();
+
+    let reqs = stub.requests();
+    assert_eq!(reqs.len(), 1);
+    assert_eq!(reqs[0].method, "POST");
+    assert_eq!(reqs[0].path, "/v1/chat/completions");
+    assert_eq!(
+        reqs[0].body,
+        json!({
+            "model": "test-model",
+            "stream": false,
+            "messages": [
+                {"role": "system", "content": "be brief"},
+                {"role": "user", "content": "add 2 and 3"},
+                {"role": "assistant", "content": null, "tool_calls": [{
+                    "id": "c1", "type": "function",
+                    "function": {"name": "add", "arguments": "{\"a\":2,\"b\":3}"}
+                }]},
+                {"role": "tool", "tool_call_id": "c1", "content": "5"},
+            ],
+            "tools": [{"type": "function", "function": {
+                "name": "add", "description": "Add numbers",
+                "parameters": {"type": "object", "properties": {"a": {"type": "number"}}}
+            }}],
+            "temperature": 0.5,
+            "max_tokens": 64,
+            "stop": ["END"],
+            "seed": 7,
+            "response_format": {"type": "json_object"},
+            "keep_alive": "5m",
+        })
+    );
+}
+
+#[tokio::test]
+async fn chat_parses_tool_calls_and_reasoning() {
+    let stub = StubServer::start(vec![StubReply::json(json!({
+        "model": "m",
+        "choices": [{
+            "message": {
+                "role": "assistant",
+                "content": null,
+                "reasoning_content": "need the tool",
+                "tool_calls": [
+                    {"id": "call_a", "type": "function",
+                     "function": {"name": "add", "arguments": "{\"a\":1,\"b\":2}"}},
+                    {"type": "function",
+                     "function": {"name": "now", "arguments": {"tz": "UTC"}}},
+                ],
+            },
+            "finish_reason": "tool_calls",
+        }],
+        "usage": {"prompt_tokens": 5, "completion_tokens": 2,
+                  "prompt_tokens_details": {"cached_tokens": 4}},
+    }))])
+    .await;
+    let client = client_for(&stub).await;
+
+    let resp = client.chat(ask("go")).await.unwrap();
+
+    assert_eq!(resp.finish_reason, FinishReason::ToolUse);
+    assert_eq!(resp.usage.cached_tokens, 4);
+    let Message::Assistant {
+        content,
+        reasoning,
+        tool_calls,
+        ..
+    } = &resp.message
+    else {
+        panic!("expected assistant message");
+    };
+    assert_eq!(content, "");
+    assert_eq!(reasoning.as_deref(), Some("need the tool"));
+    assert_eq!(
+        tool_calls[0],
+        ToolCall::new("call_a", "add", json!({"a": 1, "b": 2}))
+    );
+    assert_eq!(tool_calls[1].name, "now");
+    assert_eq!(tool_calls[1].arguments, json!({"tz": "UTC"}));
+    assert!(!tool_calls[1].id.is_empty(), "a missing id is generated");
+}
+
+#[tokio::test]
+async fn chat_reports_tool_use_when_server_says_stop_but_calls_exist() {
+    let stub = StubServer::start(vec![StubReply::json(json!({
+        "model": "m",
+        "choices": [{
+            "message": {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "c", "type": "function", "function": {"name": "x", "arguments": "{}"}}]},
+            "finish_reason": "stop",
+        }],
+    }))])
+    .await;
+    let resp = client_for(&stub).await.chat(ask("go")).await.unwrap();
+    assert_eq!(resp.finish_reason, FinishReason::ToolUse);
+}
+
+#[tokio::test]
+async fn chat_with_unparseable_body_is_a_decode_error() {
+    let stub = StubServer::start(vec![StubReply::text(200, "not json")]).await;
+    let err = client_for(&stub).await.chat(ask("x")).await.unwrap_err();
+    assert!(matches!(err, ModelError::Decode(_)), "{err:?}");
+}
+
+#[tokio::test]
+async fn chat_with_bad_tool_arguments_is_an_invalid_tool_call() {
+    let stub = StubServer::start(vec![StubReply::json(json!({
+        "model": "m",
+        "choices": [{"message": {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "c", "type": "function", "function": {"name": "x", "arguments": "{oops"}}]},
+            "finish_reason": "tool_calls"}],
+    }))])
+    .await;
+    let err = client_for(&stub).await.chat(ask("x")).await.unwrap_err();
+    assert!(matches!(err, ModelError::InvalidToolCall { .. }), "{err:?}");
+}
+
+// ---------------------------------------------------------------- error mapping
+
+async fn chat_error(reply: StubReply) -> ModelError {
+    let stub = StubServer::start(vec![reply]).await;
+    client_for(&stub).await.chat(ask("x")).await.unwrap_err()
+}
+
+#[tokio::test]
+async fn http_429_is_rate_limit_with_retry_after() {
+    let err = chat_error(
+        StubReply::status(429, json!({"error": {"message": "slow down"}}))
+            .with_header("retry-after", "7"),
+    )
+    .await;
+    assert_eq!(
+        err,
+        ModelError::RateLimit {
+            retry_after: Some(Duration::from_secs(7)),
+            message: "slow down".into()
+        }
+    );
+}
+
+#[tokio::test]
+async fn http_401_is_auth() {
+    let err = chat_error(StubReply::status(
+        401,
+        json!({"error": {"message": "bad key", "code": "invalid_api_key"}}),
+    ))
+    .await;
+    assert_eq!(err, ModelError::Auth("bad key".into()));
+}
+
+#[tokio::test]
+async fn http_404_unknown_model_is_invalid_request() {
+    let err = chat_error(StubReply::status(
+        404,
+        json!({"error": {"message": "model 'nope' not found"}}),
+    ))
+    .await;
+    assert_eq!(
+        err,
+        ModelError::InvalidRequest("model 'nope' not found".into())
+    );
+}
+
+#[tokio::test]
+async fn context_overflow_is_its_own_variant() {
+    let err = chat_error(StubReply::status(
+        400,
+        json!({"error": {"message": "the request exceeds the available context size",
+                         "type": "exceed_context_size_error"}}),
+    ))
+    .await;
+    assert!(matches!(err, ModelError::ContextOverflow(_)), "{err:?}");
+}
+
+#[tokio::test]
+async fn http_503_is_api_error_with_status_and_body() {
+    let err = chat_error(StubReply::text(503, "loading model")).await;
+    assert_eq!(
+        err,
+        ModelError::Api {
+            status: 503,
+            body: "loading model".into(),
+            retry_after: None,
+        }
+    );
+}
+
+#[tokio::test]
+async fn connection_refused_is_transport() {
+    // Port 1 (tcpmux) is privileged and never bound by another test, so the refusal cannot
+    // race with a freed port being reused.
+    let client = OpenAiCompatClient::builder("http://127.0.0.1:1/v1", "m")
+        .build()
+        .unwrap();
+    let err = client.chat(ask("x")).await.unwrap_err();
+    assert!(matches!(err, ModelError::Transport(_)), "{err:?}");
+}
+
+#[tokio::test]
+async fn slow_server_trips_the_timeout_as_transport() {
+    let stub = StubServer::start(vec![
+        StubReply::json(completion("m", "late", "stop", (1, 1))).delayed(Duration::from_secs(2)),
+    ])
+    .await;
+    let client = OpenAiCompatClient::builder(&stub.base_url(), "m")
+        .timeout(Duration::from_millis(100))
+        .build()
+        .unwrap();
+    let err = client.chat(ask("x")).await.unwrap_err();
+    assert!(matches!(err, ModelError::Transport(_)), "{err:?}");
+}
+
+#[tokio::test]
+async fn errors_before_the_first_event_are_returned_by_chat_stream() {
+    let stub = StubServer::start(vec![StubReply::status(
+        401,
+        json!({"error": {"message": "bad key"}}),
+    )])
+    .await;
+    let err = client_for(&stub)
+        .await
+        .chat_stream(ask("x"))
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(err, ModelError::Auth("bad key".into()));
+}
+
+// ---------------------------------------------------------------- configuration
+
+#[tokio::test]
+async fn api_key_is_sent_as_bearer_and_absent_by_default() {
+    let stub = StubServer::start(vec![
+        StubReply::json(completion("m", "a", "stop", (1, 1))),
+        StubReply::json(completion("m", "b", "stop", (1, 1))),
+    ])
+    .await;
+    let keyed = OpenAiCompatClient::builder(&stub.base_url(), "m")
+        .api_key("sk-test")
+        .build()
+        .unwrap();
+    keyed.chat(ask("x")).await.unwrap();
+    client_for(&stub).await.chat(ask("x")).await.unwrap();
+
+    let reqs = stub.requests();
+    assert_eq!(
+        reqs[0].headers.get("authorization").unwrap(),
+        "Bearer sk-test"
+    );
+    assert!(!reqs[1].headers.contains_key("authorization"));
+}
+
+#[tokio::test]
+async fn api_key_can_come_from_an_environment_variable() {
+    // Cargo sets CARGO_PKG_NAME ("tati") for test binaries, so no process state is mutated.
+    let stub = StubServer::start(vec![StubReply::json(completion("m", "a", "stop", (1, 1)))]).await;
+    let client = OpenAiCompatClient::builder(&stub.base_url(), "m")
+        .api_key_env("CARGO_PKG_NAME")
+        .build()
+        .unwrap();
+    client.chat(ask("x")).await.unwrap();
+    assert_eq!(
+        stub.requests()[0].headers.get("authorization").unwrap(),
+        "Bearer tati"
+    );
+}
+
+#[test]
+fn debug_output_never_contains_the_api_key() {
+    let client = OpenAiCompatClient::builder("http://x/v1", "m")
+        .api_key("sk-secret")
+        .build()
+        .unwrap();
+    assert!(!format!("{client:?}").contains("sk-secret"));
+}
+
+#[test]
+fn presets_use_the_local_default_urls_and_can_be_overridden() {
+    let ollama = OpenAiCompatClient::ollama("llama3").build().unwrap();
+    assert_eq!(ollama.base_url(), "http://localhost:11434/v1");
+    assert_eq!(ollama.model(), "llama3");
+
+    let llama = OpenAiCompatClient::llama_server("qwen").build().unwrap();
+    assert_eq!(llama.base_url(), "http://localhost:8080/v1");
+
+    let moved = OpenAiCompatClient::ollama("m")
+        .base_url("http://gpu-box:11434/v1/")
+        .build()
+        .unwrap();
+    assert_eq!(moved.base_url(), "http://gpu-box:11434/v1");
+}
+
+#[test]
+fn build_rejects_empty_model_or_url() {
+    assert!(matches!(
+        OpenAiCompatClient::ollama("").build().unwrap_err(),
+        ModelError::InvalidRequest(_)
+    ));
+    assert!(matches!(
+        OpenAiCompatClient::builder(" ", "m").build().unwrap_err(),
+        ModelError::InvalidRequest(_)
+    ));
+}
+
+#[tokio::test]
+async fn an_injected_reqwest_client_is_used() {
+    let stub = StubServer::start(vec![StubReply::json(completion("m", "a", "stop", (1, 1)))]).await;
+    let http = reqwest::Client::builder()
+        .user_agent("tati-test-agent")
+        .build()
+        .unwrap();
+    let client = OpenAiCompatClient::builder(&stub.base_url(), "m")
+        .http_client(http)
+        .build()
+        .unwrap();
+    client.chat(ask("x")).await.unwrap();
+    assert_eq!(
+        stub.requests()[0].headers.get("user-agent").unwrap(),
+        "tati-test-agent"
+    );
+}
+
+#[tokio::test]
+async fn client_is_usable_as_a_dyn_chat_model() {
+    let stub = StubServer::start(vec![StubReply::json(completion(
+        "m",
+        "dyn",
+        "stop",
+        (1, 1),
+    ))])
+    .await;
+    let model: std::sync::Arc<dyn ChatModel> = std::sync::Arc::new(client_for(&stub).await);
+    assert_eq!(model.chat(ask("x")).await.unwrap().message.content(), "dyn");
+}
+
+// ---------------------------------------------------------------- streaming
+
+#[tokio::test]
+async fn stream_yields_granular_events_that_accumulate_to_the_response() {
+    let stub = StubServer::start(vec![StubReply::sse(vec![
+        chunk("m", json!({"role": "assistant", "content": ""}), None),
+        chunk("m", json!({"reasoning_content": "hmm"}), None),
+        chunk("m", json!({"content": "Hel"}), None),
+        chunk("m", json!({"content": "lo"}), None),
+        chunk("m", json!({}), Some("stop")),
+        json!({"model": "m", "choices": [], "usage": {"prompt_tokens": 9, "completion_tokens": 2}}),
+    ])])
+    .await;
+    let stream = client_for(&stub)
+        .await
+        .chat_stream(ask("hi"))
+        .await
+        .unwrap();
+    let events: Vec<StreamEvent> = collect(stream)
+        .await
+        .into_iter()
+        .map(Result::unwrap)
+        .collect();
+
+    assert_eq!(
+        events.first(),
+        Some(&StreamEvent::MessageStart {
+            model: Some("m".into())
+        })
+    );
+    assert_eq!(
+        events.last(),
+        Some(&StreamEvent::MessageStop {
+            finish_reason: FinishReason::EndTurn
+        })
+    );
+    assert!(events.contains(&StreamEvent::Usage(Usage {
+        input_tokens: 9,
+        output_tokens: 2,
+        cached_tokens: 0
+    })));
+    let mut acc = StreamAccumulator::new();
+    events.iter().for_each(|e| acc.push(e));
+    let resp = acc.finish().unwrap();
+    assert_eq!(resp.message.content(), "Hello");
+    let Message::Assistant { reasoning, .. } = &resp.message else {
+        panic!("assistant expected")
+    };
+    assert_eq!(reasoning.as_deref(), Some("hmm"));
+    assert_eq!(resp.usage.input_tokens, 9);
+    assert_eq!(stub.requests()[0].body["stream"], json!(true));
+    assert_eq!(
+        stub.requests()[0].body["stream_options"],
+        json!({"include_usage": true})
+    );
+}
+
+#[tokio::test]
+async fn sse_lines_split_across_packets_are_reassembled() {
+    let full = format!(
+        "data: {}\n\ndata: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+        chunk("m", json!({"content": "héllo "}), None),
+        chunk("m", json!({"content": "wörld"}), None),
+        chunk("m", json!({}), Some("stop")),
+    )
+    .into_bytes();
+    // Cut every 7 bytes: lands inside JSON, inside "data:", between CR/LF pairs and inside
+    // a multibyte character.
+    let packets: Vec<Vec<u8>> = full.chunks(7).map(<[u8]>::to_vec).collect();
+    let stub = StubServer::start(vec![StubReply::sse_raw(packets)]).await;
+
+    let stream = client_for(&stub).await.chat_stream(ask("x")).await.unwrap();
+    let mut acc = StreamAccumulator::new();
+    for item in collect(stream).await {
+        acc.push(&item.unwrap());
+    }
+    assert_eq!(acc.finish().unwrap().message.content(), "héllo wörld");
+}
+
+#[tokio::test]
+async fn crlf_line_endings_and_comments_are_tolerated() {
+    let body = format!(
+        ": keep-alive\r\n\r\ndata:{}\r\n\r\ndata: {}\r\n\r\ndata: [DONE]\r\n\r\n",
+        chunk("m", json!({"content": "ok"}), None),
+        chunk("m", json!({}), Some("stop")),
+    );
+    let stub = StubServer::start(vec![StubReply::sse_raw(vec![body.into_bytes()])]).await;
+    let stream = client_for(&stub).await.chat_stream(ask("x")).await.unwrap();
+    let mut acc = StreamAccumulator::new();
+    for item in collect(stream).await {
+        acc.push(&item.unwrap());
+    }
+    assert_eq!(acc.finish().unwrap().message.content(), "ok");
+}
+
+#[tokio::test]
+async fn tool_call_fragments_are_merged_by_index() {
+    let frag = |index: u64, id: Option<&str>, name: Option<&str>, args: &str| {
+        let mut call = json!({"index": index, "type": "function", "function": {"arguments": args}});
+        if let Some(id) = id {
+            call["id"] = json!(id);
+        }
+        if let Some(name) = name {
+            call["function"]["name"] = json!(name);
+        }
+        chunk("m", json!({"tool_calls": [call]}), None)
+    };
+    let stub = StubServer::start(vec![StubReply::sse(vec![
+        chunk("m", json!({"content": "Let me check. "}), None),
+        frag(0, Some("call_a"), Some("add"), ""),
+        frag(0, None, None, "{\"a\":"),
+        frag(0, None, None, "1,\"b\":2}"),
+        frag(1, Some("call_b"), Some("now"), "{\"tz\":\"UTC\"}"),
+        chunk("m", json!({}), Some("tool_calls")),
+    ])])
+    .await;
+    let stream = client_for(&stub).await.chat_stream(ask("x")).await.unwrap();
+    let events: Vec<StreamEvent> = collect(stream)
+        .await
+        .into_iter()
+        .map(Result::unwrap)
+        .collect();
+
+    // Arguments stream as raw JSON text fragments before they are merged.
+    let fragments: Vec<&str> = events
+        .iter()
+        .filter_map(|e| match e {
+            StreamEvent::ContentDelta {
+                delta: tati::model::BlockDelta::ToolArguments(t),
+                ..
+            } => Some(t.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(fragments, ["{\"a\":", "1,\"b\":2}", "{\"tz\":\"UTC\"}"]);
+
+    let mut acc = StreamAccumulator::new();
+    events.iter().for_each(|e| acc.push(e));
+    let resp = acc.finish().unwrap();
+    assert_eq!(resp.finish_reason, FinishReason::ToolUse);
+    assert_eq!(resp.message.content(), "Let me check. ");
+    assert_eq!(
+        resp.message.tool_calls(),
+        [
+            ToolCall::new("call_a", "add", json!({"a": 1, "b": 2})),
+            ToolCall::new("call_b", "now", json!({"tz": "UTC"})),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn streamed_and_non_streamed_replies_have_the_same_shape() {
+    let call = json!({"id": "c1", "type": "function",
+                      "function": {"name": "add", "arguments": "{\"a\":1}"}});
+    let stub = StubServer::start(vec![
+        StubReply::json(json!({"model": "m", "choices": [{"message": {
+            "role": "assistant", "content": "hi", "tool_calls": [call.clone()]},
+            "finish_reason": "tool_calls"}],
+            "usage": {"prompt_tokens": 3, "completion_tokens": 4}})),
+        StubReply::sse(vec![
+            chunk("m", json!({"content": "hi"}), None),
+            chunk("m", json!({"tool_calls": [{"index": 0, "id": "c1", "type": "function",
+                "function": {"name": "add", "arguments": "{\"a\":1}"}}]}), None),
+            chunk("m", json!({}), Some("tool_calls")),
+            json!({"model": "m", "choices": [], "usage": {"prompt_tokens": 3, "completion_tokens": 4}}),
+        ]),
+    ])
+    .await;
+    let client = client_for(&stub).await;
+    let direct = client.chat(ask("x")).await.unwrap();
+    let mut acc = StreamAccumulator::new();
+    for item in collect(client.chat_stream(ask("x")).await.unwrap()).await {
+        acc.push(&item.unwrap());
+    }
+    assert_eq!(acc.finish().unwrap(), direct);
+}
+
+#[tokio::test]
+async fn stream_cut_before_a_finish_reason_ends_with_a_decode_error() {
+    let stub = StubServer::start(vec![StubReply::sse_raw(vec![
+        format!("data: {}\n\n", chunk("m", json!({"content": "par"}), None)).into_bytes(),
+    ])])
+    .await;
+    let items = collect(client_for(&stub).await.chat_stream(ask("x")).await.unwrap()).await;
+    assert!(
+        matches!(items.last(), Some(Err(ModelError::Decode(_)))),
+        "{items:?}"
+    );
+}
+
+#[tokio::test]
+async fn error_payload_inside_the_stream_is_classified() {
+    let stub = StubServer::start(vec![StubReply::sse(vec![json!({
+        "error": {"message": "Rate limit reached", "code": "rate_limit_exceeded"}
+    })])])
+    .await;
+    let items = collect(client_for(&stub).await.chat_stream(ask("x")).await.unwrap()).await;
+    assert!(
+        matches!(items.last(), Some(Err(ModelError::RateLimit { .. }))),
+        "{items:?}"
+    );
+}
+
+async fn stream_response(
+    events: Vec<serde_json::Value>,
+) -> Result<tati::model::ChatResponse, ModelError> {
+    let stub = StubServer::start(vec![StubReply::sse(events)]).await;
+    let mut acc = StreamAccumulator::new();
+    for item in collect(client_for(&stub).await.chat_stream(ask("x")).await.unwrap()).await {
+        acc.push(&item?);
+    }
+    acc.finish()
+}
+
+#[tokio::test]
+async fn usage_on_the_finish_chunk_is_reported() {
+    let mut finish = chunk("m", json!({}), Some("stop"));
+    finish["usage"] = json!({"prompt_tokens": 7, "completion_tokens": 3});
+    let resp = stream_response(vec![chunk("m", json!({"content": "hi"}), None), finish])
+        .await
+        .unwrap();
+    assert_eq!((resp.usage.input_tokens, resp.usage.output_tokens), (7, 3));
+}
+
+#[tokio::test]
+async fn usage_on_a_later_empty_choices_chunk_is_reported() {
+    let usage_only = json!({
+        "model": "m", "choices": [],
+        "usage": {"prompt_tokens": 9, "completion_tokens": 2},
+    });
+    let resp = stream_response(vec![
+        chunk("m", json!({"content": "hi"}), None),
+        chunk("m", json!({}), Some("stop")),
+        usage_only,
+    ])
+    .await
+    .unwrap();
+    assert_eq!((resp.usage.input_tokens, resp.usage.output_tokens), (9, 2));
+}
+
+#[tokio::test]
+async fn missing_usage_is_zero_not_an_error() {
+    let resp = stream_response(vec![
+        chunk("m", json!({"content": "hi"}), None),
+        chunk("m", json!({}), Some("stop")),
+    ])
+    .await
+    .unwrap();
+    assert_eq!(resp.usage, Usage::default());
+    assert_eq!(resp.message.content(), "hi");
+}
+
+#[tokio::test]
+async fn stream_usage_can_be_turned_off() {
+    let stub = StubServer::start(vec![StubReply::sse(vec![chunk(
+        "m",
+        json!({"content": "x"}),
+        Some("stop"),
+    )])])
+    .await;
+    let client = OpenAiCompatClient::builder(&stub.base_url(), "m")
+        .stream_usage(false)
+        .build()
+        .unwrap();
+    collect(client.chat_stream(ask("x")).await.unwrap()).await;
+    let body = &stub.requests()[0].body;
+    assert_eq!(body["stream"], true);
+    assert!(body.get("stream_options").is_none(), "{body}");
+}
+
+#[tokio::test]
+async fn error_payload_after_partial_text_is_surfaced_after_the_text() {
+    let stub = StubServer::start(vec![StubReply::sse(vec![
+        chunk("m", json!({"content": "par"}), None),
+        json!({"error": {"message": "server fell over"}}),
+    ])])
+    .await;
+    let items = collect(client_for(&stub).await.chat_stream(ask("x")).await.unwrap()).await;
+    assert!(
+        items
+            .iter()
+            .any(|i| matches!(i, Ok(StreamEvent::ContentDelta { .. })))
+    );
+    assert!(
+        matches!(items.last(), Some(Err(ModelError::Api { .. }))),
+        "{items:?}"
+    );
+    assert!(
+        !items
+            .iter()
+            .any(|i| matches!(i, Ok(StreamEvent::MessageStop { .. })))
+    );
+}
+
+fn truncated_tool_chunks(finish: &str) -> Vec<serde_json::Value> {
+    vec![
+        chunk(
+            "m",
+            json!({"tool_calls": [{"index": 0, "id": "c1", "function": {
+                "name": "add", "arguments": "{\"a\": 1, \"b"}}]}),
+            None,
+        ),
+        chunk("m", json!({}), Some(finish)),
+    ]
+}
+
+#[tokio::test]
+async fn streamed_tool_call_cut_by_the_token_limit_keeps_max_tokens() {
+    let resp = stream_response(truncated_tool_chunks("length"))
+        .await
+        .unwrap();
+    assert_eq!(resp.finish_reason, FinishReason::MaxTokens);
+    assert!(resp.message.tool_calls().is_empty());
+}
+
+#[tokio::test]
+async fn streamed_truncated_tool_call_with_tool_finish_is_an_invalid_tool_call() {
+    let err = stream_response(truncated_tool_chunks("tool_calls"))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ModelError::InvalidToolCall { .. }), "{err:?}");
+}
+
+fn truncated_completion(finish: &str) -> serde_json::Value {
+    json!({
+        "model": "m",
+        "choices": [{"index": 0, "finish_reason": finish, "message": {
+            "role": "assistant", "content": null,
+            "tool_calls": [{"id": "c1", "type": "function", "function": {
+                "name": "add", "arguments": "{\"a\": 1, \"b"}}],
+        }}],
+    })
+}
+
+#[tokio::test]
+async fn non_streamed_tool_call_cut_by_the_token_limit_keeps_max_tokens() {
+    let stub = StubServer::start(vec![StubReply::json(truncated_completion("length"))]).await;
+    let resp = client_for(&stub).await.chat(ask("x")).await.unwrap();
+    assert_eq!(resp.finish_reason, FinishReason::MaxTokens);
+    assert!(resp.message.tool_calls().is_empty());
+}
+
+#[tokio::test]
+async fn non_streamed_truncated_tool_call_with_tool_finish_is_an_invalid_tool_call() {
+    let stub = StubServer::start(vec![StubReply::json(truncated_completion("tool_calls"))]).await;
+    let err = client_for(&stub).await.chat(ask("x")).await.unwrap_err();
+    assert!(matches!(err, ModelError::InvalidToolCall { .. }), "{err:?}");
+}
+
+async fn wait_for_disconnect(stub: &StubServer) {
+    for _ in 0..100 {
+        if stub.disconnects() > 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("the client never closed the connection");
+}
+
+#[tokio::test]
+async fn dropping_a_stalled_stream_aborts_the_request() {
+    let stub = StubServer::start(vec![StubReply::sse_stalled(
+        vec![format!("data: {}\n\n", chunk("m", json!({"content": "a"}), None)).into_bytes()],
+        Duration::from_secs(30),
+    )])
+    .await;
+    let mut stream = client_for(&stub).await.chat_stream(ask("x")).await.unwrap();
+    let first = poll_fn(|cx| stream.as_mut().poll_next(cx)).await;
+    assert!(matches!(first, Some(Ok(StreamEvent::MessageStart { .. }))));
+    drop(stream);
+    wait_for_disconnect(&stub).await;
+}
+
+#[tokio::test]
+async fn dropping_the_call_before_headers_aborts_the_request() {
+    let stub = StubServer::start(vec![
+        StubReply::sse(vec![]).delayed(Duration::from_secs(30)),
+    ])
+    .await;
+    let client = client_for(&stub).await;
+    let pending = tokio::time::timeout(Duration::from_millis(150), client.chat_stream(ask("x")));
+    assert!(pending.await.is_err(), "the server should still be silent");
+    wait_for_disconnect(&stub).await;
+}
+
+#[tokio::test]
+async fn dropping_a_non_streaming_call_aborts_the_request() {
+    let stub = StubServer::start(vec![
+        StubReply::json(completion("m", "late", "stop", (1, 1))).delayed(Duration::from_secs(30)),
+    ])
+    .await;
+    let client = client_for(&stub).await;
+    let pending = tokio::time::timeout(Duration::from_millis(150), client.chat(ask("x")));
+    assert!(pending.await.is_err());
+    wait_for_disconnect(&stub).await;
+}
+
+#[tokio::test]
+async fn dropping_the_stream_is_safe_and_stops_the_reader() {
+    let events: Vec<_> = (0..200)
+        .map(|i| chunk("m", json!({"content": format!("t{i} ")}), None))
+        .collect();
+    let stub = StubServer::start(vec![StubReply::sse(events)]).await;
+    let mut stream = client_for(&stub).await.chat_stream(ask("x")).await.unwrap();
+    let first = poll_fn(|cx| stream.as_mut().poll_next(cx)).await;
+    assert!(matches!(first, Some(Ok(StreamEvent::MessageStart { .. }))));
+    drop(stream);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+}
+
+// ---------------------------------------------------------------- live (opt-in)
+//
+// Skipped unless the endpoint variable is set, so `cargo test` passes with no model
+// running. Variables:
+//   TATI_LIVE_OLLAMA_MODEL        model name; TATI_LIVE_OLLAMA_URL optional (default preset)
+//   TATI_LIVE_LLAMA_SERVER_MODEL  model name; TATI_LIVE_LLAMA_SERVER_URL optional
+// Assertions check structure, never exact model wording.
+
+fn live_client(
+    model_var: &str,
+    url_var: &str,
+    preset: fn(&str) -> tati::model::OpenAiCompatBuilder,
+) -> Option<OpenAiCompatClient> {
+    let model = std::env::var(model_var).ok().filter(|m| !m.is_empty())?;
+    let mut builder = preset(&model);
+    if let Ok(url) = std::env::var(url_var)
+        && !url.is_empty()
+    {
+        builder = builder.base_url(url);
+    }
+    Some(builder.timeout(Duration::from_secs(180)).build().unwrap())
+}
+
+async fn live_checks(client: OpenAiCompatClient) {
+    let request = ChatRequest::new(vec![Message::user("Reply with the single word: pong")])
+        .with_options(GenerationOptions {
+            max_tokens: Some(512),
+            temperature: Some(0.0),
+            ..Default::default()
+        });
+
+    let resp = client.chat(request.clone()).await.unwrap();
+    assert!(matches!(resp.message, Message::Assistant { .. }));
+    assert!(
+        !resp.message.content().is_empty() || resp.message.tool_calls().is_empty(),
+        "expected an answer"
+    );
+    assert!(resp.usage.input_tokens > 0, "usage reported: {resp:?}");
+
+    let stream = client.chat_stream(request).await.unwrap();
+    let mut acc = StreamAccumulator::new();
+    for item in collect(stream).await {
+        acc.push(&item.unwrap());
+    }
+    let streamed = acc.finish().unwrap();
+    assert!(matches!(streamed.message, Message::Assistant { .. }));
+    assert!(
+        streamed.usage.input_tokens > 0,
+        "stream usage: {streamed:?}"
+    );
+}
+
+#[tokio::test]
+async fn live_ollama() {
+    let Some(client) = live_client(
+        "TATI_LIVE_OLLAMA_MODEL",
+        "TATI_LIVE_OLLAMA_URL",
+        OpenAiCompatClient::ollama,
+    ) else {
+        return;
+    };
+    live_checks(client).await;
+}
+
+#[tokio::test]
+async fn live_llama_server() {
+    let Some(client) = live_client(
+        "TATI_LIVE_LLAMA_SERVER_MODEL",
+        "TATI_LIVE_LLAMA_SERVER_URL",
+        OpenAiCompatClient::llama_server,
+    ) else {
+        return;
+    };
+    live_checks(client).await;
+}

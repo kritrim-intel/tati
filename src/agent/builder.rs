@@ -1,0 +1,269 @@
+//! [`AgentBuilder`]: configuration validated up front.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use thiserror::Error;
+
+use super::Agent;
+use crate::memory::{Memory, Recall, RecallPolicy};
+use crate::model::{ChatModel, GenerationOptions, ResponseFormat};
+use crate::runtime::{
+    CancelPolicy, ContextBudget, ContextPolicy, Hook, LoopConfig, ToolRepairPolicy,
+};
+use crate::tool::{Tool, ToolSet, ToolSetError};
+
+/// Why [`AgentBuilder::build`] refused a configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[non_exhaustive]
+pub enum AgentBuildError {
+    /// The name is empty.
+    #[error("agent name must not be empty")]
+    EmptyName,
+    /// No instructions were given.
+    #[error("agent instructions must not be empty")]
+    EmptyInstructions,
+    /// `max_iterations` is zero.
+    #[error("max_iterations must be at least 1")]
+    ZeroIterations,
+    /// The context window is under the 32k floor and the budget did not opt out with
+    /// `ContextBudget::below_floor`.
+    #[error("context window of {window} tokens is below the {minimum}-token minimum")]
+    ContextWindowTooSmall {
+        /// The configured window.
+        window: usize,
+        /// The minimum, `ContextBudget::MIN_CONTEXT_WINDOW`.
+        minimum: usize,
+    },
+    /// The context budget leaves no room for a request (reserve and overhead use the whole
+    /// window).
+    #[error("context budget leaves no tokens for the request")]
+    EmptyContextBudget,
+    /// A tool was rejected (duplicate or empty name).
+    #[error(transparent)]
+    Tool(#[from] ToolSetError),
+    /// A recall limit (`max_entries` or `max_tokens`) is zero.
+    #[error("recall max_entries and max_tokens must be at least 1")]
+    ZeroRecallLimit,
+    /// `stop_at_tools` names a tool that is not registered.
+    #[error("stop_at_tools names unknown tool `{0}`")]
+    UnknownStopTool(String),
+}
+
+impl From<AgentBuildError> for crate::Error {
+    fn from(error: AgentBuildError) -> Self {
+        crate::Error::Agent(error.to_string())
+    }
+}
+
+/// Builder for [`Agent`]. `build()` validates everything.
+pub struct AgentBuilder {
+    name: String,
+    instructions: String,
+    model: Arc<dyn ChatModel>,
+    tools: ToolSet,
+    tool_error: Option<ToolSetError>,
+    max_iterations: usize,
+    finalize_on_exhaustion: bool,
+    stop_at_tools: Vec<String>,
+    options: GenerationOptions,
+    response_format: Option<ResponseFormat>,
+    cancel_policy: CancelPolicy,
+    cancel_message: Option<String>,
+    tool_repair: ToolRepairPolicy,
+    context_policy: Option<ContextPolicy>,
+    hooks: Vec<Arc<dyn Hook>>,
+    recall: Option<Recall>,
+}
+
+impl AgentBuilder {
+    pub(super) fn new(name: impl Into<String>, model: Arc<dyn ChatModel>) -> Self {
+        Self {
+            name: name.into(),
+            instructions: String::new(),
+            model,
+            tools: ToolSet::new(),
+            tool_error: None,
+            max_iterations: 10,
+            finalize_on_exhaustion: false,
+            stop_at_tools: Vec::new(),
+            options: GenerationOptions::default(),
+            response_format: None,
+            cancel_policy: CancelPolicy::default(),
+            cancel_message: None,
+            tool_repair: ToolRepairPolicy::disabled(),
+            context_policy: None,
+            hooks: Vec::new(),
+            recall: None,
+        }
+    }
+
+    /// The system prompt (required, non-empty).
+    pub fn instructions(mut self, instructions: impl Into<String>) -> Self {
+        self.instructions = instructions.into();
+        self
+    }
+
+    /// Add a tool. A duplicate or empty name is reported by `build()`.
+    pub fn tool(mut self, tool: impl Tool + 'static) -> Self {
+        if let Err(e) = self.tools.add(tool) {
+            self.tool_error.get_or_insert(e);
+        }
+        self
+    }
+
+    /// Add an already shared tool.
+    pub fn tool_shared(mut self, tool: Arc<dyn Tool>) -> Self {
+        if let Err(e) = self.tools.add_shared(tool) {
+            self.tool_error.get_or_insert(e);
+        }
+        self
+    }
+
+    /// Most model calls one run may make (default 10, must be at least 1).
+    pub fn max_iterations(mut self, max: usize) -> Self {
+        self.max_iterations = max;
+        self
+    }
+
+    /// Reserve the last iteration for a tool-free answer, so a run that would run out of
+    /// iterations ends with a message (finish reason `IterationLimit`). Needs
+    /// `max_iterations >= 2` and at least one tool; otherwise it has no effect.
+    pub fn finalize_on_exhaustion(mut self, on: bool) -> Self {
+        self.finalize_on_exhaustion = on;
+        self
+    }
+
+    /// End the run as soon as one of these tools succeeds in a tool batch. Each name must
+    /// be a registered tool.
+    pub fn stop_at_tools<S: Into<String>>(mut self, names: impl IntoIterator<Item = S>) -> Self {
+        self.stop_at_tools = names.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Sampling and length controls for every model call.
+    pub fn options(mut self, options: GenerationOptions) -> Self {
+        self.options = options;
+        self
+    }
+
+    /// Required answer shape for every model call.
+    pub fn response_format(mut self, format: ResponseFormat) -> Self {
+        self.response_format = Some(format);
+        self
+    }
+
+    /// Constrain the final answer to this shape. Same as setting
+    /// [`response_format`](Self::response_format) from the constraint; decode the result with
+    /// [`AgentResponse::decode_output`](crate::runtime::AgentResponse::decode_output).
+    /// The constraint applies to every model call of the run, so use it on agents without
+    /// tools or with a model whose server allows tools and constraints together.
+    pub fn output(self, constraint: crate::output::OutputConstraint) -> Self {
+        self.response_format(constraint.response_format())
+    }
+
+    /// What cancellation does to a running tool batch (default: abort it).
+    pub fn cancel_policy(mut self, policy: CancelPolicy) -> Self {
+        self.cancel_policy = policy;
+        self
+    }
+
+    /// A closing assistant message added to the history when a run is cancelled.
+    pub fn cancel_message(mut self, message: impl Into<String>) -> Self {
+        self.cancel_message = Some(message.into());
+        self
+    }
+
+    /// Answer malformed tool calls with up to this many corrective model turns per run
+    /// (default: none). See [`ToolRepairPolicy`].
+    pub fn tool_repair(mut self, policy: ToolRepairPolicy) -> Self {
+        self.tool_repair = policy;
+        self
+    }
+
+    /// Trim every model request to a context budget, keeping the canonical history whole
+    /// (default: send the whole history). See [`ContextPolicy`].
+    pub fn context_policy(mut self, policy: ContextPolicy) -> Self {
+        self.context_policy = Some(policy);
+        self
+    }
+
+    /// Observe the run with a hook. Hooks run in the order they were added. See [`Hook`].
+    pub fn hook(self, hook: impl Hook + 'static) -> Self {
+        self.hook_shared(Arc::new(hook))
+    }
+
+    /// Add an already shared hook.
+    pub fn hook_shared(mut self, hook: Arc<dyn Hook>) -> Self {
+        self.hooks.push(hook);
+        self
+    }
+
+    /// Recall stored facts from `memory` into every model request of a run, as a delimited
+    /// block of task data in the request only (never in the history). Opt-in; see
+    /// [`RecallPolicy`] and the [`memory`](crate::memory) module.
+    pub fn recall(mut self, memory: Arc<dyn Memory>, policy: RecallPolicy) -> Self {
+        self.recall = Some(Recall { memory, policy });
+        self
+    }
+
+    /// Validate and build the agent.
+    pub fn build(self) -> Result<Agent, AgentBuildError> {
+        if self.name.trim().is_empty() {
+            return Err(AgentBuildError::EmptyName);
+        }
+        if self.instructions.trim().is_empty() {
+            return Err(AgentBuildError::EmptyInstructions);
+        }
+        if self.max_iterations == 0 {
+            return Err(AgentBuildError::ZeroIterations);
+        }
+        if let Some(policy) = &self.context_policy
+            && !policy.budget().allows_small_window()
+            && policy.budget().context_window() < ContextBudget::MIN_CONTEXT_WINDOW
+        {
+            return Err(AgentBuildError::ContextWindowTooSmall {
+                window: policy.budget().context_window(),
+                minimum: ContextBudget::MIN_CONTEXT_WINDOW,
+            });
+        }
+        if let Some(policy) = &self.context_policy
+            && policy.budget().available() == 0
+        {
+            return Err(AgentBuildError::EmptyContextBudget);
+        }
+        if self
+            .recall
+            .as_ref()
+            .is_some_and(|r| r.policy.max_entries() == 0 || r.policy.max_tokens() == 0)
+        {
+            return Err(AgentBuildError::ZeroRecallLimit);
+        }
+        if let Some(e) = self.tool_error {
+            return Err(e.into());
+        }
+        if let Some(unknown) = self.stop_at_tools.iter().find(|n| !self.tools.contains(n)) {
+            return Err(AgentBuildError::UnknownStopTool(unknown.clone()));
+        }
+        Ok(Agent {
+            name: self.name.clone(),
+            config: Arc::new(LoopConfig {
+                agent_name: self.name,
+                instructions: self.instructions,
+                model: self.model,
+                tools: Arc::new(self.tools),
+                max_iterations: self.max_iterations,
+                finalize_on_exhaustion: self.finalize_on_exhaustion,
+                stop_at_tools: self.stop_at_tools.into_iter().collect::<HashSet<_>>(),
+                options: self.options,
+                response_format: self.response_format,
+                cancel_policy: self.cancel_policy,
+                cancel_message: self.cancel_message,
+                tool_repair: self.tool_repair,
+                context_policy: self.context_policy,
+                hooks: self.hooks,
+                recall: self.recall,
+            }),
+        })
+    }
+}

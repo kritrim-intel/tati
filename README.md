@@ -13,17 +13,42 @@ workflow  ->  agent  ->  tool  ->  model  ->  message
 
 | Module | Purpose |
 | --- | --- |
-| `message` | `Message` and `Role`, shared by every layer |
-| `model` | `Model` trait: messages in, assistant message out |
+| `message` | `Message`, `ToolCall`, `Usage`, shared by every layer |
+| `error` | `Error` and `ModelError` with an HTTP error classifier |
+| `model` | Async `ChatModel` trait, request/response types, stream events |
 | `tool` | `Tool` trait and `ToolSet` |
-| `agent` | `Agent`: a model, tools and instructions |
-| `workflow` | `Step` trait and a linear `Workflow` |
+| `agent` | `Agent` and its builder: the tool loop, `run` and `run_stream` |
+| `runtime` | `Context`, `AgentEvent`, `AgentResponse`, cancellation |
+| `workflow` | `Step`, `AgentStep` and a sequential `Workflow` with validated JSON handoffs |
+
+## Target models
+
+Tati targets small local models: **Qwen3.5 4B and 9B** on Ollama or llama.cpp, with a
+**32k minimum context window**. Context management is opt-in: the floor applies to agents that
+configure a policy, and `.context_policy(ContextPolicy::default())` is the small-model setup
+(`ContextBudget` refuses a smaller window). See
+[small-model readiness](docs/guide/11-small-model-readiness.md) and the live baseline
+`examples/small_model_eval.rs`.
 
 ## Status
 
-Skeleton only. The agent runs a single model turn; the tool-calling loop,
-real model backends (local first, e.g. Ollama / llama.cpp), async and streaming
-are not implemented yet.
+Milestone 1 is in progress. Done: the core types (`message`, `error`, `ChatModel` and its
+stream events), the OpenAI-compatible client (Ollama / llama.cpp), the tool module,
+`testing::MockModel`, and the agent: builder, tool loop, events, `run`, `run_stream` and
+cancellation, a retry wrapper with endpoint concurrency limits, constrained output (JSON-schema
+`OutputConstraint`, typed decoding, per-server `ModelCapabilities`) and a prompt tool protocol
+(`ToolCallMode::PromptJson`) for models without native tool calling, and bounded tool-call
+repair (`ToolRepairPolicy`), and context budgeting with overflow recovery
+(`ContextPolicy`), and small-model readiness (32k floor, bounded integer schemas, eval harness), and runtime hooks
+(`Hook`: ordered run, model-call and tool-call events, tool denial, retry and overflow
+observation; see [hooks](docs/guide/12-hooks.md)), agents as tools (`Agent::as_tool`; see
+[agent as a tool](docs/guide/15-agent-as-tool.md)), bounded delegation (`DelegateTool`: one
+`delegate` tool over named specialists with a depth and turn budget per run tree; see
+[delegation](docs/guide/16-delegation.md)), versioned local sessions
+(`Session`, `SessionStore`, `FileSessionStore`: atomic snapshots resumed by id; see
+[sessions](docs/guide/13-sessions.md)), and bounded memory recall (`Memory`, `InMemoryStore`,
+`AgentBuilder::recall`; see [memory](docs/guide/14-memory.md)), and sequential workflows (`Workflow`, `Step`,
+`AgentStep`; see [workflow](docs/guide/17-workflow.md)). Config comes later.
 
 ## License
 

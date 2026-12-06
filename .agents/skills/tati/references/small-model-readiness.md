@@ -1,0 +1,34 @@
+# Small-model readiness
+
+Read this when choosing a model or context size, or when measuring tool-calling and
+structured-output reliability.
+
+## Contents
+
+- Target models and the 32k floor
+- Bounded integer schemas
+- The evaluation harness
+
+## Target models and the 32k floor
+
+Tati targets Qwen3.5 4B and 9B on Ollama or `llama-server`. `ContextBudget::MIN_CONTEXT_WINDOW`
+is 32,768 and `ContextBudget::default()` is that window with a 4,096 reserve. The policy is opt-in: the floor applies to agents that configure one, and
+`.context_policy(ContextPolicy::default())` is the small-model setup. A smaller window
+fails `AgentBuilder::build()` with `AgentBuildError::ContextWindowTooSmall { window, minimum }`.
+Tests opt out with `ContextBudget::below_floor(window, reserve)`. The server must really run
+with the window (`OLLAMA_CONTEXT_LENGTH=32768`, `llama-server --ctx-size 32768`).
+
+## Bounded integer schemas
+
+`OutputConstraint::for_type` and `json_schema` add `minimum`/`maximum` to integer schemas whose
+`format` is `uint8`..`uint64` or `int8`..`int64`. 64-bit types use their full range. Explicit
+`minimum`/`maximum`, exclusive bounds, and `allOf`/`anyOf`/`oneOf`/`not` suppress inference. For a custom range use
+`#[schemars(range(min = 1, max = 10))]`.
+
+## The evaluation harness
+
+`cargo run --release --example small_model_eval` with `TATI_MODEL`, `TATI_EVAL_RUNS` (default 5),
+`TATI_BACKEND`, `TATI_BASE_URL`. It prints a success-rate table for tasks (native tool call,
+two-tool sequence, bounded verdict) across native/PromptJson and with/without
+`ToolRepairPolicy`. Unset `TATI_MODEL` runs offline with `MockModel`. Run `ollama stop <model>`
+when done.

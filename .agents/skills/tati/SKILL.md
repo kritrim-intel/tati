@@ -38,12 +38,24 @@ it is listed as planned, with no link.
 
 | Topic | When to read it | Reference path |
 | --- | --- | --- |
-| message | Message enum, tool calls, usage. | planned (Milestone 1) |
-| model-client | `ChatModel`, `OpenAiCompatClient`, Ollama and llama-server presets, non-streaming and streaming. | planned (Milestone 1) |
-| tool | `Tool`, `ToolSet`, `ToolOutput`, schemars-derived parameter schemas. | planned (Milestone 1) |
-| agent | Agent builder, loop, events, `run`, `run_stream`, cancellation. | planned (Milestone 1) |
-| config, memory, retry | Later milestones. | planned |
-| workflow | `Step` and `Workflow`. | planned |
+| message, error, model types | `Message`, `ToolCall`, `Usage`, `ModelError` and its classifier, the `ChatModel` trait, `ChatRequest`/`ChatResponse`, `FinishReason`, stream events. Status: shipped (Milestone 1, core types). | [references/message-model-types.md](references/message-model-types.md) |
+| model-client | `OpenAiCompatClient`, Ollama and llama-server presets, non-streaming and streaming, the stub-server test helper. Status: shipped (Milestone 1). | [references/model-client.md](references/model-client.md) |
+| tool | `Tool`, `ToolSet`, `ToolOutput`, `ToolError`, schema derivation, normalization and argument validation. Status: shipped (Milestone 1). | [references/tool.md](references/tool.md) |
+| testing | `MockModel` and `Turn`: scripted `ChatModel` that replays text, tool-call, reasoning, usage and error turns and records requests. Status: shipped (Milestone 1). | [references/testing.md](references/testing.md) |
+| agent | `Agent` builder, the tool loop, `Context`, events, `run`, `run_stream`, cancellation, `stop_at_tools`, finalization. Status: shipped (Milestone 1). | [references/agent.md](references/agent.md) |
+| retry | `Retry` wrapper, `RetryPolicy`, `ConcurrencyLimit`, injected `Clock` and jitter, stream-retry rules. Status: shipped (Milestone 2.1). | [references/retry.md](references/retry.md) |
+| constrained-output | `OutputConstraint`, `OutputError`, `ModelCapabilities`, `AgentBuilder::output`, `decode_output`, `extra` precedence. Status: shipped (Milestone 2.2). | [references/constrained-output.md](references/constrained-output.md) |
+| prompt-tools | `ToolCallMode::PromptJson`: tool calling for models without native tools via a JSON envelope in the prompt; history projection, decoding, malformed outcomes. Status: shipped (Milestone 2.3). | [references/prompt-tools.md](references/prompt-tools.md) |
+| tool-repair | `ToolRepairPolicy`, `ModelError::InvalidToolCall`, `AgentEvent::ToolRepair`: bounded corrective turns for malformed tool calls, whole-batch validation, zero dispatch from a rejected batch. Status: shipped (Milestone 2.4). | [references/tool-repair.md](references/tool-repair.md) |
+| context-management | `ContextPolicy`, `ContextBudget`, `TokenEstimator`, `SlidingWindow`: trim each request to the context window, shorten oversized tool results, preflight error, bounded overflow recovery. Status: shipped (Milestone 2.5). | [references/context-management.md](references/context-management.md) |
+| small-model-readiness | Target models Qwen3.5 4B/9B, the 32k `ContextBudget` floor and `below_floor` opt-out, bounded sized-integer output schemas, the `small_model_eval` harness. Status: shipped (Milestone 2.7). | [references/small-model-readiness.md](references/small-model-readiness.md) |
+| hooks | `Hook`, `HookEvent`/`HookKind`, `HookOutcome`, `ToolDenial`, `HookError`, `RetryObserver`: ordered run/model/tool events, deny a tool call, observe retry/overflow/repair, add bounded request text. Status: shipped (Milestone 3.1). | [references/hooks.md](references/hooks.md) |
+| sessions | `SessionStore`, `Session`, `FileSessionStore`, `SessionId`, `SessionError`: versioned snapshots saved after each run and resumed by id, atomic writes, stale-revision rejection, agent supplied again on resume. Status: shipped (Milestone 3.2). | [references/sessions.md](references/sessions.md) |
+| agent-as-tool | `Agent::as_tool`, `AgentTool`, `ParentRef`, `ToolContext::report_usage`: expose an agent as a one-field `task` tool; fresh context per call, capped result, failure as data, cancellation, once-counted usage, parent link in hooks, shared `ConcurrencyLimit`. Status: shipped (Milestone 3.4). | [references/agent-as-tool.md](references/agent-as-tool.md) |
+| delegation | `DelegateTool`, `DelegateBudget`, `DelegateBuildError`: one `delegate` tool over a named roster of specialist agents, role enum in the schema, depth and model-turn budget per root run tree (lead turns included), reserved atomically and refunded by RAII, paired errors, inherited cancellation, lead owns the answer. Status: shipped (Milestone 3.5). | [references/delegation.md](references/delegation.md) |
+| memory | `Memory`, `InMemoryStore`, `MemoryScope`, `RecallPolicy`, `AgentBuilder::recall`: scoped explicit writes, deterministic bounded recall into the request as delimited data, never in history. Status: shipped (Milestone 3.3). | [references/memory.md](references/memory.md) |
+| config | Later milestone. | planned |
+| workflow | `Step`, `function_step`, `AgentStep`, `Workflow`, `StepSchemas`, `WorkflowOutcome`: sequential JSON steps with validated handoffs, named per-step outcomes, cancellation and tagged events. Status: shipped (Milestone 3.6). | [references/workflow.md](references/workflow.md) |
 
 ## Maintenance
 
