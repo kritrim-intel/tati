@@ -1,0 +1,21 @@
+[package]
+name = "tati"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Tati (তাঁতি, the weaver): a lightweight, local-first, modular AI agent library that weaves models, tools, agents and workflows together."
+readme = "README.md"
+license = "MIT"
+keywords = ["ai", "agent", "llm", "local-first", "workflow"]
+categories = ["asynchronous", "development-tools"]
+
+[dependencies]
+async-trait = "0.1.92"
+futures-core = "0.3.34"
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
+schemars = "1.2.3"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+tokio-util = "0.7.20"

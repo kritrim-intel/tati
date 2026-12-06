@@ -1,0 +1,148 @@
+# AGENTS.md
+
+Working guide for coding agents in this repository. It is the single source of truth for
+agent instructions: put every repo rule here.
+
+## Project
+
+Tati (তাঁতি, "weaver") is a lightweight, local-first, modular AI agent library in Rust. It
+weaves models, tools, agents and workflows into intelligent systems.
+
+- Primary inference targets: Ollama and llama.cpp (`llama-server`). Both speak the
+  OpenAI-compatible HTTP API, so there is one shared OpenAI-compatible client, never one
+  client per provider.
+- `docs/design.md` is the design reference: interfaces, module layout, build order and
+  approved dependencies. Read it before changing public API, and update it in the same
+  change when the design moves.
+
+## Source Of Truth
+
+- Library code: `src/`
+- Integration tests: `tests/`; unit tests live next to the code in `#[cfg(test)]` modules
+- Rust edition 2024, minimum Rust `1.85` (`rust-version` in `Cargo.toml`)
+- License: MIT
+
+## Layout
+
+```text
+src/
+  lib.rs
+  error.rs      crate error type
+  config.rs     serializable configuration
+  message.rs    Message, ToolCall, Usage
+  model/        ChatModel trait, request/response types, OpenAI-compatible client
+  tool/         Tool trait, ToolSet, ToolOutput
+  agent/        Agent, builder, AgentResponse
+  memory/       Memory trait and in-memory implementation
+  workflow/     Step and Workflow
+  runtime/      context, events, cancellation, the agent loop
+```
+
+Dependency direction: `workflow -> agent -> tool, memory -> model -> message`. A layer
+never imports from a layer above it. The skeleton in `src/` is flat files today and moves
+to this layout as each part is built.
+
+## Commands
+
+```bash
+cargo build
+cargo test
+cargo clippy --all-targets -- -D warnings
+cargo fmt --check
+```
+
+- Run one test: `cargo test <name>`; one file: `cargo test --test <file>`.
+- Before finishing a change, `cargo fmt`, clippy and the full test run must pass.
+
+## Dependencies
+
+Approved set: `tokio`, `reqwest`, `serde`, `serde_json`, `thiserror`, `async-trait`,
+`schemars`, `tokio-util`, `futures-core`.
+
+- Do not add a crate outside this set without asking the user. Keep the set small.
+- Use `cargo add` (and `--features`) to add or change dependencies; never hand-edit
+  version numbers.
+- `reqwest` uses `default-features = false` with `json` and `rustls`.
+- Streaming uses `futures-core`'s `Stream`; do not add `tokio-stream` or `futures-util`
+  without asking.
+
+## Style And Design
+
+- Format with `rustfmt` and lint with clippy; fix warnings, do not silence them. Use
+  `#[expect(lint, reason = "...")]` rather than `#[allow]`.
+- No `unsafe`. If it is truly needed: minimal, isolated, with a `// SAFETY:` comment.
+- Public items get doc comments. Comment only non-obvious behavior.
+- Errors: `thiserror` enums with specific variants. Convert provider and HTTP errors at the
+  client boundary. No `unwrap`/`expect`/`panic!` in library code paths that handle
+  external input; return `Result`.
+- A failed tool call is data the model sees (`ToolOutput { is_error: true, .. }`), not a
+  Rust `Err`. `Err` is for framework faults.
+- Async: I/O paths are `async` on `tokio`. Do not wrap blocking I/O in async-looking
+  functions. `Tool` and `ChatModel` use `async-trait` so they work as `dyn` objects.
+- Fixed sets of options are enums, not strings.
+- Prefer builders for types with many optional fields; `build()` returns `Result` and
+  validates configuration up front.
+- Keep public API small and stable: `message`, `error` and the traits are the core. Do not
+  re-export internals.
+
+## Configuration And Secrets
+
+- Never hardcode API keys, endpoints or secrets. Read them from environment variables or a
+  config file the user owns.
+- Do not commit `.env` files or credentials.
+- Local endpoints may be defaults (Ollama `http://localhost:11434/v1`, llama-server
+  `http://localhost:8080/v1`); they must be overridable.
+
+## Testing
+
+- Add or update tests for every behavior change.
+- Unit tests first; keep them deterministic and isolated.
+- The HTTP client is tested against a local stub server, not a real model.
+- Live-model tests (Ollama, `llama-server`) are opt-in: skip them unless the endpoint
+  environment variable is set, so `cargo test` passes on a machine with no model running.
+- Assert message roles and content, tool call ids, usage fields and error paths
+  explicitly.
+- Do not use `#[tokio::test]` flavors that hide ordering bugs without a reason.
+
+## Educational Docs
+
+- Every feature ships with a guide in `docs/guide/<NN>-<topic>.md` that explains the
+  internals to library users: concept, public API, how it works and why, and a link to a
+  runnable file in `examples/`.
+- Write or update the guide in the same change as the code. Examples use public APIs only and
+  read endpoints from environment variables.
+
+## Repo Skill
+
+- `.agents/skills/tati/SKILL.md` teaches agents how to use tati. Keep it current: any change
+  to public API, behavior or the status of a part updates the skill (including its status
+  table) in the same change as the code, guide and `docs/design.md`.
+- `SKILL.md` holds the core rules and a topic directory; each module adds a reference file
+  under `.agents/skills/tati/references/` and a directory row when it ships.
+- Keep the skill portable: no absolute or machine-specific paths.
+
+## Delegating To Other Agents
+
+- Independent slices may be handed to Codex or another coding agent. Give each a brief that
+  names the files it may touch and what done looks like; two agents never edit the same files.
+- This file is the shared rulebook; do not add a separate instruction file for another tool.
+
+## Repository Rules
+
+- Do not create or switch branches unless the user asks.
+- Commit only when the user asks. Use a single short one-line commit message.
+- Do not push; there is no remote configured yet.
+- Do not add tool-specific instruction files that duplicate this one.
+- Keep `docs/design.md` and `README.md` current when behavior or the dependency set
+  changes.
+
+## Porting From Agentbyte
+
+Agentbyte (Python) is a reference for ideas, not a source to translate line by line.
+
+- Read agentbyte; never modify it from this repository's work.
+- `rust-anything` may port pure functions (retry backoff, pricing math, parameter
+  validation, message conversion). Run it in a scratch copy of agentbyte, then move the
+  resulting `port.rs` and recorded cases into tati, adapted to tati's types and
+  dependencies. Tati must not depend on the generated crate.
+- Interfaces (tools, models, agents) are written by hand from `docs/design.md`.
