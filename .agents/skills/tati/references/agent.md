@@ -42,6 +42,8 @@ Other builder methods: `response_format(..)` (sampling and thinking live on the 
 - Tool calls from one reply run concurrently by default, isolated per task;
   `tool_execution(ToolExecution::Sequential)` runs them one at a time in model order. A panic or
   error becomes an `Error: ...` result and later calls still run. History holds one result per call id in call order.
+- A final reply with no text and no tool call is asked again once (thinking off if it held
+  reasoning), then ends `Error` with `ModelError::EmptyReply`; see `empty_reply_retries`.
 - `Approval::Always` tools pause the run (`FinishReason::Interrupt`); see
   [interrupts](interrupts.md).
 - Ends: no tool calls (model's finish reason), `stop_at_tools` success (`EndTurn`, message is

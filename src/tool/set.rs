@@ -6,7 +6,7 @@ use std::sync::Arc;
 use serde_json::{Map, Value};
 use thiserror::Error;
 
-use super::{Approval, Tool, ToolContext, ToolOutput, cap_chars, validate_args};
+use super::{Approval, Tool, ToolContext, ToolOutput, ToolSource, cap_chars, validate_args};
 use crate::message::ToolCall;
 use crate::model::ToolSpec;
 
@@ -49,6 +49,7 @@ fn is_portable_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
+#[derive(Clone)]
 struct Entry {
     tool: Arc<dyn Tool>,
     spec: ToolSpec,
@@ -60,7 +61,7 @@ struct Entry {
 /// [`resolve`](ToolSet::resolve).
 ///
 /// Parameter schemas are normalized once, when a tool is added.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct ToolSet {
     entries: Vec<Entry>,
     index: HashMap<String, usize>,
@@ -107,6 +108,35 @@ impl ToolSet {
         self.index.insert(name, self.entries.len());
         self.entries.push(Entry { tool, spec });
         Ok(self)
+    }
+
+    /// Add every tool of `source`, or none if one is rejected.
+    pub fn add_source(&mut self, source: &impl ToolSource) -> Result<(), ToolSetError> {
+        let mut next = self.clone();
+        for tool in source.tools() {
+            next.add_shared(tool)?;
+        }
+        *self = next;
+        Ok(())
+    }
+
+    /// Remove the tool with exactly this name; `false` when there is none.
+    pub fn remove(&mut self, name: &str) -> bool {
+        let Some(i) = self.index.remove(name) else {
+            return false;
+        };
+        self.entries.remove(i);
+        for position in self.index.values_mut() {
+            if *position > i {
+                *position -= 1;
+            }
+        }
+        true
+    }
+
+    /// The tools themselves, in insertion order.
+    pub(crate) fn shared(&self) -> impl Iterator<Item = Arc<dyn Tool>> {
+        self.entries.iter().map(|e| e.tool.clone())
     }
 
     /// Exact-name lookup.

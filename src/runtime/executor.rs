@@ -28,8 +28,9 @@ use crate::memory::{MemoryEntry, Recall, render};
 use crate::message::{Message, ToolCall, Usage, call_note, reply_text};
 use crate::model::{
     ChatModel, ChatRequest, ChatResponse, FinishReason, RequestObserver, ResponseFormat,
-    RetryControl, RetryEvent, RetryObserver, StreamAccumulator,
+    RetryControl, RetryEvent, RetryObserver, StreamAccumulator, Thinking,
 };
+use crate::tool::LiveTools;
 use crate::tool::{
     Approval, CallLink, Claim, Limits, Raised, Reservation, ToolContext, ToolOutput, ToolSet,
     ToolState, TreeLink, UsageSink,
@@ -81,7 +82,7 @@ pub(crate) struct LoopConfig {
     pub agent_name: String,
     pub instructions: String,
     pub model: Arc<dyn ChatModel>,
-    pub tools: Arc<ToolSet>,
+    pub tools: LiveTools,
     pub max_iterations: usize,
     pub finalize_on_exhaustion: bool,
     pub stop_at_tools: HashSet<String>,
@@ -93,6 +94,7 @@ pub(crate) struct LoopConfig {
     pub context_policy: Option<ContextPolicy>,
     pub hooks: Vec<Arc<dyn Hook>>,
     pub max_tool_retries: usize,
+    pub empty_reply_retries: usize,
     pub recall: Option<Recall>,
 }
 
@@ -186,7 +188,7 @@ pub(crate) fn spawn_child(
             None => TreeLink::root(),
         };
         if reservation.is_none()
-            && let Some((max_depth, max_turns)) = config.tools.delegation_limits()
+            && let Some((max_depth, max_turns)) = config.tools.snapshot().delegation_limits()
         {
             // The root run binds the tree's limits up front, so every run below it is
             // charged from its first turn.
@@ -204,7 +206,6 @@ pub(crate) fn spawn_child(
         }
         let mut run = Run {
             run_id: next_run_id(),
-            config,
             ctx,
             cancel,
             tx,
@@ -212,6 +213,10 @@ pub(crate) fn spawn_child(
             iterations: 0,
             repairs: 0,
             tool_retries: 0,
+            tools: config.tools.snapshot(),
+            config,
+            empty_replies: 0,
+            without_thinking: false,
             task_index: 0,
             parent,
             ancestor,
@@ -358,8 +363,14 @@ struct Run {
     iterations: usize,
     /// Corrective turns spent so far.
     repairs: usize,
+    /// The tools offered to the current model call and used for its batch.
+    tools: Arc<ToolSet>,
     /// Tool calls hooks have had run again so far.
     tool_retries: usize,
+    /// Empty final replies asked again so far.
+    empty_replies: usize,
+    /// Ask the next reply without thinking, after one that held no answer.
+    without_thinking: bool,
     /// Index in the history of the message that started this run.
     task_index: usize,
     /// The tool call of another run that started this one.
@@ -519,6 +530,8 @@ impl Run {
             };
             let finalizing = configured || last;
             self.iterations = iteration;
+            // Changes to the agent's tools take effect here, between batches.
+            self.tools = self.config.tools.snapshot();
             self.emit(AgentEvent::ModelCall { iteration }).await?;
             let extra = self.contribution().await?;
             if self.cancel.is_cancelled() {
@@ -553,13 +566,14 @@ impl Run {
                 }
                 Call::Done(response) => response,
             };
+            self.without_thinking = false;
             let mut message = response.message;
             if let Message::Assistant { tool_calls, .. } = &mut message {
                 unique_ids(tool_calls);
                 // From here on every name is the registered one, so hooks, approval,
                 // `stop_at_tools` and the history agree on which tool was meant.
                 for call in tool_calls {
-                    if let Some(name) = self.config.tools.resolve(&call.name) {
+                    if let Some(name) = self.tools.resolve(&call.name) {
                         name.clone_into(&mut call.name);
                     }
                 }
@@ -579,10 +593,35 @@ impl Run {
                     // history must not hold a call that has no result.
                     tool_calls.clear();
                 }
-                self.ctx.messages.push(message.clone());
                 // A tool-free tree turn only counts as cut short if the model still wanted
                 // tools; a plain answer on it is an ordinary answer.
                 let cut_short = configured || (last && !calls.is_empty());
+                let ended = matches!(
+                    response.finish_reason,
+                    FinishReason::EndTurn | FinishReason::ToolUse
+                );
+                if !cut_short && ended && message.content().trim().is_empty() {
+                    let reasoned = matches!(
+                        &message,
+                        Message::Assistant { reasoning: Some(r), .. } if !r.trim().is_empty()
+                    );
+                    if self.empty_replies < self.config.empty_reply_retries && iteration < max {
+                        // The empty reply stays out of the history: the same request is made
+                        // again, without thinking when that is where the answer went.
+                        self.empty_replies += 1;
+                        self.without_thinking = reasoned;
+                        self.emit(AgentEvent::EmptyReply { iteration }).await?;
+                        continue;
+                    }
+                    let error = ModelError::EmptyReply { reasoned };
+                    self.emit(AgentEvent::Error(error.clone())).await?;
+                    return Ok(Finish {
+                        reason: FinishReason::Error,
+                        message: None,
+                        error: Some(error),
+                    });
+                }
+                self.ctx.messages.push(message.clone());
                 let reason = if cut_short && response.finish_reason != FinishReason::MaxTokens {
                     // A truncated finalizing turn keeps `MaxTokens`: it is the more
                     // useful fact, and truncated output must never look complete.
@@ -606,7 +645,7 @@ impl Run {
             }
 
             if self.config.tool_repair.max_attempts() > 0
-                && let Err(problem) = self.config.tools.check_batch(&calls)
+                && let Err(problem) = self.tools.check_batch(&calls)
             {
                 let rejected = rejected_reply(message, &calls);
                 if self.can_repair(iteration) {
@@ -690,7 +729,7 @@ impl Run {
         self.config.finalize_on_exhaustion
             && iteration == self.config.max_iterations
             && self.config.max_iterations >= 2
-            && !self.config.tools.is_empty()
+            && !self.config.tools.snapshot().is_empty()
     }
 
     /// Whether a malformed call at `iteration` may still get a corrective turn: the policy
@@ -769,7 +808,7 @@ impl Run {
         let tools = if finalizing {
             Vec::new()
         } else {
-            self.config.tools.specs()
+            self.tools.specs()
         };
         let mut trimmed = None;
         let mut tokens = 0;
@@ -840,6 +879,9 @@ impl Run {
             request = request.with_tools(tools);
         }
         request.response_format = self.config.response_format.clone();
+        if self.without_thinking {
+            request.options.thinking = Some(Thinking::Off);
+        }
         Ok(Prepared {
             request,
             tokens,
@@ -1089,7 +1131,7 @@ impl Run {
             if slots[i].is_some() {
                 plans.push(Planned {
                     call: states[i].ran.clone().unwrap_or_else(|| call.clone()),
-                    tools: self.config.tools.clone(),
+                    tools: self.tools.clone(),
                 });
                 gates.push(Gate::Run);
                 continue;
@@ -1452,7 +1494,7 @@ impl Run {
                 HookOutcome::ReplaceCall(new) => {
                     planned.arguments = new.arguments;
                     if selected.is_none() {
-                        planned.name = match self.config.tools.resolve(&new.name) {
+                        planned.name = match self.tools.resolve(&new.name) {
                             Some(registered) => registered.to_owned(),
                             None => new.name,
                         };
@@ -1465,7 +1507,7 @@ impl Run {
                 _ => {}
             }
         }
-        let mut tools = self.config.tools.clone();
+        let mut tools = self.tools.clone();
         if let Some(selected) = selected {
             // A set of its own gives the tool the same checks a registered one gets.
             let mut only = ToolSet::new();

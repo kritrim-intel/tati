@@ -11,7 +11,7 @@ use crate::model::{ChatModel, ResponseFormat};
 use crate::runtime::{
     CancelPolicy, ContextBudget, ContextPolicy, Hook, LoopConfig, ToolExecution, ToolRepairPolicy,
 };
-use crate::tool::{Tool, ToolSet, ToolSetError};
+use crate::tool::{LiveTools, Tool, ToolSet, ToolSetError, ToolSource};
 
 /// Why [`AgentBuilder::build`] refused a configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -76,6 +76,7 @@ pub struct AgentBuilder {
     context_policy: Option<ContextPolicy>,
     hooks: Vec<Arc<dyn Hook>>,
     max_tool_retries: usize,
+    empty_reply_retries: usize,
     recall: Option<Recall>,
 }
 
@@ -98,6 +99,7 @@ impl AgentBuilder {
             context_policy: None,
             hooks: Vec::new(),
             max_tool_retries: DEFAULT_MAX_TOOL_RETRIES,
+            empty_reply_retries: 1,
             recall: None,
         }
     }
@@ -120,6 +122,14 @@ impl AgentBuilder {
     pub fn tool_shared(mut self, tool: Arc<dyn Tool>) -> Self {
         if let Err(e) = self.tools.add_shared(tool) {
             self.tool_error.get_or_insert(e);
+        }
+        self
+    }
+
+    /// Add a group of tools (see [`ToolSource`]).
+    pub fn tools(mut self, source: &impl ToolSource) -> Self {
+        for tool in source.tools() {
+            self = self.tool_shared(tool);
         }
         self
     }
@@ -183,6 +193,14 @@ impl AgentBuilder {
     /// (default: none). See [`ToolRepairPolicy`].
     pub fn tool_repair(mut self, policy: ToolRepairPolicy) -> Self {
         self.tool_repair = policy;
+        self
+    }
+
+    /// Most times one run asks again after a reply with no answer text and no tool call.
+    /// Default 1; zero ends the run with `ModelError::EmptyReply` at once. When the empty reply
+    /// held reasoning, the retry turns thinking off. Each retry uses an iteration.
+    pub fn empty_reply_retries(mut self, max: usize) -> Self {
+        self.empty_reply_retries = max;
         self
     }
 
@@ -263,7 +281,7 @@ impl AgentBuilder {
                 agent_name: self.name,
                 instructions: self.instructions,
                 model: self.model,
-                tools: Arc::new(self.tools),
+                tools: LiveTools::new(self.tools),
                 max_iterations: self.max_iterations,
                 finalize_on_exhaustion: self.finalize_on_exhaustion,
                 stop_at_tools: self.stop_at_tools.into_iter().collect::<HashSet<_>>(),
@@ -275,6 +293,7 @@ impl AgentBuilder {
                 context_policy: self.context_policy,
                 hooks: self.hooks,
                 max_tool_retries: self.max_tool_retries,
+                empty_reply_retries: self.empty_reply_retries,
                 recall: self.recall,
             }),
         })

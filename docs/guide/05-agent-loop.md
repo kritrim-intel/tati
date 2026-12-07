@@ -6,6 +6,15 @@ API and what happens inside a run. Run the companion program with
 `cargo run --example agent` ([`examples/agent.rs`](../../examples/agent.rs)); it uses a scripted
 `MockModel` unless `TATI_MODEL` names a local Ollama model.
 
+## Empty replies
+
+A reply that ends the turn with no tool call and no text is not an answer. Thinking models
+sometimes leave the answer in their reasoning and send nothing else (seen with Qwen3.5 9B). The
+agent drops the reply, emits `AgentEvent::EmptyReply` and asks again, with thinking off when the
+reply held reasoning. The retry uses an iteration. `empty_reply_retries(n)` sets how often
+(default 1); when they run out the run ends with `FinishReason::Error` and
+`ModelError::EmptyReply`, and a [delegated agent](15-agent-as-tool.md) reports an error result.
+
 ## Build, then run
 
 ```rust

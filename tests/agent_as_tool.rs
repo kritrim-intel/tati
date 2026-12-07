@@ -322,15 +322,15 @@ async fn the_cap_cuts_at_a_character_boundary() {
 }
 
 #[tokio::test]
-async fn an_empty_answer_is_still_a_visible_result() {
-    let tool = child(Arc::new(MockModel::from_texts([""]))).as_tool("research", "x");
+async fn an_empty_answer_is_a_visible_failure() {
+    let tool = child(Arc::new(MockModel::from_texts(["", ""]))).as_tool("research", "x");
     let out = tool
         .call(json!({"task": "go"}), &ToolContext::default())
         .await
         .unwrap();
 
-    assert!(!out.is_error);
-    assert!(!out.content.trim().is_empty());
+    assert!(out.is_error);
+    assert!(out.content.contains("empty reply"), "{}", out.content);
 }
 
 // ---------------------------------------------------------------- failure is data

@@ -166,6 +166,29 @@ as `response.message`, the same as a `stop_at_tools` tool; when several calls st
 in the model's order wins. As with `stop_at_tools`, a failed call does not stop the run. Inside
 a delegated agent it ends that agent's run only. To abandon a run, cancel it instead.
 
+## Groups of tools, and changing them
+
+A `ToolSource` hands over a group of tools: implement `tools()` for a pack of related tools.
+`Vec<Arc<dyn Tool>>` and `ToolSet` are sources already.
+
+```rust
+let agent = Agent::builder("ops", model).tools(&FilePack).build()?;
+
+agent.tools().add(&GitPack)?;          // all of the group, or none
+agent.tools().add_tool(search)?;
+agent.tools().remove("delete_file");
+```
+
+`agent.tools()` is a `LiveTools` handle, cheap to clone, so a tool can capture it to load more
+tools. A change applies from the next model call. The request being made and the batch its reply
+asks for keep the tools they were offered, even a tool removed half way through the batch. Use
+`update` to make several changes as one step.
+
+- A source is asked once, when added.
+- Clones of an agent and `as_tool` share the list.
+- A paused run resumes with the tools as they are then; a removed tool answers as unknown.
+- The context budget counts the tools of each request, so adding many tools leaves less history.
+
 ## Schemas
 
 Derive the parameter schema from the argument struct, which also deserializes the arguments:

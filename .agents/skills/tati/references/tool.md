@@ -75,6 +75,12 @@ the model. Calls of a batch share it. A delegated agent has its own.
 `ctx.stop_run()` ends the run after the batch with `EndTurn` and this result, unless the call
 failed.
 
+## Sources and live changes
+
+`ToolSource { fn tools(&self) -> Vec<Arc<dyn Tool>> }` is a group; add it with
+`AgentBuilder::tools(&source)`. `agent.tools()` (`LiveTools`) has `add`, `add_tool`, `remove`,
+`update` and `snapshot`. Changes apply from the next model call, never to a batch in flight.
+
 ## Schemas
 
 - `schema_for::<T: JsonSchema>()` derives and normalizes.

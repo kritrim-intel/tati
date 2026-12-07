@@ -58,6 +58,13 @@ pub enum ModelError {
     /// The response arrived but could not be parsed.
     #[error("decode error: {0}")]
     Decode(String),
+    /// The model ended its turn with no answer text and no tool call (found by the agent
+    /// loop). Thinking models sometimes leave the answer in their reasoning.
+    #[error("empty reply: the model gave no answer text{}", if *.reasoned { ", only reasoning" } else { "" })]
+    EmptyReply {
+        /// The reply did hold reasoning text.
+        reasoned: bool,
+    },
     /// A completed reply asked for a tool call that is malformed: the arguments or the
     /// prompt-JSON envelope are not valid JSON, or (found by the agent loop) the call names
     /// no tool or its arguments fail the schema. Unlike [`ModelError::Decode`] this is

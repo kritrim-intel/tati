@@ -58,6 +58,12 @@ pub enum AgentEvent {
         /// What the model will see.
         output: ToolOutput,
     },
+    /// The reply ended with no answer and no tool call; it is dropped and the next model call
+    /// asks again.
+    EmptyReply {
+        /// Iteration whose reply was empty.
+        iteration: usize,
+    },
     /// A malformed tool call was rejected before anything ran; the next model call is the
     /// corrective turn (see `ToolRepairPolicy`).
     ToolRepair {

@@ -413,6 +413,12 @@ let response = agent.run("task", &mut ctx).await?;
   `Corrupt` and `UnsupportedVersion` are distinct; an unreadable file is never overwritten.
   Resumed history is reprojected by `ContextPolicy` as usual. `Error::Session` wraps the
   errors. Guide: `docs/guide/13-sessions.md`.
+- **Tool sources and live changes.** `ToolSource` is a trait (Strands uses an enum of tool, list
+  and MCP client) so tool packs and, later, MCP sit behind one seam. `LiveTools` swaps an
+  immutable `ToolSet` snapshot; a run takes one per model call and uses it for that reply's batch.
+- **Empty replies.** A final reply without text or tool call is never reported as success: one
+  retry with thinking off, then `ModelError::EmptyReply`. The reasoning text is not promoted to
+  the answer, since it is the model's working, not what it chose to say.
 - **Approval and interrupts.** Tools (`Approval::Always`, `ToolContext::interrupt`) and
   before-call hooks (`HookOutcome::Interrupt`) pause a run, as Strands interrupts do. The paused
   batch is a versioned record in `Context::pause`, outside the history, holding finished sibling

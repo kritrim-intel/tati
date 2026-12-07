@@ -26,6 +26,7 @@ pub use crate::runtime::{
 use crate::error::{Error, Result};
 use crate::model::ChatModel;
 use crate::runtime::{self, LoopConfig};
+use crate::tool::LiveTools;
 use serde_json::Value;
 
 /// A model plus instructions and tools. Create it with [`Agent::builder`].
@@ -53,6 +54,13 @@ impl Agent {
     /// [`AgentTool::max_result_chars`].
     pub fn as_tool(&self, name: impl Into<String>, description: impl Into<String>) -> AgentTool {
         AgentTool::new(self.config.clone(), name.into(), description.into())
+    }
+
+    /// The agent's tools. Add or remove tools at any time; runs pick the change up at their
+    /// next model call. Clones of the agent, and tools made from it with
+    /// [`as_tool`](Agent::as_tool), share the list.
+    pub fn tools(&self) -> &LiveTools {
+        &self.config.tools
     }
 
     /// Run the agent on `task` and wait for the final response.

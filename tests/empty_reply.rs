@@ -1,0 +1,113 @@
+//! Seam: `Agent::run` with a final reply that holds no answer.
+
+use std::sync::Arc;
+
+use serde_json::json;
+use tati::agent::{Agent, Context};
+use tati::error::ModelError;
+use tati::message::{Message, ToolCall};
+use tati::model::{FinishReason, Thinking};
+use tati::testing::{MockModel, Turn};
+
+fn empty() -> Turn {
+    Turn::text("").with_reasoning("The answer is 35.")
+}
+
+fn agent(model: &Arc<MockModel>) -> tati::agent::AgentBuilder {
+    Agent::builder("a", model.clone()).instructions("Answer.")
+}
+
+#[tokio::test]
+async fn an_empty_reply_is_asked_again_without_thinking() {
+    let model = Arc::new(MockModel::new([empty(), Turn::text("35")]));
+
+    let response = agent(&model)
+        .build()
+        .unwrap()
+        .run("go", Context::new())
+        .await
+        .unwrap();
+
+    assert_eq!(response.text(), "35");
+    assert_eq!(response.iterations, 2);
+    let requests = model.requests();
+    assert_eq!(requests[0].options.thinking, None);
+    assert_eq!(requests[1].options.thinking, Some(Thinking::Off));
+    // The empty reply is not part of the conversation.
+    assert_eq!(requests[1].messages, requests[0].messages);
+    assert_eq!(response.context.messages.len(), 2);
+}
+
+#[tokio::test]
+async fn a_reply_that_stays_empty_is_an_error_not_a_success() {
+    for (retries, calls) in [(1, 2), (0, 1)] {
+        let model = Arc::new(MockModel::new([empty(), empty()]));
+
+        let response = agent(&model)
+            .empty_reply_retries(retries)
+            .build()
+            .unwrap()
+            .run("go", Context::new())
+            .await
+            .unwrap();
+
+        assert_eq!(response.finish_reason, FinishReason::Error);
+        assert_eq!(
+            response.error,
+            Some(ModelError::EmptyReply { reasoned: true })
+        );
+        assert_eq!(model.call_count(), calls);
+        assert_eq!(response.context.messages, [Message::user("go")]);
+    }
+}
+
+#[tokio::test]
+async fn thinking_is_left_alone_when_there_was_no_reasoning_and_after_the_retry() {
+    let call = ToolCall::new("c1", "missing", json!({}));
+    let model = Arc::new(MockModel::new([
+        Turn::text("  "),
+        Turn::tool_calls(vec![call]),
+        Turn::text("done"),
+    ]));
+
+    let response = agent(&model)
+        .build()
+        .unwrap()
+        .run("go", Context::new())
+        .await
+        .unwrap();
+
+    assert_eq!(response.text(), "done");
+    assert!(
+        model
+            .requests()
+            .iter()
+            .all(|r| r.options.thinking.is_none())
+    );
+}
+
+#[tokio::test]
+async fn a_delegated_agent_with_an_empty_reply_reports_a_failure() {
+    let child_model = Arc::new(MockModel::new([empty(), empty()]));
+    let child = agent(&child_model).build().unwrap();
+    let call = ToolCall::new("p0", "ask", json!({"task": "go"}));
+    let root_model = Arc::new(MockModel::new([
+        Turn::tool_calls(vec![call]),
+        Turn::text("sorry"),
+    ]));
+    let root = agent(&root_model)
+        .tool(child.as_tool("ask", "Asks."))
+        .build()
+        .unwrap();
+
+    let response = root.run("go", Context::new()).await.unwrap();
+
+    let Some(Message::Tool {
+        content, is_error, ..
+    }) = response.context.messages.get(2)
+    else {
+        panic!("a tool result");
+    };
+    assert!(*is_error);
+    assert!(content.contains("empty reply"), "{content}");
+}

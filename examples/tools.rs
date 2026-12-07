@@ -9,7 +9,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tati::{
     message::{ContentBlock, ToolCall},
-    tool::{FunctionTool, Tool, ToolContext, ToolError, ToolOutput, ToolSet, schema_for},
+    tool::{
+        FunctionTool, LiveTools, Tool, ToolContext, ToolError, ToolOutput, ToolSet, schema_for,
+    },
 };
 
 #[derive(JsonSchema, Deserialize)]
@@ -108,5 +110,11 @@ async fn main() -> Result<(), tati::tool::ToolSetError> {
         .execute(&ToolCall::new("call_3", "nope", json!({})), &ctx)
         .await;
     println!("unknown -> {:?}", out.content);
+
+    // A set is also a group of tools, and an agent's list can change while it runs.
+    let live = LiveTools::new(ToolSet::new());
+    live.add(&tools)?;
+    live.remove("divide");
+    println!("live: {:?}", live.snapshot().names().collect::<Vec<_>>());
     Ok(())
 }

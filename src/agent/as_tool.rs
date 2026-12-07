@@ -319,7 +319,7 @@ impl Tool for AgentTool {
     }
 
     fn delegation_limits(&self) -> Option<(usize, usize)> {
-        self.config.tools.delegation_limits()
+        self.config.tools.snapshot().delegation_limits()
     }
 
     async fn call(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
