@@ -1,11 +1,14 @@
 //! Tool layer: named capabilities an agent can call.
 //!
 //! A [`Tool`] has a name, a description and a JSON Schema for its arguments. A [`ToolSet`]
-//! holds tools by exact name and runs calls safely: unknown tools, bad arguments and tool
+//! holds tools by name and runs calls safely: unknown tools, bad arguments and tool
 //! failures all come back as an error [`ToolOutput`] the model can read and retry.
 
+mod function;
+mod interrupt;
 mod schema;
 mod set;
+mod state;
 mod tree;
 mod usage;
 mod validate;
@@ -13,20 +16,25 @@ mod validate;
 use std::error::Error as StdError;
 use std::fmt;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+pub use function::FunctionTool;
+pub(crate) use interrupt::{CallLink, Raised};
 pub(crate) use schema::{normalize_output_schema, schema_for_output};
 pub use schema::{normalize_schema, schema_for};
 pub use set::{ToolSet, ToolSetError};
+pub use state::ToolState;
 pub(crate) use tree::{Claim, Limits, Refusal, Reservation, TreeLink};
 pub(crate) use usage::UsageSink;
 pub use validate::{ValidationError, validate_args};
 
-use crate::message::Usage;
+use crate::message::{ContentBlock, Usage};
 use crate::model::ToolSpec;
 
 /// Whether a call needs a human go-ahead before it runs.
@@ -47,6 +55,9 @@ pub struct ToolOutput {
     pub content: String,
     /// The call failed; the model should read `content` as an error and may retry.
     pub is_error: bool,
+    /// Further parts of the result (JSON, images, documents), after `content`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocks: Vec<ContentBlock>,
 }
 
 impl ToolOutput {
@@ -55,6 +66,7 @@ impl ToolOutput {
         Self {
             content: content.into(),
             is_error: false,
+            blocks: Vec::new(),
         }
     }
 
@@ -63,7 +75,16 @@ impl ToolOutput {
         Self {
             content: content.into(),
             is_error: true,
+            blocks: Vec::new(),
         }
+    }
+
+    /// Add a block after the text. Use `ToolOutput::new("")` for a result that is only
+    /// blocks.
+    #[must_use]
+    pub fn with_block(mut self, block: ContentBlock) -> Self {
+        self.blocks.push(block);
+        self
     }
 }
 
@@ -130,12 +151,17 @@ pub struct ToolContext {
     position: Option<usize>,
     usage: UsageSink,
     tree: Option<TreeLink>,
+    progress: Option<mpsc::Sender<(usize, Value)>>,
+    state: ToolState,
+    stop: Arc<AtomicBool>,
+    pause: CallLink,
 }
 
 impl ToolContext {
     /// A context for one call.
     pub fn new(call_id: impl Into<String>, cancellation: CancellationToken) -> Self {
         Self {
+            pause: CallLink::default(),
             call_id: call_id.into(),
             cancellation,
             agent_name: String::new(),
@@ -145,6 +171,9 @@ impl ToolContext {
             position: None,
             usage: UsageSink::default(),
             tree: None,
+            progress: None,
+            state: ToolState::default(),
+            stop: Arc::default(),
         }
     }
 
@@ -159,6 +188,13 @@ impl ToolContext {
     #[must_use]
     pub fn with_metadata(mut self, metadata: Map<String, Value>) -> Self {
         self.metadata = Arc::new(metadata);
+        self
+    }
+
+    /// Set the state the tool reads and writes.
+    #[must_use]
+    pub fn with_state(mut self, state: ToolState) -> Self {
+        self.state = state;
         self
     }
 
@@ -184,6 +220,92 @@ impl ToolContext {
         self
     }
 
+    /// Raise `flag` when the tool asks the run to stop.
+    pub(crate) fn with_stop_flag(mut self, flag: Arc<AtomicBool>) -> Self {
+        self.stop = flag;
+        self
+    }
+
+    /// Where [`report_progress`](ToolContext::report_progress) sends, keyed by position.
+    pub(crate) fn with_progress(mut self, sink: mpsc::Sender<(usize, Value)>) -> Self {
+        self.progress = Some(sink);
+        self
+    }
+
+    /// Tell whoever is watching the run how far the tool has got. The run emits each report
+    /// as `AgentEvent::ToolProgress`, in the order the call made them and before the call's
+    /// result. The model never sees it.
+    ///
+    /// This waits when the event stream is not being read, so a chatty tool cannot grow the
+    /// queue without bound. A report made after the call has its result is dropped, and
+    /// outside an agent run this does nothing.
+    pub async fn report_progress(&self, data: impl Into<Value> + Send) {
+        if let (Some(sink), Some(position)) = (&self.progress, self.position) {
+            // A closed channel means the batch is over: there is nobody left to tell.
+            let _ = sink.send((position, data.into())).await;
+        }
+    }
+
+    /// The conversation's state, kept in `Context::state` between calls, turns and runs.
+    pub fn state(&self) -> &ToolState {
+        &self.state
+    }
+
+    /// Ask the caller a question and pause the run until it is answered.
+    ///
+    /// Returns the answer once there is one. Until then it records the question and returns an
+    /// error: pass it on with `?`. The call is then run again **from the start** on resume, so
+    /// ask before doing anything that must not happen twice. `name` tells questions of one call
+    /// apart; `reason` is shown to whoever answers. `approval` is reserved.
+    pub fn interrupt(
+        &self,
+        name: impl Into<String>,
+        reason: impl Into<Value>,
+    ) -> Result<Value, ToolError> {
+        let name = name.into();
+        let mut call = self.pause.lock();
+        if let Some(answer) = call.answers.get(&name) {
+            return Ok(answer.clone());
+        }
+        let error = ToolError::msg(format!("waiting for an answer to `{name}`"));
+        call.raised.push(Raised {
+            name,
+            reason: reason.into(),
+            call: None,
+            agent: None,
+        });
+        Err(error)
+    }
+
+    /// Give a tool tried on its own the answer to one of its questions.
+    #[must_use]
+    pub fn with_answer(self, name: impl Into<String>, answer: impl Into<Value>) -> Self {
+        self.pause.lock().answers.insert(name.into(), answer.into());
+        self
+    }
+
+    pub(crate) fn with_call_link(mut self, link: CallLink) -> Self {
+        self.pause = link;
+        self
+    }
+
+    pub(crate) fn call_link(&self) -> &CallLink {
+        &self.pause
+    }
+
+    /// Ask the run to end once the current tool batch is done, without another model call.
+    /// The other calls of the batch still finish. The run ends with `FinishReason::EndTurn`
+    /// and this call's result as its message, like a `stop_at_tools` tool. As there, a call
+    /// that fails does not stop the run: the model gets the error and carries on.
+    pub fn stop_run(&self) {
+        self.stop.store(true, Ordering::Release);
+    }
+
+    /// Whether [`stop_run`](ToolContext::stop_run) was called on this call.
+    pub fn stop_requested(&self) -> bool {
+        self.stop.load(Ordering::Acquire)
+    }
+
     /// The run tree this call belongs to (`None` outside an agent run).
     pub(crate) fn tree(&self) -> Option<&TreeLink> {
         self.tree.as_ref()
@@ -204,7 +326,7 @@ impl ToolContext {
     }
 
     /// Index of this call in the model's tool batch (`None` outside an agent run). A
-    /// provider call id can repeat; the run id, turn and this index together do not.
+    /// provider call id can repeat across turns; the run id, turn and this index together do not.
     pub fn position(&self) -> Option<usize> {
         self.position
     }
@@ -237,7 +359,7 @@ impl ToolContext {
 /// `call` runs, so a tool may rely on required fields and JSON types.
 #[async_trait]
 pub trait Tool: Send + Sync {
-    /// Exact name the model calls.
+    /// Name the model calls (see [`ToolSet::resolve`] for near misses).
     fn name(&self) -> &str;
 
     /// What the tool does, shown to the model.
@@ -253,9 +375,12 @@ pub trait Tool: Send + Sync {
     }
 
     /// Check arguments that already passed the schema, for rules a schema cannot state (for
-    /// example a role that must exist). The agent loop runs it with the schema check, so a
-    /// call that fails it rejects the whole batch before any sibling is dispatched, and a
-    /// direct dispatch answers with the message as an error result. The default accepts.
+    /// example a role that must exist). It runs wherever the schema check runs: a call that
+    /// fails it does not reach [`call`](Tool::call) and is answered with the message as an
+    /// error result, while the other calls of the same reply still run. Only an agent with a
+    /// [`ToolRepairPolicy`](crate::runtime::ToolRepairPolicy) (off by default) checks the
+    /// whole batch first and then rejects it before any sibling is dispatched. The default
+    /// accepts.
     fn check_args(&self, _args: &Value) -> Result<(), String> {
         Ok(())
     }
@@ -338,7 +463,8 @@ mod tests {
             ToolOutput::new("5"),
             ToolOutput {
                 content: "5".into(),
-                is_error: false
+                is_error: false,
+                blocks: Vec::new()
             }
         );
         assert!(ToolOutput::error("x").is_error);

@@ -1,0 +1,157 @@
+//! A paused run: the questions waiting for an answer and what is needed to carry on.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use thiserror::Error;
+
+use crate::message::{Message, ToolCall};
+use crate::tool::ToolOutput;
+
+/// The version of the [`Pause`] record this build writes and resumes.
+pub const PAUSE_VERSION: u32 = 1;
+
+/// The result a call gets when its pause is abandoned.
+const ABANDONED: &str = "Error: the call was waiting for an answer and was abandoned";
+
+/// One question a paused run is waiting on.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Interrupt {
+    /// Give this back with the answer.
+    pub id: String,
+    /// What is asked, as named by whoever raised it. `approval` is the built-in question of a
+    /// tool that always needs approval.
+    pub name: String,
+    /// Details for whoever answers.
+    pub reason: Value,
+    /// The tool call the question is about, as it would run.
+    pub call: ToolCall,
+    /// The agent that made that call: a delegated agent when the pause came from inside one.
+    pub agent: String,
+}
+
+/// Where one call of the paused batch stands.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct PausedCall {
+    /// Set when the call is finished; it is never run again.
+    pub result: Option<ToolOutput>,
+    /// A finished call that ends the run once the batch is complete.
+    #[serde(default)]
+    pub stop: bool,
+    /// The call as the hooks left it. An approval holds only for exactly this.
+    #[serde(default)]
+    pub ran: Option<ToolCall>,
+    #[serde(default)]
+    pub waiting: Vec<Interrupt>,
+    #[serde(default)]
+    pub answers: Map<String, Value>,
+    #[serde(default)]
+    pub saved: Option<Value>,
+}
+
+/// A run stopped in the middle of a tool batch. It lives in
+/// [`Context::pause`](super::Context::pause), outside the history, and holds everything
+/// `Agent::resume` needs, so it can be saved and resumed by another process.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Pause {
+    pub(crate) version: u32,
+    /// The reply whose calls are being run; it joins the history with their results.
+    pub(crate) message: Message,
+    pub(crate) calls: Vec<PausedCall>,
+    pub(crate) task_index: usize,
+    pub(crate) iterations: usize,
+    pub(crate) repairs: usize,
+    pub(crate) tool_retries: usize,
+    /// Turns the run's delegation tree had used.
+    pub(crate) tree_turns: usize,
+}
+
+impl Pause {
+    /// The questions waiting for an answer, in call order.
+    pub fn interrupts(&self) -> impl Iterator<Item = &Interrupt> {
+        self.calls.iter().flat_map(|call| &call.waiting)
+    }
+
+    /// The reply whose tool calls are waiting.
+    pub fn message(&self) -> &Message {
+        &self.message
+    }
+
+    /// Record an answer for every waiting question, or say why the answers do not fit. Nothing
+    /// changes on an error.
+    pub(crate) fn answer(
+        &mut self,
+        answers: impl IntoIterator<Item = (String, Value)>,
+    ) -> Result<(), ResumeError> {
+        if self.version != PAUSE_VERSION {
+            return Err(ResumeError::Version(self.version));
+        }
+        let mut given = Map::new();
+        for (id, value) in answers {
+            if !self.interrupts().any(|i| i.id == id) {
+                return Err(ResumeError::Unknown(id));
+            }
+            if given.insert(id.clone(), value).is_some() {
+                return Err(ResumeError::Duplicate(id));
+            }
+        }
+        if let Some(open) = self.interrupts().find(|i| !given.contains_key(&i.id)) {
+            return Err(ResumeError::Unanswered(open.id.clone()));
+        }
+        for call in &mut self.calls {
+            for interrupt in std::mem::take(&mut call.waiting) {
+                if let Some(value) = given.remove(&interrupt.id) {
+                    call.answers.insert(interrupt.name, value);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The reply and one result per call, giving up on the unfinished ones.
+    pub(crate) fn abandon(self) -> Vec<Message> {
+        let results: Vec<Message> = self
+            .message
+            .tool_calls()
+            .iter()
+            .zip(self.calls)
+            .map(|(call, paused)| {
+                let output = paused
+                    .result
+                    .unwrap_or_else(|| ToolOutput::error(ABANDONED));
+                Message::Tool {
+                    call_id: call.id.clone(),
+                    tool_name: call.name.clone(),
+                    content: output.content,
+                    is_error: output.is_error,
+                    blocks: output.blocks,
+                }
+            })
+            .collect();
+        std::iter::once(self.message).chain(results).collect()
+    }
+}
+
+/// Why a run could not be resumed, or could not start.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[non_exhaustive]
+pub enum ResumeError {
+    /// A new task was given while the conversation is paused.
+    #[error("the conversation is paused: resume it or abandon the pause")]
+    Paused,
+    /// There is nothing to resume.
+    #[error("the conversation is not paused")]
+    NotPaused,
+    /// An answer names no waiting question: it is stale or mistyped.
+    #[error("no question `{0}` is waiting")]
+    Unknown(String),
+    /// Two answers for one question.
+    #[error("question `{0}` was answered twice")]
+    Duplicate(String),
+    /// A waiting question got no answer.
+    #[error("question `{0}` has no answer")]
+    Unanswered(String),
+    /// The pause was written by a different version of tati.
+    #[error("pause record version {0} is not supported")]
+    Version(u32),
+}

@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 use super::types::{ChatRequest, ChatResponse, FinishReason};
 use crate::error::ModelError;
-use crate::message::{Message, ToolCall};
+use crate::message::{Message, ToolCall, result_text};
 
 const PROTOCOL: &str = "You can use tools. Reply with exactly one JSON object and nothing else.\n\
 \n\
@@ -48,9 +48,19 @@ pub(super) fn project(request: &ChatRequest) -> Result<ChatRequest, ModelError> 
             tool_name,
             content,
             is_error,
+            blocks,
         } = message
         {
-            pending_results.push(render_result(call_id, tool_name, content, *is_error));
+            // These results travel inside a plain user message, which holds text only.
+            if let Some(block) = blocks.iter().find(|b| b.as_text().is_none()) {
+                return Err(ModelError::InvalidRequest(format!(
+                    "the result of tool call {call_id} ({tool_name}) holds an attachment \
+                     ({}) that prompt-JSON mode cannot send",
+                    block.label()
+                )));
+            }
+            let text = result_text(content, blocks);
+            pending_results.push(render_result(call_id, tool_name, &text, *is_error));
             continue;
         }
         if !pending_results.is_empty() {

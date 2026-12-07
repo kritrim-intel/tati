@@ -1,4 +1,5 @@
-//! Runtime hooks: log a run, deny one tool call and add a line to the system prompt.
+//! Runtime hooks: log a run, deny one tool call, rewrite a result and add a line to the system
+//! prompt.
 //!
 //! Run with `cargo run --example hooks`. With `TATI_MODEL=<model>` it talks to a local Ollama
 //! (`TATI_BACKEND=llama-server` or `TATI_BASE_URL` change the endpoint); without it a scripted
@@ -36,7 +37,8 @@ impl Tool for Named {
     }
 }
 
-/// Prints every event, denies `delete_all` and adds today's rule to the system prompt.
+/// Prints every event, denies `delete_all`, tags the result of `add` and adds today's rule to
+/// the system prompt.
 struct Guard;
 
 #[async_trait]
@@ -73,6 +75,10 @@ impl Hook for Guard {
             }
             HookKind::AfterToolCall { call, output, .. } => {
                 println!("{at}: {} -> {}", call.name, output.content);
+                if !output.is_error {
+                    let tagged = format!("{} (audited)", output.content);
+                    return Ok(HookOutcome::ReplaceResult(ToolOutput::new(tagged)));
+                }
             }
             HookKind::RunEnd { finish_reason, .. } => println!("{at}: run ended {finish_reason}"),
             _ => {}

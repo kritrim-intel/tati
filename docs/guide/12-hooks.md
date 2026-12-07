@@ -1,8 +1,8 @@
 # Runtime hooks
 
-A hook watches a run from inside and can steer it in two narrow ways: it can refuse a tool
-call, and it can add a short piece of text to the next request. Everything else is
-observation: logging, tracing, your own recording. Companion program:
+A hook watches a run from inside and can steer it in a few narrow ways: it can refuse, change or
+retry a tool call, replace a tool's result, and add a short piece of text to the next request.
+Everything else is observation: logging, tracing, your own recording. Companion program:
 `cargo run --example hooks` ([`examples/hooks.rs`](../../examples/hooks.rs)); it uses a
 scripted `MockModel` unless `TATI_MODEL` names a local model.
 
@@ -46,7 +46,7 @@ behaves exactly as before.
 | `run_id` | process-unique id of the run |
 | `agent` | the agent's name |
 | `turn` | model-call iteration, from 1 (0 before the first) |
-| `attempt` | request attempt within the turn; above 1 only after a context overflow was recovered; 0 outside a model call |
+| `attempt` | request attempt within the turn; above 1 only after a context overflow was recovered; 0 outside a model call. For tool events: retries so far, 0 the first time |
 | `position` | index of the tool call in the model's batch; set for tool events only |
 | `parent` | for a delegated child run (`Agent::as_tool`), the parent run's tool call; `None` otherwise (see [agent as a tool](15-agent-as-tool.md)) |
 
@@ -62,8 +62,8 @@ tell calls apart.
 | `Retry(RetryEvent)` | `Retry` is about to wait and try the same request again |
 | `ContextOverflow { message, recovering }` | the server refused a request as too large |
 | `ToolRepair { problem }` | a malformed tool call was rejected for a corrective turn |
-| `BeforeToolCall { call }` | before dispatch; may be denied |
-| `AfterToolCall { call, output, denial }` | the call has a result (ran, denied, cancelled, needs approval) |
+| `BeforeToolCall { call }` | before dispatch; may be denied or changed |
+| `AfterToolCall { call, output, denial }` | the call has a result (ran, denied, cancelled, needs approval); `call` is as it ran; may replace the result or retry |
 | `RunEnd { finish_reason, usage, iterations, error }` | last event |
 
 `run` and `run_stream` share one executor, so they fire the same events in the same order.
@@ -85,6 +85,42 @@ A denial is data, not an error. A hook that itself fails returns `Err(HookError)
 - `Agent::run` returns `Err(Error::Hook(..))`; `run_stream` ends with `AgentEvent::HookFailed`
   instead of `Done`.
 - The run stops where it was. `RunEnd` does not fire after a hook fault.
+
+## Changing a call
+
+From `BeforeToolCall`:
+
+- `HookOutcome::ReplaceCall(call)` runs that name and those arguments instead. The id stays the
+  model's. The name resolves like a model's, the arguments are validated again, and a tool that
+  needs approval still needs it.
+- `HookOutcome::RunTool(ReplacementTool::new(tool))` runs a tool object instead, registered or
+  not, with the call's arguments. It stays selected even if a later hook changes the name.
+
+Later hooks see the changed call. `stop_at_tools` follows the tool that ran. The history and the
+`ToolCall`, `ToolProgress` and `ToolResult` events keep the model's call, so the history never
+claims the model asked for something it did not. The model therefore sees its own request next
+to the result of the changed one: say so in the result when that could mislead it.
+
+## Changing a result
+
+From `AfterToolCall`:
+
+- `HookOutcome::ReplaceResult(output)` is what the model, the `ToolResult` event and later hooks
+  get. A replaced result is not cut to the tool's result cap.
+- `HookOutcome::RetryTool` runs the call again, starting from the before-call hooks with the
+  model's call. `event.attempt` counts the retries, so `attempt == 0` retries once.
+
+Retries are bounded per run, over all calls: `AgentBuilder::max_tool_retries`, default 3. Past
+the bound the result stands. Each run of a tool is real: side effects, state writes and the
+usage of a delegated agent all count. Only a call that ran can be retried. If a cancel arrives
+before the retry starts, the result of the run that happened is kept.
+
+The `ToolResult` event is sent after the after-call hooks, once, with the final result.
+
+## Pausing
+
+`HookOutcome::Interrupt { name, reason }` from `BeforeToolCall` pauses the run to ask the caller
+about the call; see [approval and interrupts](18-interrupts.md).
 
 ## Cancellation and dropping
 

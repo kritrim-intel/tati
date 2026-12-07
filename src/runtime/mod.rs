@@ -7,16 +7,19 @@ mod context;
 mod event;
 mod executor;
 mod hook;
+mod pause;
 mod projection;
 mod repair;
 
 pub use budget::{CharTokenEstimator, ContextBudget, ContextPolicy, SlidingWindow, TokenEstimator};
 pub use context::Context;
 pub use event::{AgentEvent, AgentResponse};
-pub use executor::{AgentStream, CancelPolicy};
-pub(crate) use executor::{LoopConfig, spawn, spawn_child};
+pub use executor::{AgentStream, CancelPolicy, ToolExecution};
+pub(crate) use executor::{LoopConfig, Start, answered, spawn, spawn_child, spawn_resume};
 pub use hook::{
     DenialReason, Hook, HookError, HookEvent, HookKind, HookOutcome, MAX_CONTRIBUTION_CHARS,
-    ParentRef, ToolDenial,
+    ParentRef, ReplacementTool, ToolDenial,
 };
+pub(crate) use pause::PausedCall;
+pub use pause::{Interrupt, PAUSE_VERSION, Pause, ResumeError};
 pub use repair::ToolRepairPolicy;

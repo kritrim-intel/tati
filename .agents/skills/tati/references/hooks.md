@@ -1,13 +1,14 @@
 # Runtime hooks: Hook, HookEvent, HookOutcome
 
-Read this to observe a run (logging, tracing, recording), refuse a tool call before it runs,
-or add a small piece of text to each model request.
+Read this to observe a run (logging, tracing, recording), refuse, change or retry a tool call,
+replace its result, or add a small piece of text to each model request.
 
 ## Contents
 
 - Register a hook
 - Events
 - Deny a tool call
+- Change a call or its result
 - Faults, cancellation, drop
 - Retry and overflow observation
 - Request contribution
@@ -33,7 +34,7 @@ Exported from `tati::agent` and `tati::runtime`.
 (exactly what was sent), `AfterModelCall { finish_reason, usage, message, error }`,
 `Retry(RetryEvent)`, `ContextOverflow`, `ToolRepair`, `BeforeToolCall`, `AfterToolCall`,
 `RunEnd`. `turn` is the iteration (1-based), `attempt` the request attempt within the turn
-(0 outside a model call), `position` the tool call's index in its batch. Provider call ids can
+(0 outside a model call; for tool events the retries so far), `position` the tool call's index in its batch. Provider call ids can
 repeat: do not key on them. `run` and `run_stream` fire the same events.
 
 ## Deny a tool call
@@ -41,6 +42,15 @@ repeat: do not key on them. `run` and `run_stream` fire the same events.
 From `BeforeToolCall` return `HookOutcome::DenyTool(ToolDenial::new(DenialReason::Policy,
 "why"))`. The tool never runs; the model sees a paired error result; siblings still run; the
 first denial wins; `AfterToolCall` carries `denial`.
+
+## Change a call or its result
+
+- From `BeforeToolCall`: `HookOutcome::ReplaceCall(ToolCall)` (name and arguments; revalidated,
+  approval still applies) or `HookOutcome::RunTool(ReplacementTool::new(tool))`.
+- From `AfterToolCall`: `HookOutcome::ReplaceResult(ToolOutput)` or `HookOutcome::RetryTool`.
+  Retries restart at the before-call hooks, `event.attempt` counts them, and a run allows
+  `max_tool_retries` (default 3) over all calls.
+- History and agent events keep the model's call; hooks and `stop_at_tools` see what ran.
 
 ## Faults, cancellation, drop
 

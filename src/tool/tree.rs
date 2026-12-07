@@ -143,6 +143,22 @@ impl TreeLink {
     }
 
     /// Turns this run could still claim.
+    /// Turns this run has used or lent out.
+    pub(crate) fn used(&self) -> usize {
+        let inner = self.tree.lock();
+        inner.accounts.get(self.slot).map_or(0, |a| {
+            a.turns.saturating_add(a.spent).saturating_add(a.lent)
+        })
+    }
+
+    /// Count turns used before a pause against a resumed run.
+    pub(crate) fn charge(&self, turns: usize) {
+        let mut inner = self.tree.lock();
+        if let Some(account) = inner.accounts.get_mut(self.slot) {
+            account.spent = account.spent.saturating_add(turns);
+        }
+    }
+
     pub(crate) fn remaining(&self) -> usize {
         let inner = self.tree.lock();
         inner.accounts.get(self.slot).map_or(0, Account::free)

@@ -57,7 +57,10 @@ qualification critical path. M4.4 splits in two. M4.5 last.
   precedence, injected clients and tools, secrets from the environment only. `build()` validates
   up front. `serde_json` only unless another crate is approved.
 
-### M4.4 Tool approval
+### M4.4 Tool approval (done)
+
+Built as parity ticket P6 (issue #34), covering both halves below. See
+[approval and interrupts](../guide/18-interrupts.md).
 
 Split in two.
 

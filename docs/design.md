@@ -113,7 +113,7 @@ pub enum Message {
     System { content: String },
     User { content: String },
     Assistant { content: String, reasoning: Option<String>, tool_calls: Vec<ToolCall>, usage: Option<Usage> },
-    Tool { call_id: String, tool_name: String, content: String, is_error: bool },
+    Tool { call_id: String, tool_name: String, content: String, is_error: bool, blocks: Vec<ContentBlock> },
 }
 
 pub struct ToolCall { pub id: String, pub name: String, pub arguments: serde_json::Value }
@@ -123,7 +123,9 @@ pub struct Usage { pub input_tokens: u64, pub output_tokens: u64, pub cached_tok
 Implemented as designed; serde uses a lowercase `role` tag. See `docs/guide/01-core-types.md`.
 
 `source` and `timestamp` are dropped from the first cut; add them if tracing needs them.
-Multimodal content is out of scope for the first version.
+Only tool results carry more than text: `ContentBlock` is text, JSON, image or document. User and assistant
+messages stay plain text. `content` stays a `String` with `blocks` after it (Strands has only a block list), so
+text tools and saved sessions are unchanged. An older build reading a newer session drops the blocks.
 
 ### Tools
 
@@ -138,20 +140,30 @@ pub trait Tool: Send + Sync {
     fn spec(&self) -> ToolSpec;                          // default: normalized schema
 }
 
-pub struct ToolOutput { pub content: String, pub is_error: bool }
+pub struct ToolOutput { pub content: String, pub is_error: bool, pub blocks: Vec<ContentBlock> }
 ```
 
 Differences from agentbyte:
 
+- **Result content.** The OpenAI-compatible client puts text-like blocks in the `tool` message, sends images
+  in a user message after the batch, and rejects binary documents (and, in prompt-JSON mode, images) with
+  `InvalidRequest`. Context trimming counts and shortens blocks under the same per-result limit.
 - **A failed tool call is data, not a Rust error.** The model must see "the tool failed:
   ..." and can retry, so a tool returns `ToolOutput { is_error: true, .. }`. `Err` is for
   framework faults (unknown tool, malformed arguments) and the agent turns those into an
   error `ToolOutput` too.
 - **One `call` method that always receives context.** `execute`, `execute_stream` and
-  `accepts_context` collapse into one. Streaming tool output is added later.
+  `accepts_context` collapse into one. Progress is reported through the context
+  (`ToolContext::report_progress`, surfaced as `AgentEvent::ToolProgress`), not by making a tool
+  a stream as Strands does. Reports go over a bounded per-batch channel, drained before a result
+  is emitted, so each call's order holds; late reports are dropped.
 - **No version in the tool name.** The version suffix and `split("_v")` resolution are
-  dropped. Tools are looked up by exact name; duplicates are rejected when the `ToolSet`
+  dropped. Tools are looked up by name (see Names below); duplicates are rejected when the `ToolSet`
   is built.
+- **Closure tools.** `FunctionTool::new(name, description, closure)` covers agentbyte's `@tool`
+  without a proc macro (which would need new dependencies): the schema comes from the closure's
+  argument type and the closure gets an owned `ToolContext`.
+- **Portable names.** `ToolSet` accepts only 1 to 64 of `A-Za-z0-9_-`, the hosted providers' rule.
 - **Validation** is a small check of required fields and JSON types against the schema,
   done before `call`. Failures are reported to the model as an error `ToolOutput`.
 - **Schema.** Derived with `schemars` from a typed argument struct (`#[derive(JsonSchema,
@@ -161,6 +173,17 @@ Differences from agentbyte:
   `docs/guide/03-tools.md`.
 - **`ToolError`** converts from any `std::error::Error`; the model sees `Error: <message>`.
   `ToolContext` also carries the agent name and `Context::metadata` (story 31).
+- **Names.** `ToolSet::resolve` follows Strands: exact, `_` for a registered `-`, then case;
+  `-`/`_` twins are rejected at registration, case twins resolve to the first registered. Unlike
+  a lookup at dispatch only, the loop rewrites the call to the registered name when the reply
+  arrives, so no later path can disagree. Ids repeated within one reply are renumbered there too.
+- **Cancel and finished tools.** After an immediate cancel the loop waits up to 100 ms for the
+  aborted tasks, so a tool that was already returning keeps its result.
+- **State and stopping.** `ToolContext::state` is a shared store seeded from `Context::state`
+  and written back when the batch ends, kept apart from `metadata`, which stays read-only to
+  tools. Strands Rust hands tools the agent's `app_state`; tati's agent is stateless, so the
+  state travels in the `Context`. `ToolContext::stop_run` ends the run after the batch with
+  `stop_at_tools` semantics (`EndTurn`, so a session commits it; failed calls are ignored).
   `ToolSet::execute(&ToolCall, &ToolContext) -> ToolOutput` never fails: unknown tool,
   invalid arguments and tool errors all become error outputs.
 
@@ -248,8 +271,8 @@ Repairs are per run and spend the run's iterations; an exhausted budget ends the
 **Context management (M2.5, implemented).** `runtime::ContextPolicy` (default off;
 `AgentBuilder::context_policy`) = `ContextBudget` (effective window, minimum and default
 32,768 tokens, generation reserve,
-protocol overhead) + injectable `TokenEstimator` (default `CharTokenEstimator`, characters
-over four) + `SlidingWindow`. Each model call is built from a *projection* of the history
+protocol overhead) + injectable `TokenEstimator` (default `CharTokenEstimator`, weighted by
+character kind and checked against the Qwen3.5 tokenizer) + `SlidingWindow`. Each model call is built from a *projection* of the history
 (`runtime/projection.rs`, pure): it counts system prompt, tool schemas and response format,
 shortens oversized tool results (keeps call id, tool name, error flag; marks the cut), always
 keeps the run's task, and keeps the newest groups that fit, where an assistant call message
@@ -327,7 +350,7 @@ let response = agent.run("task", &mut ctx).await?;
 
 - `build()` validates up front, as agentbyte does: non-empty name and instructions,
   `max_iterations > 0`, unique tool names, `stop_at_tools` names must be real tools.
-- `Agent` is stateless. `Context` (message history, running usage, free-form metadata) is
+- `Agent` is stateless. `Context` (message history, running usage, free-form metadata, tool state) is
   passed in by value and returned in the `AgentResponse` (the loop runs on its own task, so
   a `&mut` borrow is not possible). There is no run id yet.
 - **The loop** (in `runtime/`): build the prompt (instructions, then context messages,
@@ -335,9 +358,11 @@ let response = agent.run("task", &mut ctx).await?;
   run them and append `Message::Tool` results, then repeat. It ends when the model
   returns no tool calls, a `stop_at_tools` tool succeeds, or `max_iterations` is hit. With
   `finalize_on_exhaustion`, the last iteration is sent without tools so the run ends in an
-  answer. Tool calls in one model reply run concurrently.
+  answer. Tool calls in one model reply run concurrently by default;
+  `ToolExecution::Sequential` runs them one at a time in the model's order, for tools that change
+  shared state.
 - **Events.** The loop is written once and emits events (`ModelCall`, `ModelResponse`,
-  `ToolCall`, `ToolResult`, `Error`, `Done`) through a `tokio::sync::mpsc` channel.
+  `ToolCall`, `ToolProgress`, `ToolResult`, `Error`, `Done`) through a `tokio::sync::mpsc` channel.
   `run()` consumes them and returns the final `AgentResponse`; `run_stream()` hands the
   receiver to the caller as an `AgentStream` (the last event is `Done`, or `HookFailed` when a hook failed). This mirrors agentbyte, where `run` drains `run_stream`.
 - **`AgentResponse`** holds the updated context, final message, `finish_reason`, this run's
@@ -362,7 +387,10 @@ let response = agent.run("task", &mut ctx).await?;
   `HookEvent { run_id, agent, turn, attempt, position, kind }`; kinds: run start/end,
   prepare-request, before/after model call (the request exactly as sent, after projection;
   finish reason, usage), `Retry`, `ContextOverflow`, `ToolRepair`, before/after tool call.
-  A hook answers `HookOutcome::{Continue, DenyTool(ToolDenial), AddToRequest(text)}`. A denial
+  A hook answers `HookOutcome::{Continue, DenyTool, ReplaceCall, RunTool, ReplaceResult,
+  RetryTool, AddToRequest}`. The changes follow Strands Rust (edit the call, select a tool,
+  replace the result, retry from the before-call hooks; history keeps the model's call). Unlike
+  Strands, retries are bounded per run and hooks run in registration order on both sides. A denial
   is data: the tool never runs and the model sees a paired error result. A hook `Err` is a
   framework error (`Error::Hook`, `AgentEvent::HookFailed`). Cancellation still fires `RunEnd`;
   dropping the stream aborts at once with no further hooks. Backoff observation comes from
@@ -376,7 +404,7 @@ let response = agent.run("task", &mut ctx).await?;
 - **Sessions (M3.2).** `session::{SessionStore, Session, FileSessionStore, SessionId,
   SessionSnapshot, SessionError}`. `SessionStore` is an injected, object-safe async trait
   (`load(id)`, `save(id, &Context, expected_revision) -> revision`). A snapshot is the
-  `Context` (canonical messages, cumulative usage, metadata) as versioned JSON; the agent is
+  `Context` (canonical messages, cumulative usage, metadata, tool state) as versioned JSON; the agent is
   not stored and is supplied again on resume. `Session` binds store, id and context and commits
   only `Agent::run`s that end in `EndTurn` (other outcomes keep the prior context). Saves are atomic for readers (unique exclusive sibling temp file, `sync_all`,
   rename; crash durability is weaker: best-effort Unix directory sync), run in a lock-owning
@@ -385,9 +413,13 @@ let response = agent.run("task", &mut ctx).await?;
   `Corrupt` and `UnsupportedVersion` are distinct; an unreadable file is never overwritten.
   Resumed history is reprojected by `ContextPolicy` as usual. `Error::Session` wraps the
   errors. Guide: `docs/guide/13-sessions.md`.
-- **Approval.** `Approval::Always` tools pause the run and return a pending-approval
-  finish reason; resuming passes the decision back through the context. Deferred past the
-  first version, but the `Tool::approval()` hook exists from day one.
+- **Approval and interrupts.** Tools (`Approval::Always`, `ToolContext::interrupt`) and
+  before-call hooks (`HookOutcome::Interrupt`) pause a run, as Strands interrupts do. The paused
+  batch is a versioned record in `Context::pause`, outside the history, holding finished sibling
+  results, answers, effective calls, counters and delegation turns used, and for a delegated
+  agent its whole context. `Agent::resume` checks every answer against a waiting question, never
+  redispatches a finished call and runs waiting calls from the start (at least once across a
+  crash). An approval is bound to the exact call shown. Guide: `docs/guide/18-interrupts.md`.
 - **Memory (M3.3).** `Memory` is an injected async, object-safe trait: `write(scope, text)`
   and `recall(scope, query, limit)`, with `MemoryScope`, `MemoryEntry` and `MemoryError`.
   `InMemoryStore` is the scoped in-process implementation; ranking is deterministic term
@@ -425,7 +457,8 @@ let response = agent.run("task", &mut ctx).await?;
   of `AgentTool`s (`DelegateTool::builder(budget).specialist(role, description, &agent)`). The
   schema is hand-written: `role` is an `enum` of the roster, `task` a string, both required;
   `Tool::check_args` (new, default accepts) adds unknown-role and blank-task checks to
-  `ToolSet::check`, so the whole-batch preflight rejects such a batch before any sibling runs.
+  `ToolSet::check`. With tool repair on, the whole-batch preflight rejects such a batch before any
+  sibling runs; with it off (the default) only the failing call gets an error result.
   `DelegateBudget` is only limits (`max_depth`, `max_turns`). The accounting is private run
   state in `tool/tree.rs`: each root run (`spawn_child` without a reservation) owns a `Tree` of
   per-run accounts, bound at start from `ToolSet::delegation_limits()` (hidden

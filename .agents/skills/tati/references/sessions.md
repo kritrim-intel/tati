@@ -22,7 +22,7 @@ let reply = session.run(&agent, "My name is Ada.").await?;                 // ru
 ```
 
 - `Session::resume` fails with `NotFound` instead of starting empty; `Session::fresh` never loads.
-- A snapshot holds `Context` only: messages, cumulative usage, metadata. Build the agent
+- A snapshot holds `Context` only: messages, cumulative usage, metadata, tool state. Build the agent
   again on every start and pass it to `run`.
 - `context_mut()` edits (for example metadata) and marks the session unsaved; `save()` persists.
 - A failed save keeps the new context in memory (`is_saved() == false`); call `save()` to retry.

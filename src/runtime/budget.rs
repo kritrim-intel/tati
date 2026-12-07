@@ -10,17 +10,23 @@ pub trait TokenEstimator: Send + Sync {
     fn count(&self, text: &str) -> usize;
 }
 
-/// The default estimator: a fixed number of characters per token, rounded up.
+/// The default estimator: a guess from the kind of each character, rounded up.
 ///
-/// It counts Unicode scalar values, not bytes, so non-Latin text is not over-counted by its
-/// UTF-8 width. It is a guess: pair it with a generation reserve and overflow recovery.
+/// Letters and whitespace cost `1 / chars_per_token` of a token. Tokenizers split other text much
+/// finer, so with the default of 4 a digit, or a space before a digit, costs one token and ASCII
+/// punctuation or a non-ASCII character three quarters of one. It counts Unicode scalar values,
+/// not bytes.
+///
+/// The weights were checked against the Qwen3.5 tokenizer. It leans high on prose and code, and
+/// can still be low on text mixing digits and letters (hashes, ids), so keep a generation reserve
+/// and overflow recovery.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CharTokenEstimator {
     chars_per_token: usize,
 }
 
 impl CharTokenEstimator {
-    /// One token per `chars_per_token` characters (at least 1).
+    /// `chars_per_token` letters make one token (at least 1). With 1, every character is a token.
     pub const fn new(chars_per_token: usize) -> Self {
         Self {
             chars_per_token: if chars_per_token == 0 {
@@ -40,7 +46,25 @@ impl Default for CharTokenEstimator {
 
 impl TokenEstimator for CharTokenEstimator {
     fn count(&self, text: &str) -> usize {
-        text.chars().count().div_ceil(self.chars_per_token)
+        // In units of one token divided by four times `chars_per_token`.
+        let token = self.chars_per_token.saturating_mul(4);
+        let letter = 4;
+        let dense = self.chars_per_token.saturating_mul(3).max(letter);
+        let mut chars = text.chars().peekable();
+        let mut units = 0_usize;
+        while let Some(c) = chars.next() {
+            let cost = if c.is_ascii_digit()
+                || (c == ' ' && chars.peek().is_some_and(char::is_ascii_digit))
+            {
+                token
+            } else if c.is_ascii_alphabetic() || c.is_whitespace() {
+                letter
+            } else {
+                dense
+            };
+            units = units.saturating_add(cost);
+        }
+        units.div_ceil(token)
     }
 }
 
@@ -99,7 +123,7 @@ impl ContextBudget {
     }
 
     /// Tokens added outside the visible messages that the model cannot report: the chat
-    /// template. The OpenAI-compatible client's `PromptJson` protocol text is counted
+    /// template, which with tools costs Qwen3.5 about 240. The OpenAI-compatible client's `PromptJson` protocol text is counted
     /// automatically (`ChatModel::wire_request`); do not add it here.
     pub const fn with_protocol_overhead(mut self, tokens: usize) -> Self {
         self.protocol_overhead = tokens;
@@ -130,9 +154,10 @@ impl ContextBudget {
 }
 
 impl Default for ContextBudget {
-    /// The 32,768-token floor with 4,096 tokens held back for the reply.
+    /// The 32,768-token floor with 4,096 tokens held back for the reply and 256 for what the
+    /// chat template adds around tools (about 240 for Qwen3.5).
     fn default() -> Self {
-        Self::new(Self::MIN_CONTEXT_WINDOW, 4_096)
+        Self::new(Self::MIN_CONTEXT_WINDOW, 4_096).with_protocol_overhead(256)
     }
 }
 
@@ -223,7 +248,7 @@ impl ContextPolicy {
 }
 
 impl Default for ContextPolicy {
-    /// The small-model setup: [`ContextBudget::default`] (32,768-token window, 4,096 reserve)
+    /// The small-model setup: [`ContextBudget::default`] (32,768-token window, 4,096 reserve, 256 overhead)
     /// with the default estimator, window settings and overflow retries.
     fn default() -> Self {
         Self::new(ContextBudget::default())
@@ -259,7 +284,20 @@ mod tests {
         assert_eq!(est.count("abcd"), 1);
         assert_eq!(est.count("abcde"), 2);
         // 8 characters, 24 bytes
-        assert_eq!(est.count("日本語日本語日本"), 2);
+        assert_eq!(est.count("日本語日本語日本"), 6);
         assert_eq!(CharTokenEstimator::new(0).count("abc"), 3);
+        assert_eq!(CharTokenEstimator::new(1).count("a1 2-é"), 6);
+    }
+
+    #[test]
+    fn digits_and_punctuation_cost_more_than_letters() {
+        let est = CharTokenEstimator::default();
+        assert_eq!(est.count("12345678"), 8);
+        // The space before a number is a token of its own.
+        assert_eq!(est.count("ab 12"), 4);
+        assert_eq!(est.count("{}[]"), 3);
+        // The Qwen3.5 tokenizer counts 23 for this row; characters / 4 gave 13.
+        let row = "order A-00001 total 1001.50 EUR status=shipped; ";
+        assert!((22..=26).contains(&est.count(row)), "{}", est.count(row));
     }
 }

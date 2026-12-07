@@ -1165,6 +1165,14 @@ async fn a_hook_that_cancels_before_dispatch_launches_no_later_tool() {
         .tool(NeedsApproval)
         .tool_shared(later)
         .cancel_policy(CancelPolicy::AfterToolBatch)
+        .hook(Rec::new("deny", &new_log()).answering(|e| {
+            Ok(match &e.kind {
+                HookKind::BeforeToolCall { call } if call.name == "needs" => {
+                    HookOutcome::DenyTool(ToolDenial::new(DenialReason::Policy, "no"))
+                }
+                _ => HookOutcome::Continue,
+            })
+        }))
         .hook(Rec::new("a", &new_log()).answering(move |e| {
             if matches!(&e.kind, HookKind::AfterToolCall { call, .. } if call.name == "needs") {
                 trigger.cancel();

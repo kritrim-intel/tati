@@ -1,23 +1,27 @@
 //! The agent loop. It is written once: it emits [`AgentEvent`]s into a channel, and
 //! `Agent::run` drains that channel while `Agent::run_stream` hands it to the caller.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::poll_fn;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use futures_core::Stream;
-use tokio::sync::mpsc;
+use serde_json::{Map, Value, json};
+use tokio::sync::{Notify, mpsc};
 use tokio::task::{Id, JoinHandle, JoinSet};
 use tokio_util::sync::CancellationToken;
 
 use super::hook::{MAX_CONTRIBUTION_CHARS, ParentRef, next_run_id};
 use super::projection::{Preflight, fixed_tokens, message_tokens, project};
 use super::{
-    AgentEvent, AgentResponse, CharTokenEstimator, Context, ContextPolicy, Hook, HookError,
-    HookEvent, HookKind, HookOutcome, TokenEstimator, ToolDenial, ToolRepairPolicy,
+    AgentEvent, AgentResponse, CharTokenEstimator, Context, ContextPolicy, DenialReason, Hook,
+    HookError, HookEvent, HookKind, HookOutcome, Interrupt, PAUSE_VERSION, Pause, PausedCall,
+    ReplacementTool, ResumeError, TokenEstimator, ToolDenial, ToolRepairPolicy,
 };
 use crate::error::ModelError;
 use crate::memory::{MemoryEntry, Recall, render};
@@ -27,11 +31,36 @@ use crate::model::{
     RetryControl, RetryEvent, RetryObserver, StreamAccumulator,
 };
 use crate::tool::{
-    Approval, Claim, Limits, Reservation, ToolContext, ToolOutput, ToolSet, TreeLink, UsageSink,
+    Approval, CallLink, Claim, Limits, Raised, Reservation, ToolContext, ToolOutput, ToolSet,
+    ToolState, TreeLink, UsageSink,
 };
 
 /// Events buffered between the loop and its consumer. A slow consumer slows the loop.
 const EVENT_BUFFER: usize = 64;
+
+/// How long an immediate cancel waits for aborted tools to stop, so that one which was just
+/// returning keeps its result. A tool that yields stops at once; one stuck in blocking code is
+/// given up on after this.
+const SETTLE: Duration = Duration::from_millis(100);
+
+/// The result of a call that a cancel kept from finishing.
+/// Name of the built-in question of a tool that always needs approval.
+const APPROVAL: &str = "approval";
+const CANCELLED: &str = "Error: cancelled before the tool finished";
+
+/// How the tool calls of one model reply are run. Results are stored in call order either way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum ToolExecution {
+    /// All calls at once, each on its own task.
+    #[default]
+    Concurrent,
+    /// One call at a time, in the order the model made them. A call starts only after the
+    /// previous result and its hooks are done. A failed call does not stop the later ones.
+    /// Before-call hooks still run for the whole batch first, and calls they deny (or that
+    /// need approval) get their result before the first tool starts.
+    Sequential,
+}
 
 /// What cancellation does to a tool batch that is already running.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -41,7 +70,8 @@ pub enum CancelPolicy {
     /// rest get an error result so the history stays valid.
     #[default]
     Immediate,
-    /// Let the current tool batch finish (tools see no cancellation), then end the run.
+    /// Let the current tool batch finish (tools see no cancellation), then end the run. With
+    /// [`ToolExecution::Sequential`] this includes the calls that have not started yet.
     AfterToolBatch,
 }
 
@@ -57,10 +87,12 @@ pub(crate) struct LoopConfig {
     pub stop_at_tools: HashSet<String>,
     pub response_format: Option<ResponseFormat>,
     pub cancel_policy: CancelPolicy,
+    pub tool_execution: ToolExecution,
     pub cancel_message: Option<String>,
     pub tool_repair: ToolRepairPolicy,
     pub context_policy: Option<ContextPolicy>,
     pub hooks: Vec<Arc<dyn Hook>>,
+    pub max_tool_retries: usize,
     pub recall: Option<Recall>,
 }
 
@@ -99,7 +131,38 @@ pub(crate) fn spawn(
     task: String,
     cancel: CancellationToken,
 ) -> AgentStream {
-    spawn_child(config, ctx, task, cancel, None, None, None)
+    spawn_child(config, ctx, Start::Task(task), cancel, None, None, None)
+}
+
+/// Resume the pause of `ctx` with one answer per waiting question.
+pub(crate) fn spawn_resume(
+    config: Arc<LoopConfig>,
+    mut ctx: Context,
+    answers: impl IntoIterator<Item = (String, Value)>,
+    cancel: CancellationToken,
+) -> Result<AgentStream, ResumeError> {
+    let start = answered(&mut ctx, answers)?;
+    Ok(spawn_child(config, ctx, start, cancel, None, None, None))
+}
+
+/// What a run begins with.
+pub(crate) enum Start {
+    /// A new task.
+    Task(String),
+    /// The pause of `ctx`, already holding its answers.
+    Resume(Box<Pause>),
+}
+
+/// Take the pause out of `ctx` with `answers` recorded in it, leaving `ctx` as it was on an
+/// error.
+pub(crate) fn answered(
+    ctx: &mut Context,
+    answers: impl IntoIterator<Item = (String, Value)>,
+) -> Result<Start, ResumeError> {
+    let mut pause = ctx.pause.clone().ok_or(ResumeError::NotPaused)?;
+    pause.answer(answers)?;
+    ctx.pause = None;
+    Ok(Start::Resume(Box::new(pause)))
 }
 
 /// Start a run that was delegated by a tool call of another run (`parent`), or a top-level
@@ -108,7 +171,7 @@ pub(crate) fn spawn(
 pub(crate) fn spawn_child(
     config: Arc<LoopConfig>,
     ctx: Context,
-    task: String,
+    start: Start,
     cancel: CancellationToken,
     parent: Option<ParentRef>,
     ancestor: Option<UsageSink>,
@@ -132,6 +195,13 @@ pub(crate) fn spawn_child(
                 max_turns,
             });
         }
+        // A resumed root run keeps what its tree had spent; a resumed child's turns are
+        // already counted by its parent.
+        if reservation.is_none()
+            && let Start::Resume(pause) = &start
+        {
+            link.charge(pause.tree_turns);
+        }
         let mut run = Run {
             run_id: next_run_id(),
             config,
@@ -141,13 +211,14 @@ pub(crate) fn spawn_child(
             usage: Usage::default(),
             iterations: 0,
             repairs: 0,
+            tool_retries: 0,
             task_index: 0,
             parent,
             ancestor,
             link,
             recalled: Vec::new(),
         };
-        let finish = match run.drive(task).await {
+        let finish = match run.drive(start).await {
             Ok(finish) => finish,
             Err(stop) => return run.abandon(stop).await,
         };
@@ -175,6 +246,14 @@ pub(crate) fn spawn_child(
     AgentStream { rx, task: handle }
 }
 
+/// One call of a batch as it will run, after the before-call hooks.
+struct Planned {
+    /// The model's call with the hooks' changes; the id never changes.
+    call: ToolCall,
+    /// The agent's tools, or just the one a hook selected.
+    tools: Arc<ToolSet>,
+}
+
 /// Why the run stopped without a [`Finish`].
 enum Stop {
     /// The event receiver is gone: stop working.
@@ -183,21 +262,16 @@ enum Stop {
     Hook(HookError),
 }
 
-/// Run `hooks` on one event, in registration order, and collect their answers. A denial
-/// ends the round for a tool call: later hooks do not see it.
+/// Run `hooks` on one event, in registration order, and collect their answers. Tool call
+/// events go through `before_tool` and `after_tool` instead, where each hook sees the changes
+/// of the ones before it.
 async fn dispatch(
     hooks: &[Arc<dyn Hook>],
     event: &HookEvent,
 ) -> Result<Vec<HookOutcome>, HookError> {
-    let first_denial_wins = matches!(event.kind, HookKind::BeforeToolCall { .. });
     let mut outcomes = Vec::new();
     for hook in hooks {
-        let outcome = hook.on_event(event).await?;
-        let denied = matches!(outcome, HookOutcome::DenyTool(_));
-        outcomes.push(outcome);
-        if denied && first_denial_wins {
-            break;
-        }
+        outcomes.push(hook.on_event(event).await?);
     }
     Ok(outcomes)
 }
@@ -224,6 +298,7 @@ impl RetryObserver for HookObserver {
             attempt: self.attempt,
             position: None,
             kind: HookKind::Retry(event.clone()),
+            answers: Map::new(),
             parent: self.parent.clone(),
         };
         match dispatch(&self.hooks, &hook_event).await {
@@ -283,6 +358,8 @@ struct Run {
     iterations: usize,
     /// Corrective turns spent so far.
     repairs: usize,
+    /// Tool calls hooks have had run again so far.
+    tool_retries: usize,
     /// Index in the history of the message that started this run.
     task_index: usize,
     /// The tool call of another run that started this one.
@@ -318,8 +395,7 @@ impl Run {
     }
 
     /// Run every hook on one event, in registration order, and collect their answers. The
-    /// event is only built when a hook is registered. A denial ends the round for a tool
-    /// call: later hooks do not see it.
+    /// event is only built when a hook is registered.
     async fn fire(
         &self,
         attempt: usize,
@@ -343,6 +419,7 @@ impl Run {
             attempt,
             position,
             kind,
+            answers: Map::new(),
             parent: self.parent.clone(),
         }
     }
@@ -393,16 +470,40 @@ impl Run {
         Ok(())
     }
 
-    async fn drive(&mut self, task: String) -> Result<Finish, Stop> {
+    async fn drive(&mut self, start: Start) -> Result<Finish, Stop> {
+        let (task, paused) = match start {
+            Start::Task(task) => (task, None),
+            Start::Resume(pause) => {
+                let task = self.ctx.messages.get(pause.task_index);
+                let task = task.map_or("", Message::content).to_owned();
+                (task, Some(*pause))
+            }
+        };
         self.fire(0, None, || HookKind::RunStart { task: task.clone() })
             .await?;
-        self.task_index = self.ctx.messages.len();
-        self.recall(&task).await?;
-        self.ctx.messages.push(Message::user(task));
+        // A new task on a paused conversation changes nothing: it still waits.
+        if paused.is_none() && self.ctx.pause.is_some() {
+            return Ok(Finish::new(FinishReason::Interrupt, None));
+        }
         let max = self.config.max_iterations;
         let mut last_assistant = None;
+        if let Some(pause) = paused {
+            self.task_index = pause.task_index;
+            self.iterations = pause.iterations;
+            self.repairs = pause.repairs;
+            self.tool_retries = pause.tool_retries;
+            self.recall(&task).await?;
+            last_assistant = Some(pause.message.clone());
+            if let Some(finish) = self.batch(pause.message, pause.calls).await? {
+                return Ok(finish);
+            }
+        } else {
+            self.task_index = self.ctx.messages.len();
+            self.recall(&task).await?;
+            self.ctx.messages.push(Message::user(task));
+        }
 
-        for iteration in 1..=max {
+        for iteration in self.iterations + 1..=max {
             if self.cancel.is_cancelled() {
                 return Ok(self.cancelled());
             }
@@ -453,6 +554,16 @@ impl Run {
                 Call::Done(response) => response,
             };
             let mut message = response.message;
+            if let Message::Assistant { tool_calls, .. } = &mut message {
+                unique_ids(tool_calls);
+                // From here on every name is the registered one, so hooks, approval,
+                // `stop_at_tools` and the history agree on which tool was meant.
+                for call in tool_calls {
+                    if let Some(name) = self.config.tools.resolve(&call.name) {
+                        name.clone_into(&mut call.name);
+                    }
+                }
+            }
             self.emit(AgentEvent::ModelResponse {
                 iteration,
                 message: message.clone(),
@@ -515,33 +626,63 @@ impl Run {
                 });
             }
 
-            self.ctx.messages.push(message.clone());
-            last_assistant = Some(message);
-            let outputs = self.run_tools(&calls).await?;
-            let mut stop = None;
-            for (call, output) in calls.iter().zip(&outputs) {
-                let result = if output.is_error {
-                    Message::tool_error(&call.id, &call.name, &output.content)
-                } else {
-                    Message::tool(&call.id, &call.name, &output.content)
-                };
-                if stop.is_none()
-                    && !output.is_error
-                    && self.config.stop_at_tools.contains(&call.name)
-                {
-                    stop = Some(result.clone());
-                }
-                self.ctx.messages.push(result);
-            }
-            // A stop tool that already succeeded wins over a cancel that landed after it.
-            if let Some(result) = stop {
-                return Ok(Finish::new(FinishReason::EndTurn, Some(result)));
-            }
-            if self.cancel.is_cancelled() {
-                return Ok(self.cancelled());
+            last_assistant = Some(message.clone());
+            let states = vec![PausedCall::default(); calls.len()];
+            if let Some(finish) = self.batch(message, states).await? {
+                return Ok(finish);
             }
         }
         Ok(Finish::new(FinishReason::IterationLimit, last_assistant))
+    }
+
+    /// Run the tool calls of `message` and add it and their results to the history. Returns
+    /// how the run ends, when this batch ends it.
+    async fn batch(
+        &mut self,
+        message: Message,
+        states: Vec<PausedCall>,
+    ) -> Result<Option<Finish>, Stop> {
+        let calls: Vec<ToolCall> = message.tool_calls().to_vec();
+        self.ctx.messages.push(message);
+        let (outputs, stop_requests) = match self.run_tools(&calls, states).await? {
+            Batch::Done(outputs, stops) => (outputs, stops),
+            Batch::Paused(states) => {
+                // The reply waits with its calls, so the history never holds a call without
+                // a result.
+                if let Some(message) = self.ctx.messages.pop() {
+                    self.ctx.pause = Some(Pause {
+                        version: PAUSE_VERSION,
+                        message,
+                        calls: states,
+                        task_index: self.task_index,
+                        iterations: self.iterations,
+                        repairs: self.repairs,
+                        tool_retries: self.tool_retries,
+                        tree_turns: self.link.used(),
+                    });
+                }
+                return Ok(Some(Finish::new(FinishReason::Interrupt, None)));
+            }
+        };
+        let mut stop = None;
+        for (i, (call, output)) in calls.iter().zip(&outputs).enumerate() {
+            let result = Message::Tool {
+                call_id: call.id.clone(),
+                tool_name: call.name.clone(),
+                content: output.content.clone(),
+                is_error: output.is_error,
+                blocks: output.blocks.clone(),
+            };
+            if stop.is_none() && !output.is_error && stop_requests[i] {
+                stop = Some(result.clone());
+            }
+            self.ctx.messages.push(result);
+        }
+        // A stop tool that already succeeded wins over a cancel that landed after it.
+        if let Some(result) = stop {
+            return Ok(Some(Finish::new(FinishReason::EndTurn, Some(result))));
+        }
+        Ok(self.cancel.is_cancelled().then(|| self.cancelled()))
     }
 
     /// Whether `iteration` is the reserved tool-free answer turn.
@@ -919,51 +1060,68 @@ impl Run {
         })
     }
 
-    /// Run one reply's tool calls concurrently, each on its own task. Returns exactly one
-    /// output per call, in call order.
-    async fn run_tools(&mut self, calls: &[ToolCall]) -> Result<Vec<ToolOutput>, Stop> {
-        let mut slots: Vec<Option<ToolOutput>> = vec![None; calls.len()];
-        for call in calls {
-            self.emit(AgentEvent::ToolCall(call.clone())).await?;
+    /// Run one reply's tool calls, each on its own task, concurrently or one at a time as
+    /// [`ToolExecution`] says. Returns exactly one output per call, in call order, and for
+    /// each whether the run should stop: the tool asked to by the time it returned, or the tool
+    /// that ran is one of `stop_at_tools`.
+    async fn run_tools(
+        &mut self,
+        calls: &[ToolCall],
+        mut states: Vec<PausedCall>,
+    ) -> Result<Batch, Stop> {
+        // Calls finished before a pause keep their result and are not touched again.
+        states.resize(calls.len(), PausedCall::default());
+        let mut stop_requests: Vec<bool> = states.iter().map(|s| s.stop).collect();
+        let stop_flags: Vec<Arc<AtomicBool>> = calls.iter().map(|_| Arc::default()).collect();
+        let mut slots: Vec<Option<ToolOutput>> = states.iter().map(|s| s.result.clone()).collect();
+        for (call, slot) in calls.iter().zip(&slots) {
+            if slot.is_none() {
+                self.emit(AgentEvent::ToolCall(call.clone())).await?;
+            }
         }
-        let aborted = || ToolOutput::error("Error: cancelled before the tool finished");
+        // What each unfinished call is waiting to have answered.
+        let mut waiting: Vec<Vec<Raised>> = calls.iter().map(|_| Vec::new()).collect();
+        let aborted = || ToolOutput::error(CANCELLED);
 
-        let mut denials: Vec<Option<ToolDenial>> = Vec::with_capacity(calls.len());
+        let mut plans = Vec::with_capacity(calls.len());
+        let mut gates = Vec::with_capacity(calls.len());
         for (i, call) in calls.iter().enumerate() {
-            let outcomes = self
-                .fire(0, Some(i), || HookKind::BeforeToolCall {
-                    call: call.clone(),
-                })
-                .await?;
-            denials.push(outcomes.into_iter().find_map(|outcome| match outcome {
-                HookOutcome::DenyTool(denial) => Some(denial),
-                _ => None,
-            }));
+            if slots[i].is_some() {
+                plans.push(Planned {
+                    call: states[i].ran.clone().unwrap_or_else(|| call.clone()),
+                    tools: self.config.tools.clone(),
+                });
+                gates.push(Gate::Run);
+                continue;
+            }
+            let (plan, denial, asks) = self.before_tool(i, 0, call, &states[i].answers).await?;
+            gates.push(gate(&plan, denial, asks, &mut states[i]));
+            plans.push(plan);
         }
         // Calls that never run get their error result before anything is dispatched, so no
         // tool is live while those hooks run and a cancel they raise stops the whole batch.
-        for (i, call) in calls.iter().enumerate() {
-            if let Some(denial) = denials[i].take() {
-                let output = denial.output();
-                self.finish_slot(&mut slots, i, call, output, Some(denial))
-                    .await?;
-            } else if self.config.tools.approval(&call.name) == Some(Approval::Always) {
-                let output = ToolOutput::error(format!(
-                    "Error: tool `{}` requires approval, which the agent loop does not support yet",
-                    call.name
-                ));
-                self.finish_slot(&mut slots, i, call, output, None).await?;
+        for (i, gate) in gates.into_iter().enumerate() {
+            match gate {
+                Gate::Run => {}
+                Gate::Wait(asks) => waiting[i] = asks,
+                Gate::Refused(output, denial) => {
+                    self.finish_slot(&mut slots, i, &calls[i], &plans[i].call, output, denial)
+                        .await?;
+                }
             }
         }
 
         if self.cancel.is_cancelled() {
             for (i, call) in calls.iter().enumerate() {
                 if slots[i].is_none() {
-                    self.finish_slot(&mut slots, i, call, aborted(), None)
+                    self.finish_slot(&mut slots, i, call, &plans[i].call, aborted(), None)
                         .await?;
                 }
             }
-            return Ok(unwrap_slots(slots));
+            for (stop, plan) in stop_requests.iter_mut().zip(&plans) {
+                *stop |= self.config.stop_at_tools.contains(&plan.call.name);
+            }
+            return Ok(Batch::Done(unwrap_slots(slots), stop_requests));
         }
 
         let immediate = self.config.cancel_policy == CancelPolicy::Immediate;
@@ -974,34 +1132,70 @@ impl Run {
         };
         let metadata = Arc::new(self.ctx.metadata.clone());
         let tool_usage = UsageSink::new(self.ancestor.clone());
+        let (progress_tx, mut progress) = mpsc::channel(EVENT_BUFFER);
+        let state = ToolState::new(self.ctx.state.clone());
         let mut set: JoinSet<ToolOutput> = JoinSet::new();
         let mut slot_of: HashMap<Id, usize> = HashMap::new();
-        for (i, call) in calls.iter().enumerate() {
-            if slots[i].is_some() {
-                continue; // denied by a hook, or needs approval
+        let mut stop_flags = stop_flags;
+        let mut retries = vec![0; calls.len()];
+        // The result of a call waiting to run again, used if a cancel keeps it from starting.
+        let mut superseded: HashMap<usize, ToolOutput> = HashMap::new();
+        let mut links: Vec<CallLink> = vec![CallLink::default(); calls.len()];
+        // Finished calls have their result; paused ones wait. One at a time also means
+        // nothing runs after a call that is waiting.
+        let sequential = self.config.tool_execution == ToolExecution::Sequential;
+        let first_waiting = waiting.iter().position(|w| !w.is_empty());
+        let mut pending: VecDeque<usize> = (0..calls.len())
+            .filter(|&i| slots[i].is_none() && waiting[i].is_empty())
+            .filter(|&i| !sequential || first_waiting.is_none_or(|first| i < first))
+            .collect();
+        let limit = match self.config.tool_execution {
+            ToolExecution::Concurrent => calls.len(),
+            ToolExecution::Sequential => 1,
+        };
+        loop {
+            // Under `Immediate` a cancel also keeps queued calls from starting.
+            while set.len() < limit && !(immediate && self.cancel.is_cancelled()) {
+                let Some(i) = pending.pop_front() else { break };
+                superseded.remove(&i);
+                let call = &calls[i];
+                let tools = plans[i].tools.clone();
+                let owned = plans[i].call.clone();
+                let ctx = ToolContext::new(call.id.clone(), tool_token.clone())
+                    .with_agent_name(self.config.agent_name.clone())
+                    .with_shared_metadata(metadata.clone())
+                    .with_run(
+                        self.run_id,
+                        self.iterations,
+                        i,
+                        tool_usage.clone(),
+                        self.link.clone(),
+                    )
+                    .with_progress(progress_tx.clone())
+                    .with_state(state.clone())
+                    .with_stop_flag(stop_flags[i].clone());
+                links[i] = CallLink::new(states[i].answers.clone(), states[i].saved.clone());
+                let ctx = ctx.with_call_link(links[i].clone());
+                let handle = set.spawn(async move {
+                    if ctx.cancellation.is_cancelled() {
+                        return ToolOutput::error(CANCELLED);
+                    }
+                    tools.execute(&owned, &ctx).await
+                });
+                slot_of.insert(handle.id(), i);
             }
-            let tools = self.config.tools.clone();
-            let owned = call.clone();
-            let ctx = ToolContext::new(call.id.clone(), tool_token.clone())
-                .with_agent_name(self.config.agent_name.clone())
-                .with_shared_metadata(metadata.clone())
-                .with_run(
-                    self.run_id,
-                    self.iterations,
-                    i,
-                    tool_usage.clone(),
-                    self.link.clone(),
-                );
-            let handle = set.spawn(async move { tools.execute(&owned, &ctx).await });
-            slot_of.insert(handle.id(), i);
-        }
-
-        while !set.is_empty() {
+            if set.is_empty() {
+                break;
+            }
             let joined = tokio::select! {
                 () = self.tx.closed() => return Err(Stop::Closed),
                 () = self.cancel.cancelled(), if immediate => {
                     set.abort_all();
                     break;
+                }
+                Some(report) = progress.recv() => {
+                    self.emit_progress(report, calls, &slots, immediate).await?;
+                    continue;
                 }
                 joined = set.join_next_with_id() => joined,
             };
@@ -1017,12 +1211,121 @@ impl Run {
                     )
                 }
             };
-            if let Some(&i) = slot_of.get(&id)
-                && self
-                    .finish_live(&mut set, &mut slots, i, &calls[i], output, immediate)
-                    .await?
+            // A finished call has queued all its reports; they go out before its result.
+            self.drain_progress(&mut progress, calls, &slots, immediate)
+                .await?;
+            let Some(&i) = slot_of.get(&id) else { continue };
+            // A call that asked something has no result yet, whatever it returned.
+            let raised = std::mem::take(&mut links[i].lock().raised);
+            if !raised.is_empty() {
+                states[i].saved = links[i].lock().keep.take();
+                waiting[i] = raised;
+                if sequential {
+                    pending.clear();
+                }
+                continue;
+            }
+            stop_requests[i] = stop_flags[i].load(Ordering::Acquire);
+            let ((output, again), mut cancelled) = self
+                .live(
+                    &mut set,
+                    &mut progress,
+                    calls,
+                    &slots,
+                    i,
+                    immediate,
+                    self.after_tool(i, retries[i], &plans[i].call, output, None),
+                )
+                .await?;
+            let again = again
+                && !self.cancel.is_cancelled()
+                && self.tool_retries < self.config.max_tool_retries;
+            // `None` while the call is queued to run again.
+            let mut done = Some((output, None));
+            if again {
+                self.tool_retries += 1;
+                retries[i] += 1;
+                stop_flags[i] = Arc::default();
+                stop_requests[i] = false;
+                let ((plan, denial, asks), cancelled_again) = self
+                    .live(
+                        &mut set,
+                        &mut progress,
+                        calls,
+                        &slots,
+                        i,
+                        immediate,
+                        self.before_tool(i, retries[i], &calls[i], &states[i].answers),
+                    )
+                    .await?;
+                cancelled |= cancelled_again;
+                plans[i] = plan;
+                match gate(&plans[i], denial, asks, &mut states[i]) {
+                    Gate::Refused(output, denial) => done = Some((output, Some(denial))),
+                    Gate::Wait(asks) => {
+                        done = None;
+                        waiting[i] = asks;
+                        if sequential {
+                            pending.clear();
+                        }
+                    }
+                    Gate::Run => {
+                        if let Some((previous, _)) = done.take() {
+                            superseded.insert(i, previous);
+                            pending.push_front(i);
+                        }
+                    }
+                }
+            }
+            if let Some((output, refused)) = done {
+                let announce = async {
+                    // A refused retry is a new result, so the hooks see it first.
+                    let output = match refused {
+                        Some(denial) => {
+                            self.after_tool(i, retries[i], &plans[i].call, output, denial)
+                                .await?
+                                .0
+                        }
+                        None => output,
+                    };
+                    self.emit_result(&calls[i], &output).await?;
+                    Ok(output)
+                };
+                let (output, cancelled_again) = self
+                    .live(
+                        &mut set,
+                        &mut progress,
+                        calls,
+                        &slots,
+                        i,
+                        immediate,
+                        announce,
+                    )
+                    .await?;
+                cancelled |= cancelled_again;
+                slots[i] = Some(output);
+            }
+            if cancelled {
+                break; // cancelled while a hook ran: the rest was aborted
+            }
+        }
+        // Calls aborted by a cancel may have been returning already: keep those results.
+        let mut finished = Vec::new();
+        let settle = tokio::time::sleep(SETTLE);
+        tokio::pin!(settle);
+        while !set.is_empty() {
+            let joined = tokio::select! {
+                biased;
+                joined = set.join_next_with_id() => joined,
+                () = &mut settle => break,
+            };
+            if let Some(Ok((id, output))) = joined
+                && let Some(&i) = slot_of.get(&id)
+                && slots[i].is_none()
+                && links[i].lock().raised.is_empty()
             {
-                break; // cancelled while the result hook ran: the rest was aborted
+                stop_requests[i] = stop_flags[i].load(Ordering::Acquire);
+                finished.push((i, output));
             }
         }
         // Freeze the batch total. Anything an aborted tool reports later is dropped, not
@@ -1033,66 +1336,349 @@ impl Run {
         let spent = tool_usage.close();
         self.usage += spent;
         self.ctx.usage += spent;
+        // Frozen like the usage: what an aborted tool writes from here on is refused.
+        self.ctx.state = state.close();
+        // What aborted tools reported before the cancel still happened.
+        self.drain_progress(&mut progress, calls, &slots, immediate)
+            .await?;
+        for (i, output) in finished {
+            self.finish_slot(&mut slots, i, &calls[i], &plans[i].call, output, None)
+                .await?;
+        }
+        if !self.cancel.is_cancelled() && waiting.iter().any(|w| !w.is_empty()) {
+            let history = self.ctx.messages.len();
+            for (i, state) in states.iter_mut().enumerate() {
+                state.result = slots[i].take();
+                state.stop = state.result.is_some()
+                    && (stop_requests[i]
+                        || self.config.stop_at_tools.contains(&plans[i].call.name));
+                state.waiting = std::mem::take(&mut waiting[i])
+                    .into_iter()
+                    .map(|raised| self.interrupt(history, &calls[i], &plans[i].call, raised))
+                    .collect();
+            }
+            return Ok(Batch::Paused(states));
+        }
         for (i, call) in calls.iter().enumerate() {
             if slots[i].is_none() {
-                self.finish_slot(&mut slots, i, call, aborted(), None)
-                    .await?;
+                // A call that was waiting to be retried did run: report that, not a cancel.
+                if let Some(previous) = superseded.remove(&i) {
+                    self.emit_result(call, &previous).await?;
+                    slots[i] = Some(previous);
+                } else {
+                    self.finish_slot(&mut slots, i, call, &plans[i].call, aborted(), None)
+                        .await?;
+                }
             }
         }
-        Ok(unwrap_slots(slots))
+        for (stop, plan) in stop_requests.iter_mut().zip(&plans) {
+            *stop |= self.config.stop_at_tools.contains(&plan.call.name);
+        }
+        Ok(Batch::Done(unwrap_slots(slots), stop_requests))
     }
 
-    /// Finish a slot while other tools are still running. Cancellation stays live during the
-    /// result events and hooks: with `immediate`, a cancel aborts the running tools at once.
-    /// Returns whether it did.
-    async fn finish_live(
+    /// Emit the reports already queued. Only that many are taken, so a task that keeps
+    /// reporting cannot hold the batch here.
+    async fn drain_progress(
+        &self,
+        progress: &mut mpsc::Receiver<(usize, Value)>,
+        calls: &[ToolCall],
+        slots: &[Option<ToolOutput>],
+        immediate: bool,
+    ) -> Result<(), Stop> {
+        for _ in 0..progress.len() {
+            let Ok(report) = progress.try_recv() else {
+                break;
+            };
+            self.emit_progress(report, calls, slots, immediate).await?;
+        }
+        Ok(())
+    }
+
+    /// Emit one report, unless its call already has a result. With `immediate`, a cancel
+    /// does not wait on a reader that has stopped reading: the report is given up.
+    async fn emit_progress(
+        &self,
+        (index, data): (usize, Value),
+        calls: &[ToolCall],
+        slots: &[Option<ToolOutput>],
+        immediate: bool,
+    ) -> Result<(), Stop> {
+        let (Some(call), Some(None)) = (calls.get(index), slots.get(index)) else {
+            return Ok(());
+        };
+        let event = AgentEvent::ToolProgress {
+            call_id: call.id.clone(),
+            tool_name: call.name.clone(),
+            data,
+        };
+        tokio::select! {
+            biased;
+            sent = self.emit(event) => sent,
+            () = self.cancel.cancelled(), if immediate => Ok(()),
+        }
+    }
+
+    /// Ask the before-call hooks about one call, each seeing the changes of the ones before it.
+    /// A denial ends the round. `retry` is how many times the call has been retried.
+    async fn before_tool(
+        &self,
+        index: usize,
+        retry: usize,
+        call: &ToolCall,
+        answers: &Map<String, Value>,
+    ) -> Result<(Planned, Option<ToolDenial>, Vec<Raised>), Stop> {
+        let mut asks = Vec::new();
+        let mut planned = call.clone();
+        let mut selected: Option<ReplacementTool> = None;
+        let mut denial = None;
+        for hook in &self.config.hooks {
+            let kind = HookKind::BeforeToolCall {
+                call: planned.clone(),
+            };
+            let mut event = self.event(retry, Some(index), kind);
+            event.answers.clone_from(answers);
+            match hook.on_event(&event).await.map_err(Stop::Hook)? {
+                HookOutcome::Interrupt { name, reason } => asks.push(Raised {
+                    name,
+                    reason,
+                    call: None,
+                    agent: None,
+                }),
+                HookOutcome::DenyTool(denied) => {
+                    denial = Some(denied);
+                    break;
+                }
+                HookOutcome::ReplaceCall(new) => {
+                    planned.arguments = new.arguments;
+                    if selected.is_none() {
+                        planned.name = match self.config.tools.resolve(&new.name) {
+                            Some(registered) => registered.to_owned(),
+                            None => new.name,
+                        };
+                    }
+                }
+                HookOutcome::RunTool(tool) => {
+                    tool.0.name().clone_into(&mut planned.name);
+                    selected = Some(tool);
+                }
+                _ => {}
+            }
+        }
+        let mut tools = self.config.tools.clone();
+        if let Some(selected) = selected {
+            // A set of its own gives the tool the same checks a registered one gets.
+            let mut only = ToolSet::new();
+            match only.add_shared(selected.0) {
+                Ok(_) => tools = Arc::new(only),
+                Err(error) => {
+                    denial = Some(ToolDenial::new(DenialReason::Other, error.to_string()));
+                }
+            }
+        }
+        let planned = Planned {
+            call: planned,
+            tools,
+        };
+        Ok((planned, denial, asks))
+    }
+
+    /// The public form of a raised question.
+    fn interrupt(
+        &self,
+        history: usize,
+        call: &ToolCall,
+        ran: &ToolCall,
+        raised: Raised,
+    ) -> Interrupt {
+        Interrupt {
+            id: format!("{history}:{}:{}", call.id, raised.name),
+            name: raised.name,
+            reason: raised.reason,
+            call: raised.call.unwrap_or_else(|| ran.clone()),
+            agent: raised
+                .agent
+                .unwrap_or_else(|| self.config.agent_name.clone()),
+        }
+    }
+
+    /// Ask the after-call hooks about one result. Returns the result to use and whether a
+    /// hook asked to run the call again.
+    async fn after_tool(
+        &self,
+        index: usize,
+        retry: usize,
+        call: &ToolCall,
+        mut output: ToolOutput,
+        denial: Option<ToolDenial>,
+    ) -> Result<(ToolOutput, bool), Stop> {
+        let mut again = false;
+        for hook in &self.config.hooks {
+            let kind = HookKind::AfterToolCall {
+                call: call.clone(),
+                output: output.clone(),
+                denial: denial.clone(),
+            };
+            let event = self.event(retry, Some(index), kind);
+            match hook.on_event(&event).await.map_err(Stop::Hook)? {
+                HookOutcome::ReplaceResult(new) => output = new,
+                HookOutcome::RetryTool => again = true,
+                _ => {}
+            }
+        }
+        Ok((output, again))
+    }
+
+    /// Run `work` (hooks, or a result event) while other tools are still running. Cancellation
+    /// stays live: with `immediate`, a cancel aborts the running tools at once, and the second
+    /// value says it did. Progress of the calls other than `index` keeps flowing meanwhile, so
+    /// a hook may wait on a tool that is still reporting.
+    #[allow(clippy::too_many_arguments)]
+    async fn live<T>(
         &self,
         set: &mut JoinSet<ToolOutput>,
-        slots: &mut [Option<ToolOutput>],
+        progress: &mut mpsc::Receiver<(usize, Value)>,
+        calls: &[ToolCall],
+        slots: &[Option<ToolOutput>],
         index: usize,
-        call: &ToolCall,
-        output: ToolOutput,
         immediate: bool,
-    ) -> Result<bool, Stop> {
-        let finish = self.finish_slot(slots, index, call, output, None);
-        tokio::pin!(finish);
-        let mut cancelled = false;
-        loop {
-            tokio::select! {
-                result = &mut finish => {
-                    result?;
-                    return Ok(cancelled);
+        work: impl Future<Output = Result<T, Stop>>,
+    ) -> Result<(T, bool), Stop> {
+        let finished = Notify::new();
+        let watched = async {
+            tokio::pin!(work);
+            let mut cancelled = false;
+            let result = loop {
+                tokio::select! {
+                    result = &mut work => break result,
+                    () = self.cancel.cancelled(), if immediate && !cancelled => {
+                        set.abort_all();
+                        cancelled = true;
+                    }
                 }
-                () = self.cancel.cancelled(), if immediate && !cancelled => {
-                    set.abort_all();
-                    cancelled = true;
+            };
+            finished.notify_one();
+            result.map(|value| (value, cancelled))
+        };
+        // Joined, not selected, so a report half way to the caller is never dropped.
+        let forward = async {
+            loop {
+                let report = tokio::select! {
+                    biased;
+                    () = finished.notified() => return Ok(()),
+                    Some(report) = progress.recv() => report,
+                };
+                if report.0 != index {
+                    self.emit_progress(report, calls, slots, immediate).await?;
                 }
             }
-        }
+        };
+        let (done, forwarded): (Result<(T, bool), Stop>, Result<(), Stop>) =
+            tokio::join!(watched, forward);
+        forwarded?;
+        done
     }
 
-    async fn finish_slot(
-        &self,
-        slots: &mut [Option<ToolOutput>],
-        index: usize,
-        call: &ToolCall,
-        output: ToolOutput,
-        denial: Option<ToolDenial>,
-    ) -> Result<(), Stop> {
+    async fn emit_result(&self, call: &ToolCall, output: &ToolOutput) -> Result<(), Stop> {
         self.emit(AgentEvent::ToolResult {
             call_id: call.id.clone(),
             tool_name: call.name.clone(),
             output: output.clone(),
         })
-        .await?;
-        self.fire(0, Some(index), || HookKind::AfterToolCall {
-            call: call.clone(),
-            output: output.clone(),
-            denial,
-        })
-        .await?;
+        .await
+    }
+
+    /// Finish a call while no tool is waiting on this one: after-call hooks, then the result
+    /// event. A retry asked for here is ignored, as the call did not run or the run is over.
+    async fn finish_slot(
+        &self,
+        slots: &mut [Option<ToolOutput>],
+        index: usize,
+        call: &ToolCall,
+        ran: &ToolCall,
+        output: ToolOutput,
+        denial: Option<ToolDenial>,
+    ) -> Result<(), Stop> {
+        let (output, _) = self.after_tool(index, 0, ran, output, denial).await?;
+        self.emit_result(call, &output).await?;
         slots[index] = Some(output);
         Ok(())
+    }
+}
+
+/// How a batch ended.
+enum Batch {
+    /// One result per call, and for each whether it ends the run.
+    Done(Vec<ToolOutput>, Vec<bool>),
+    /// Some call waits for an answer.
+    Paused(Vec<PausedCall>),
+}
+
+/// What happens to a planned call.
+enum Gate {
+    Run,
+    Refused(ToolOutput, Option<ToolDenial>),
+    Wait(Vec<Raised>),
+}
+
+/// Apply the hooks' answers and the tool's approval rule to a planned call.
+fn gate(
+    plan: &Planned,
+    denial: Option<ToolDenial>,
+    mut asks: Vec<Raised>,
+    state: &mut PausedCall,
+) -> Gate {
+    if let Some(denial) = denial {
+        return Gate::Refused(denial.output(), Some(denial));
+    }
+    if plan.tools.approval(&plan.call.name) == Some(Approval::Always) {
+        // An approval covers the call that was shown, not a changed one.
+        if state.ran.as_ref() != Some(&plan.call) {
+            state.answers.remove(APPROVAL);
+        }
+        match state.answers.get(APPROVAL) {
+            None => asks.push(Raised {
+                name: APPROVAL.into(),
+                reason: json!({"tool": plan.call.name, "arguments": plan.call.arguments}),
+                call: None,
+                agent: None,
+            }),
+            Some(Value::Bool(true)) => {}
+            Some(answer) if answer["approved"] == true => {}
+            Some(answer) => {
+                let why = answer["reason"].as_str().unwrap_or("not approved");
+                let denial = ToolDenial::new(DenialReason::Permission, why);
+                return Gate::Refused(denial.output(), Some(denial));
+            }
+        }
+    }
+    state.ran = Some(plan.call.clone());
+    if asks.is_empty() {
+        Gate::Run
+    } else {
+        Gate::Wait(asks)
+    }
+}
+
+/// Give each call of one reply its own id. Results are matched to calls by id, and a saved
+/// session refuses a reply that repeats one. A repeat of `c1` becomes the first free `c1-N`.
+fn unique_ids(calls: &mut [ToolCall]) {
+    let mut taken: HashSet<String> = calls.iter().map(|c| c.id.clone()).collect();
+    let mut seen = HashSet::new();
+    for call in calls {
+        if seen.insert(call.id.clone()) {
+            continue;
+        }
+        let mut n = 2;
+        let id = loop {
+            let id = format!("{}-{n}", call.id);
+            if taken.insert(id.clone()) {
+                break id;
+            }
+            n += 1;
+        };
+        seen.insert(id.clone());
+        call.id = id;
     }
 }
 

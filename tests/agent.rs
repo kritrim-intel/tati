@@ -4,22 +4,25 @@
 mod common;
 
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use futures_core::Stream;
 use serde_json::{Value, json};
-use tati::agent::{Agent, AgentBuildError, AgentEvent, CancelPolicy, Context};
+use tati::agent::{
+    Agent, AgentBuildError, AgentEvent, CancelPolicy, Context, Hook, HookError, HookEvent,
+    HookKind, HookOutcome, ToolExecution,
+};
 use tati::error::ModelError;
 use tati::message::{Message, ToolCall, Usage};
 use tati::model::{
     ChatModel, ChatRequest, ChatResponse, ChatStream, FinishReason, OpenAiCompatClient, StreamEvent,
 };
 use tati::testing::{MockModel, Turn};
-use tati::tool::{Approval, Tool, ToolContext, ToolError, ToolOutput};
+use tati::tool::{Approval, FunctionTool, Tool, ToolContext, ToolError, ToolOutput};
 use tokio::sync::{Barrier, Notify};
 use tokio_util::sync::CancellationToken;
 
@@ -628,9 +631,8 @@ async fn a_tool_that_needs_approval_is_not_run() {
     let response = agent.run("go", Context::new()).await.unwrap();
 
     assert_eq!(calls.load(Ordering::SeqCst), 0);
-    let results = tool_results(&response.context.messages);
-    assert!(results[0].1.contains("requires approval"), "{results:?}");
-    assert!(results[0].2);
+    assert_eq!(response.finish_reason, FinishReason::Interrupt);
+    assert_eq!(response.interrupts().next().unwrap().name, "approval");
 }
 
 #[tokio::test]
@@ -1158,4 +1160,153 @@ async fn live_llama_server() {
         return;
     };
     live_checks(model).await;
+}
+
+// ---------------------------------------------------------------- sequential execution
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+struct NoArgs {}
+
+/// Logs when it starts and ends, yielding in between so an overlapping sibling would show.
+fn logged(name: &'static str, log: Arc<Mutex<Vec<String>>>) -> Arc<dyn Tool> {
+    Arc::new(FunctionTool::new(
+        name,
+        "logs",
+        move |_: NoArgs, _: ToolContext| {
+            let log = log.clone();
+            async move {
+                log.lock().unwrap().push(format!("start {name}"));
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                log.lock().unwrap().push(format!("end {name}"));
+                Ok(ToolOutput::new(name))
+            }
+        },
+    ))
+}
+
+fn sequential(model: Arc<dyn ChatModel>, tools: Vec<Arc<dyn Tool>>) -> tati::agent::AgentBuilder {
+    let mut builder = Agent::builder("helper", model)
+        .instructions("Be brief.")
+        .tool_execution(ToolExecution::Sequential);
+    for tool in tools {
+        builder = builder.tool_shared(tool);
+    }
+    builder
+}
+
+fn two_calls(first: &str, second: &str) -> Arc<MockModel> {
+    Arc::new(MockModel::new([
+        Turn::tool_calls(vec![
+            call("1", first, json!({})),
+            call("2", second, json!({})),
+        ]),
+        Turn::text("done"),
+    ]))
+}
+
+#[tokio::test]
+async fn sequential_calls_never_overlap_and_run_in_model_order() {
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let tools = vec![logged("a", log.clone()), logged("b", log.clone())];
+    let agent = sequential(two_calls("b", "a"), tools).build().unwrap();
+
+    let response = agent.run("go", Context::new()).await.unwrap();
+
+    assert_eq!(
+        *log.lock().unwrap(),
+        ["start b", "end b", "start a", "end a"]
+    );
+    assert_eq!(
+        tool_results(&response.context.messages),
+        vec![("1", "b", false), ("2", "a", false)]
+    );
+}
+
+#[tokio::test]
+async fn sequential_failures_and_unapproved_calls_do_not_stop_later_calls() {
+    let (bad, _) = Probe::make("bad", Behavior::Panic);
+    let (failing, _) = Probe::make("failing", Behavior::Fail);
+    let (gated, gated_calls) = Probe::make("gated", Behavior::NeedsApproval);
+    let (good, _) = Probe::make("good", Behavior::Ok("fine"));
+    let model = Arc::new(MockModel::new([
+        Turn::tool_calls(vec![
+            call("1", "bad", json!({})),
+            call("2", "gated", json!({})),
+            call("3", "failing", json!({})),
+            call("4", "good", json!({})),
+        ]),
+        Turn::text("done"),
+    ]));
+    let agent = sequential(model, vec![bad, failing, gated, good])
+        .build()
+        .unwrap();
+
+    let paused = agent.run("go", Context::new()).await.unwrap();
+    let id = paused.interrupts().next().unwrap().id.clone();
+    let response = agent
+        .resume(paused.context, [(id, json!(false))])
+        .await
+        .unwrap();
+
+    assert_eq!(response.text(), "done");
+    assert_eq!(gated_calls.load(Ordering::SeqCst), 0);
+    let results = tool_results(&response.context.messages);
+    assert_eq!(results[0], ("1", "Error: tool `bad` panicked", true));
+    assert!(results[1].1.contains("denied (permission)"), "{results:?}");
+    assert_eq!(results[2], ("3", "Error: boom", true));
+    assert_eq!(results[3], ("4", "fine", false));
+}
+
+/// Cancels the run as soon as a first tool result is in.
+struct CancelAfterResult(CancellationToken);
+
+#[async_trait]
+impl Hook for CancelAfterResult {
+    async fn on_event(&self, event: &HookEvent) -> Result<HookOutcome, HookError> {
+        if matches!(event.kind, HookKind::AfterToolCall { .. }) {
+            self.0.cancel();
+        }
+        Ok(HookOutcome::Continue)
+    }
+}
+
+async fn cancelled_after_first_result(policy: CancelPolicy) -> (usize, Vec<(String, bool)>) {
+    let (first, _) = Probe::make("first", Behavior::Ok("A"));
+    let (second, second_calls) = Probe::make("second", Behavior::Ok("B"));
+    let token = CancellationToken::new();
+    let agent = sequential(two_calls("first", "second"), vec![first, second])
+        .cancel_policy(policy)
+        .hook(CancelAfterResult(token.clone()))
+        .build()
+        .unwrap();
+
+    let response = agent
+        .run_with_cancel("go", Context::new(), token)
+        .await
+        .unwrap();
+
+    assert_eq!(response.finish_reason, FinishReason::Cancelled);
+    assert_valid_tool_history(&response.context.messages);
+    let results = tool_results(&response.context.messages)
+        .into_iter()
+        .map(|(_, content, is_error)| (content.to_owned(), is_error))
+        .collect();
+    (second_calls.load(Ordering::SeqCst), results)
+}
+
+#[tokio::test]
+async fn sequential_immediate_cancel_keeps_queued_calls_from_starting() {
+    let (second_calls, results) = cancelled_after_first_result(CancelPolicy::Immediate).await;
+
+    assert_eq!(second_calls, 0);
+    assert_eq!(results[0], ("A".to_owned(), false));
+    assert!(results[1].1, "{results:?}");
+}
+
+#[tokio::test]
+async fn sequential_after_tool_batch_cancel_still_runs_queued_calls() {
+    let (second_calls, results) = cancelled_after_first_result(CancelPolicy::AfterToolBatch).await;
+
+    assert_eq!(second_calls, 1);
+    assert_eq!(results[1], ("B".to_owned(), false));
 }

@@ -33,14 +33,15 @@ configure a policy, and `.context_policy(ContextPolicy::default())` is the small
 ## Status
 
 Milestone 1 is in progress. Done: the core types (`message`, `error`, `ChatModel` and its
-stream events), the OpenAI-compatible client (Ollama / llama.cpp), the tool module,
+stream events), the OpenAI-compatible client (Ollama / llama.cpp), the tool module (typed closure tools, portable
+names, JSON, image and document results, progress reports, conversation state, stop requests, near-miss tool names, concurrent or sequential execution),
 `testing::MockModel`, and the agent: builder, tool loop, events, `run`, `run_stream` and
 cancellation, a retry wrapper with endpoint concurrency limits, constrained output (JSON-schema
 `OutputConstraint`, typed decoding, per-server `ModelCapabilities`) and a prompt tool protocol
 (`ToolCallMode::PromptJson`) for models without native tool calling, and bounded tool-call
 repair (`ToolRepairPolicy`), and context budgeting with overflow recovery
 (`ContextPolicy`), and small-model readiness (32k floor, bounded integer schemas, eval harness), and runtime hooks
-(`Hook`: ordered run, model-call and tool-call events, tool denial, retry and overflow
+(`Hook`: ordered run, model-call and tool-call events, tool denial, changed calls and results, bounded tool retry, retry and overflow
 observation; see [hooks](docs/guide/12-hooks.md)), agents as tools (`Agent::as_tool`; see
 [agent as a tool](docs/guide/15-agent-as-tool.md)), bounded delegation (`DelegateTool`: one
 `delegate` tool over named specialists with a depth and turn budget per run tree; see
@@ -48,7 +49,8 @@ observation; see [hooks](docs/guide/12-hooks.md)), agents as tools (`Agent::as_t
 (`Session`, `SessionStore`, `FileSessionStore`: atomic snapshots resumed by id; see
 [sessions](docs/guide/13-sessions.md)), and bounded memory recall (`Memory`, `InMemoryStore`,
 `AgentBuilder::recall`; see [memory](docs/guide/14-memory.md)), and sequential workflows (`Workflow`, `Step`,
-`AgentStep`; see [workflow](docs/guide/17-workflow.md)). Config comes later.
+`AgentStep`; see [workflow](docs/guide/17-workflow.md)). Runs can pause for approval or input and resume, also after a
+restart (see [approval and interrupts](docs/guide/18-interrupts.md)). Config comes later.
 
 ## License
 

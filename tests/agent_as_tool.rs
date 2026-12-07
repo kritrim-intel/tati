@@ -601,23 +601,19 @@ async fn child_hook_events_link_to_the_parent_run_and_call() {
         .filter(|e| matches!(e.kind, HookKind::RunStart { .. }))
         .collect();
     assert_eq!(starts.len(), 2);
-    let mut positions: Vec<usize> = Vec::new();
+    let mut links = Vec::new();
     for event in &child_events {
         let link = event.parent.as_ref().expect("every child event is linked");
         assert_eq!(link.run_id, parent_run);
         assert_eq!(link.agent, "lead");
-        assert_eq!(link.call_id, "dup");
         assert_ne!(event.run_id, parent_run);
         if matches!(event.kind, HookKind::RunStart { .. }) {
-            positions.push(link.position);
+            links.push((link.position, link.call_id.clone()));
         }
     }
-    positions.sort();
-    assert_eq!(
-        positions,
-        [0, 1],
-        "duplicate call ids are told apart by position"
-    );
+    links.sort();
+    // The reply repeated an id, so the second call was given its own.
+    assert_eq!(links, [(0, "dup".to_owned()), (1, "dup-2".to_owned())]);
 }
 
 // ---------------------------------------------------------------- shared endpoint

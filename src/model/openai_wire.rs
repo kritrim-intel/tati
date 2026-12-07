@@ -10,7 +10,9 @@ use super::dialect::Dialect;
 use super::stream::{BlockDelta, BlockStart, StreamEvent};
 use super::types::{ChatRequest, ChatResponse, FinishReason, ResponseFormat};
 use crate::error::ModelError;
-use crate::message::{Message, ToolCall, Usage, call_note, reply_text};
+use crate::message::{
+    ContentBlock, ImageSource, Message, ToolCall, Usage, call_note, reply_text, result_text,
+};
 
 /// Wire keys owned by typed fields (set or not), which `extra` may never use.
 const RESERVED_KEYS: &[&str] = &[
@@ -41,10 +43,7 @@ pub(super) fn request_body(
     if include_usage {
         body.insert("stream_options".into(), json!({"include_usage": true}));
     }
-    body.insert(
-        "messages".into(),
-        Value::Array(request.messages.iter().map(message_to_wire).collect()),
-    );
+    body.insert("messages".into(), messages_to_wire(&request.messages)?);
     if !request.tools.is_empty() {
         let tools = request.tools.iter().map(|t| {
             json!({"type": "function", "function": {
@@ -89,8 +88,72 @@ pub(super) fn request_body(
     Ok(Value::Object(body))
 }
 
-fn message_to_wire(message: &Message) -> Value {
-    match message {
+/// The `messages` array. A `tool` message holds only text, so the images of a batch of
+/// results follow it in one user message, after the last `tool` message of the batch.
+fn messages_to_wire(messages: &[Message]) -> Result<Value, ModelError> {
+    let mut wire = Vec::with_capacity(messages.len());
+    let mut images = Vec::new();
+    for message in messages {
+        if !matches!(message, Message::Tool { .. }) {
+            flush_images(&mut wire, &mut images);
+        }
+        wire.push(message_to_wire(message, &mut images)?);
+    }
+    flush_images(&mut wire, &mut images);
+    Ok(Value::Array(wire))
+}
+
+fn flush_images(wire: &mut Vec<Value>, images: &mut Vec<Value>) {
+    if !images.is_empty() {
+        wire.push(json!({"role": "user", "content": std::mem::take(images)}));
+    }
+}
+
+/// The text of a `tool` message, with the result's images appended to `images`.
+fn tool_content(
+    call_id: &str,
+    tool_name: &str,
+    content: &str,
+    blocks: &[ContentBlock],
+    images: &mut Vec<Value>,
+) -> Result<String, ModelError> {
+    let mut labelled = false;
+    for block in blocks {
+        match block {
+            ContentBlock::Image { format, source } => {
+                let url = match source {
+                    ImageSource::Base64(data) => {
+                        format!("data:{};base64,{data}", format.mime_type())
+                    }
+                    ImageSource::Url(url) => url.clone(),
+                };
+                if !labelled {
+                    let label = format!("Images from tool call {call_id} ({tool_name}):");
+                    images.push(json!({"type": "text", "text": label}));
+                    labelled = true;
+                }
+                images.push(json!({"type": "image_url", "image_url": {"url": url}}));
+            }
+            other if other.as_text().is_none() => {
+                return Err(ModelError::InvalidRequest(format!(
+                    "the result of tool call {call_id} ({tool_name}) holds a binary {}, which \
+                     an OpenAI-compatible server cannot receive; return its text instead",
+                    other.label()
+                )));
+            }
+            _ => {}
+        }
+    }
+    let text = result_text(content, blocks);
+    Ok(if text.is_empty() && labelled {
+        "(the result is the attached image)".to_owned()
+    } else {
+        text
+    })
+}
+
+fn message_to_wire(message: &Message, images: &mut Vec<Value>) -> Result<Value, ModelError> {
+    Ok(match message {
         Message::System { content } => json!({"role": "system", "content": content}),
         Message::User { content } => json!({"role": "user", "content": content}),
         Message::Assistant {
@@ -116,9 +179,16 @@ fn message_to_wire(message: &Message) -> Value {
             Value::Object(m)
         }
         Message::Tool {
-            call_id, content, ..
-        } => json!({"role": "tool", "tool_call_id": call_id, "content": content}),
-    }
+            call_id,
+            tool_name,
+            content,
+            blocks,
+            ..
+        } => {
+            let content = tool_content(call_id, tool_name, content, blocks, images)?;
+            json!({"role": "tool", "tool_call_id": call_id, "content": content})
+        }
+    })
 }
 
 /// A server that says `stop` while returning tool calls still means "tool use".

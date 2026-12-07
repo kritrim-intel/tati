@@ -9,7 +9,7 @@ use super::Agent;
 use crate::memory::{Memory, Recall, RecallPolicy};
 use crate::model::{ChatModel, ResponseFormat};
 use crate::runtime::{
-    CancelPolicy, ContextBudget, ContextPolicy, Hook, LoopConfig, ToolRepairPolicy,
+    CancelPolicy, ContextBudget, ContextPolicy, Hook, LoopConfig, ToolExecution, ToolRepairPolicy,
 };
 use crate::tool::{Tool, ToolSet, ToolSetError};
 
@@ -56,6 +56,8 @@ impl From<AgentBuildError> for crate::Error {
     }
 }
 
+const DEFAULT_MAX_TOOL_RETRIES: usize = 3;
+
 /// Builder for [`Agent`]. `build()` validates everything.
 pub struct AgentBuilder {
     name: String,
@@ -68,10 +70,12 @@ pub struct AgentBuilder {
     stop_at_tools: Vec<String>,
     response_format: Option<ResponseFormat>,
     cancel_policy: CancelPolicy,
+    tool_execution: ToolExecution,
     cancel_message: Option<String>,
     tool_repair: ToolRepairPolicy,
     context_policy: Option<ContextPolicy>,
     hooks: Vec<Arc<dyn Hook>>,
+    max_tool_retries: usize,
     recall: Option<Recall>,
 }
 
@@ -88,10 +92,12 @@ impl AgentBuilder {
             stop_at_tools: Vec::new(),
             response_format: None,
             cancel_policy: CancelPolicy::default(),
+            tool_execution: ToolExecution::default(),
             cancel_message: None,
             tool_repair: ToolRepairPolicy::disabled(),
             context_policy: None,
             hooks: Vec::new(),
+            max_tool_retries: DEFAULT_MAX_TOOL_RETRIES,
             recall: None,
         }
     }
@@ -154,6 +160,13 @@ impl AgentBuilder {
         self.response_format(constraint.response_format())
     }
 
+    /// Run the tool calls of one reply together (the default) or one at a time. Use
+    /// [`ToolExecution::Sequential`] when tools change shared state and must not race.
+    pub fn tool_execution(mut self, execution: ToolExecution) -> Self {
+        self.tool_execution = execution;
+        self
+    }
+
     /// What cancellation does to a running tool batch (default: abort it).
     pub fn cancel_policy(mut self, policy: CancelPolicy) -> Self {
         self.cancel_policy = policy;
@@ -170,6 +183,13 @@ impl AgentBuilder {
     /// (default: none). See [`ToolRepairPolicy`].
     pub fn tool_repair(mut self, policy: ToolRepairPolicy) -> Self {
         self.tool_repair = policy;
+        self
+    }
+
+    /// Most times hooks may have tool calls run again in one run, counted over all calls
+    /// (see `HookOutcome::RetryTool`). Default 3; zero turns retries off.
+    pub fn max_tool_retries(mut self, max: usize) -> Self {
+        self.max_tool_retries = max;
         self
     }
 
@@ -249,10 +269,12 @@ impl AgentBuilder {
                 stop_at_tools: self.stop_at_tools.into_iter().collect::<HashSet<_>>(),
                 response_format: self.response_format,
                 cancel_policy: self.cancel_policy,
+                tool_execution: self.tool_execution,
                 cancel_message: self.cancel_message,
                 tool_repair: self.tool_repair,
                 context_policy: self.context_policy,
                 hooks: self.hooks,
+                max_tool_retries: self.max_tool_retries,
                 recall: self.recall,
             }),
         })

@@ -126,9 +126,9 @@ fn finish(response: AgentResponse, output: Option<&OutputConstraint>) -> Result<
     }
     match output {
         Some(constraint) => constraint
-            .decode::<Value>(response.message.as_ref().map_or("", |m| m.content()))
+            .decode::<Value>(&response.output_text())
             .map_err(StepError::Output),
-        None => Ok(Value::String(response.text().to_owned())),
+        None => Ok(Value::String(response.output_text().into_owned())),
     }
 }
 

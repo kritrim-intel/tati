@@ -7,10 +7,13 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::message::result_text;
 use crate::model::FinishReason;
-use crate::runtime::{AgentEvent, AgentResponse, Context, LoopConfig, ParentRef, spawn_child};
+use crate::runtime::{
+    AgentEvent, AgentResponse, Context, LoopConfig, ParentRef, Start, answered, spawn_child,
+};
 use crate::tool::{
-    Refusal, Reservation, Tool, ToolContext, ToolError, ToolOutput, cap_chars, schema_for,
+    Raised, Refusal, Reservation, Tool, ToolContext, ToolError, ToolOutput, cap_chars, schema_for,
 };
 
 /// Default most characters of a delegated agent's answer handed back to the parent.
@@ -94,7 +97,12 @@ impl AgentTool {
     /// The tool result for a finished child run, before the size bound.
     fn output(&self, response: &AgentResponse) -> ToolOutput {
         let agent = self.agent();
-        let text = response.text();
+        // A run that stopped at a tool can end on JSON or document blocks. Their text is
+        // kept (and capped with the rest); images do not cross a delegation.
+        let text = response
+            .message
+            .as_ref()
+            .map_or_else(String::new, |m| result_text(m.content(), m.blocks()));
         if let Some(error) = &response.error {
             return ToolOutput::error(format!("Error: agent `{agent}` failed: {error}"));
         }
@@ -149,6 +157,72 @@ impl AgentTool {
     }
 
     /// Run the child and describe how it ended.
+    /// How many turns the child already used before the pause this call is resuming.
+    fn turns_before(ctx: &ToolContext) -> usize {
+        let call = ctx.call_link().lock();
+        let saved = call.saved.as_ref();
+        saved.map_or(0, |s| {
+            s["pause"]["iterations"].as_u64().unwrap_or(0) as usize
+        })
+    }
+
+    /// The turns to ask the delegation tree for. A resumed child always gets at least one, so
+    /// the calls it was waiting on can still run.
+    pub(super) fn turns_wanted(&self, ctx: &ToolContext) -> usize {
+        self.max_iterations()
+            .saturating_sub(Self::turns_before(ctx))
+            .max(1)
+    }
+
+    /// This tool limited to `granted` more turns.
+    pub(super) fn granted(&self, ctx: &ToolContext, granted: usize) -> Self {
+        self.with_max_iterations(Self::turns_before(ctx).saturating_add(granted))
+    }
+
+    /// Start the child, or resume it when this call is resuming after a pause inside it.
+    fn start(ctx: &ToolContext, task: String) -> Result<(Context, Start), String> {
+        let call = ctx.call_link().lock();
+        let Some(saved) = &call.saved else {
+            return Ok((Context::new(), Start::Task(task)));
+        };
+        let mut context: Context =
+            serde_json::from_value(saved.clone()).map_err(|e| e.to_string())?;
+        // The call's answers are keyed by the child's question ids.
+        let ids: Vec<String> = context
+            .pause
+            .iter()
+            .flat_map(|p| p.interrupts().map(|i| i.id.clone()))
+            .collect();
+        let answers = ids
+            .into_iter()
+            .filter_map(|id| call.answers.get(&id).map(|a| (id, a.clone())));
+        let start = answered(&mut context, answers).map_err(|e| e.to_string())?;
+        Ok((context, start))
+    }
+
+    /// Pass the child's questions up to the parent run and keep the child for the resume.
+    fn suspend(&self, ctx: &ToolContext, response: &AgentResponse) -> ToolOutput {
+        let saved = match serde_json::to_value(&response.context) {
+            Ok(saved) => saved,
+            Err(error) => {
+                return ToolOutput::error(format!(
+                    "Error: agent `{}` could not be paused: {error}",
+                    self.agent()
+                ));
+            }
+        };
+        let mut call = ctx.call_link().lock();
+        call.keep = Some(saved);
+        call.raised
+            .extend(response.interrupts().map(|interrupt| Raised {
+                name: interrupt.id.clone(),
+                reason: interrupt.reason.clone(),
+                call: Some(interrupt.call.clone()),
+                agent: Some(interrupt.agent.clone()),
+            }));
+        ToolOutput::error(format!("Error: agent `{}` is paused", self.agent()))
+    }
+
     async fn run_child(
         &self,
         args: Value,
@@ -160,7 +234,7 @@ impl AgentTool {
             Ok(_) => return ToolOutput::error("Error: `task` must not be empty"),
             Err(error) => return ToolOutput::error(format!("Error: invalid arguments: {error}")),
         };
-        self.run_task(task, ctx, Context::new(), reservation).await
+        self.run_task(task, ctx, reservation).await
     }
 
     /// Run `task` as a child of the call. The child run takes over `reservation` (its turns
@@ -169,9 +243,17 @@ impl AgentTool {
         &self,
         task: String,
         ctx: &ToolContext,
-        context: Context,
         reservation: Option<Reservation>,
     ) -> ToolOutput {
+        let (context, start) = match Self::start(ctx, task) {
+            Ok(start) => start,
+            Err(problem) => {
+                return ToolOutput::error(format!(
+                    "Error: agent `{}` could not be resumed: {problem}",
+                    self.agent()
+                ));
+            }
+        };
         let parent = match (ctx.run_id(), ctx.turn(), ctx.position()) {
             (Some(run_id), Some(turn), Some(position)) => Some(ParentRef::new(
                 run_id,
@@ -187,7 +269,7 @@ impl AgentTool {
         let mut stream = spawn_child(
             self.config.clone(),
             context,
-            task,
+            start,
             ctx.cancellation.child_token(),
             parent,
             Some(ctx.usage_sink()),
@@ -202,7 +284,12 @@ impl AgentTool {
                     ));
                     return output;
                 }
-                AgentEvent::Done(response) => return self.output(&response),
+                AgentEvent::Done(response) => {
+                    return match response.finish_reason {
+                        FinishReason::Interrupt => self.suspend(ctx, &response),
+                        _ => self.output(&response),
+                    };
+                }
                 _ => {}
             }
         }
@@ -240,11 +327,8 @@ impl Tool for AgentTool {
         // any other child, so wrapping a delegate in an `AgentTool` cannot get around the
         // limits. Elsewhere it runs under its own iteration limit.
         let (tool, reservation) = match ctx.tree() {
-            Some(tree) => match tree.open_hop(self.max_iterations()) {
-                Ok(reservation) => (
-                    self.with_max_iterations(reservation.granted()),
-                    Some(reservation),
-                ),
+            Some(tree) => match tree.open_hop(self.turns_wanted(ctx)) {
+                Ok(reservation) => (self.granted(ctx, reservation.granted()), Some(reservation)),
                 Err(refusal) => return Ok(refused(refusal)),
             },
             None => (self.clone(), None),

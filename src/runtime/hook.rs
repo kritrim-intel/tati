@@ -1,15 +1,18 @@
-//! Runtime hooks: ordered, async observers of a run that can also deny a tool call and add a
-//! bounded piece of text to a model request.
+//! Runtime hooks: ordered, async observers of a run that can also deny, change or retry a tool
+//! call, replace its result and add a bounded piece of text to a model request.
 
+use std::fmt;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use async_trait::async_trait;
+use serde_json::{Map, Value};
 use thiserror::Error;
 
 use crate::error::ModelError;
 use crate::message::{Message, ToolCall, Usage};
 use crate::model::{ChatRequest, FinishReason, RetryEvent};
-use crate::tool::ToolOutput;
+use crate::tool::{Tool, ToolOutput};
 
 /// Most characters of request text hooks may add to one model call, summed over all hooks.
 /// Longer contributions are cut at a character boundary.
@@ -96,8 +99,44 @@ impl ToolDenial {
     }
 }
 
-/// What a hook answers. Only the answers that fit the event count: `DenyTool` for
-/// `BeforeToolCall`, `AddToRequest` for `PrepareRequest`; any other pairing is ignored.
+/// A tool a hook puts in place of the one the model asked for, with
+/// [`HookOutcome::RunTool`]. It need not be registered with the agent.
+#[derive(Clone)]
+pub struct ReplacementTool(pub(crate) Arc<dyn Tool>);
+
+impl ReplacementTool {
+    /// Wrap a tool.
+    pub fn new(tool: impl Tool + 'static) -> Self {
+        Self(Arc::new(tool))
+    }
+
+    /// Wrap an already shared tool.
+    pub fn shared(tool: Arc<dyn Tool>) -> Self {
+        Self(tool)
+    }
+}
+
+impl fmt::Debug for ReplacementTool {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("ReplacementTool")
+            .field(&self.0.name())
+            .finish()
+    }
+}
+
+/// Equal when they are the same tool object.
+impl PartialEq for ReplacementTool {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for ReplacementTool {}
+
+/// What a hook answers. Only the answers that fit the event count: `DenyTool`, `ReplaceCall`
+/// and `RunTool` for `BeforeToolCall`, `ReplaceResult` and `RetryTool` for `AfterToolCall`,
+/// `AddToRequest` for `PrepareRequest`; any other pairing is ignored. `Interrupt` also belongs
+/// to `BeforeToolCall`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum HookOutcome {
@@ -106,6 +145,28 @@ pub enum HookOutcome {
     Continue,
     /// Do not run this tool call; later hooks do not see it before dispatch.
     DenyTool(ToolDenial),
+    /// Run this call instead: its name and arguments replace the model's, its id is ignored.
+    /// The arguments are validated against the tool again, and its approval rule applies.
+    /// Later hooks see the changed call.
+    ReplaceCall(ToolCall),
+    /// Run this tool instead, with the call's arguments (validated against its schema). It
+    /// stays selected even if a later hook changes the call's name.
+    RunTool(ReplacementTool),
+    /// Give the model this result instead. Later hooks see it.
+    ReplaceResult(ToolOutput),
+    /// Run the call again, starting over from the before-call hooks with the model's call.
+    /// Only a call that ran can be retried, and a run has a bounded number of retries (see
+    /// `AgentBuilder::max_tool_retries`); past it the result stands.
+    RetryTool,
+    /// Pause the run and ask the caller about this call. On resume the hooks run again and
+    /// read the answer with [`HookEvent::answer`]; a hook that asks again pauses again, so
+    /// check for the answer first. A denial from any hook wins over a pause.
+    Interrupt {
+        /// Tells questions about one call apart; `approval` is reserved.
+        name: String,
+        /// Shown to whoever answers.
+        reason: Value,
+    },
     /// Add this text to the end of the system prompt of the next model request. It counts
     /// against the context budget like the rest of the system prompt, and the text hooks add
     /// to one call is capped at [`MAX_CONTRIBUTION_CHARS`].
@@ -116,7 +177,8 @@ pub enum HookOutcome {
 ///
 /// `turn` is the model-call iteration (1-based; zero before the first). `attempt` is the
 /// request attempt within the turn (1-based; more than one only when a context overflow was
-/// recovered; zero outside a model call). `position` is the tool call's index in the model's
+/// recovered; zero outside a model call). For tool call events it is instead the number of
+/// retries before this one: zero the first time. `position` is the tool call's index in the model's
 /// batch; it is set for tool call events only. A provider call id can repeat, so use these
 /// rather than the id to tell calls apart.
 #[derive(Debug, Clone)]
@@ -137,6 +199,16 @@ pub struct HookEvent {
     /// The tool call of another run that started this one, when the run is a delegated
     /// child (see `Agent::as_tool`). `None` for a top-level run.
     pub parent: Option<ParentRef>,
+    /// Answers given so far for this tool call (see [`HookOutcome::Interrupt`]). Empty unless
+    /// the run was resumed.
+    pub answers: Map<String, Value>,
+}
+
+impl HookEvent {
+    /// The answer to the question `name` about this tool call, if one was given.
+    pub fn answer(&self, name: &str) -> Option<&Value> {
+        self.answers.get(name)
+    }
 }
 
 /// Where a delegated child run came from: the parent run's tool call that started it.
@@ -221,14 +293,16 @@ pub enum HookKind {
         problem: String,
     },
     /// A tool call is about to be dispatched; a hook may deny it with
-    /// [`HookOutcome::DenyTool`].
+    /// [`HookOutcome::DenyTool`] or change it with [`HookOutcome::ReplaceCall`] or
+    /// [`HookOutcome::RunTool`].
     BeforeToolCall {
         /// The call.
         call: ToolCall,
     },
-    /// A tool call has a result (it ran, was denied, was cancelled or needs approval).
+    /// A tool call has a result (it ran, was denied, was cancelled or needs approval). A hook
+    /// may answer with [`HookOutcome::ReplaceResult`] or [`HookOutcome::RetryTool`].
     AfterToolCall {
-        /// The call.
+        /// The call as it ran, with any change hooks made.
         call: ToolCall,
         /// What the model will see.
         output: ToolOutput,

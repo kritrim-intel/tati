@@ -203,6 +203,8 @@ pub enum FinishReason {
     ContextWindowExceeded,
     /// An agent run ended because a model call failed.
     Error,
+    /// An agent run is paused, waiting for answers (see `Context::pause`).
+    Interrupt,
     /// A value tati does not model.
     Other(String),
 }
@@ -218,6 +220,7 @@ impl FinishReason {
             FinishReason::IterationLimit => "iteration_limit",
             FinishReason::ContextWindowExceeded => "context_window_exceeded",
             FinishReason::Error => "error",
+            FinishReason::Interrupt => "interrupt",
             FinishReason::Other(s) => s,
         }
     }
@@ -232,6 +235,7 @@ impl FinishReason {
             "iteration_limit" => FinishReason::IterationLimit,
             "context_window_exceeded" => FinishReason::ContextWindowExceeded,
             "error" => FinishReason::Error,
+            "interrupt" => FinishReason::Interrupt,
             other => FinishReason::Other(other.to_owned()),
         }
     }

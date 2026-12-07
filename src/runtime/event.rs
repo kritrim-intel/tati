@@ -1,17 +1,22 @@
 //! Events the agent loop emits, and the response a run ends with.
 
+use std::borrow::Cow;
+
+use serde_json::Value;
+
 use crate::error::ModelError;
-use crate::message::{Message, ToolCall, Usage};
+use crate::message::{Message, ToolCall, Usage, result_text};
 use crate::model::{FinishReason, StreamEvent};
 use crate::tool::ToolOutput;
 
-use super::{Context, HookError};
+use super::{Context, HookError, Interrupt, Pause};
 
 /// Something that happened during a run. Non-exhaustive: match with a wildcard arm.
 ///
 /// Order within one iteration: `ModelCall`, any number of `Model` events,
 /// `ModelResponse`, then for tool turns one `ToolCall` per call (request order) and one
-/// `ToolResult` per call (completion order). The last event of a run is `Done`, or `HookFailed` when a hook failed.
+/// `ToolResult` per call (completion order). A call's `ToolProgress` events come before its
+/// `ToolResult`; those of concurrent calls interleave. The last event of a run is `Done`, or `HookFailed` when a hook failed.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum AgentEvent {
@@ -35,6 +40,15 @@ pub enum AgentEvent {
     },
     /// A tool call is starting.
     ToolCall(ToolCall),
+    /// A running tool reported progress (see `ToolContext::report_progress`).
+    ToolProgress {
+        /// Id of the call that reported.
+        call_id: String,
+        /// Tool name.
+        tool_name: String,
+        /// Whatever the tool reported.
+        data: Value,
+    },
     /// A tool call finished (or was cancelled; then `output.is_error` is set).
     ToolResult {
         /// Id of the call this answers.
@@ -98,7 +112,22 @@ pub struct AgentResponse {
 }
 
 impl AgentResponse {
-    /// Text of the final message, or `""` if there is none.
+    /// The questions the run is waiting on; empty unless `finish_reason` is `Interrupt`.
+    pub fn interrupts(&self) -> impl Iterator<Item = &Interrupt> {
+        self.context.pause.iter().flat_map(Pause::interrupts)
+    }
+
+    /// The final answer as text: [`text`](AgentResponse::text), or when that is empty the
+    /// text of the message's blocks, as a stop tool returning only JSON leaves it.
+    pub fn output_text(&self) -> Cow<'_, str> {
+        match &self.message {
+            Some(m) if m.content().is_empty() => Cow::Owned(result_text("", m.blocks())),
+            _ => Cow::Borrowed(self.text()),
+        }
+    }
+
+    /// Text of the final message, or `""` if there is none. A tool result that is only blocks
+    /// has none: see [`output_text`](AgentResponse::output_text).
     pub fn text(&self) -> &str {
         self.message.as_ref().map_or("", Message::content)
     }
@@ -121,6 +150,6 @@ impl AgentResponse {
             FinishReason::MaxTokens => return Err(crate::output::OutputError::Truncated),
             other => return Err(crate::output::OutputError::Incomplete(other.clone())),
         }
-        constraint.decode(self.text())
+        constraint.decode(&self.output_text())
     }
 }

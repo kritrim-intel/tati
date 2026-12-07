@@ -1,7 +1,9 @@
 //! The state a run reads and updates.
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use super::Pause;
 use crate::message::{Message, Usage};
 
 /// Conversation history and running totals, passed into a run and handed back in the
@@ -10,7 +12,8 @@ use crate::message::{Message, Usage};
 /// An [`Agent`](crate::agent::Agent) is stateless: all continuity lives here. `messages`
 /// holds the conversation without the system prompt, which the loop prepends on every model
 /// call. Reuse the returned context to continue the conversation.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Context {
     /// Conversation so far, without the system prompt.
     pub messages: Vec<Message>,
@@ -18,12 +21,26 @@ pub struct Context {
     pub usage: Usage,
     /// Free-form data for callers (for example a session id); the loop never reads it.
     pub metadata: Map<String, Value>,
+    /// What tools keep for the conversation (see `ToolContext::state`). Written back after
+    /// each tool batch and saved with a session. The model never sees it.
+    pub state: Map<String, Value>,
+    /// Set while a run waits for answers (`FinishReason::Interrupt`). Resume it with
+    /// `Agent::resume`, or give up with [`abandon_pause`](Context::abandon_pause).
+    pub pause: Option<Pause>,
 }
 
 impl Context {
     /// An empty context.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Give up on a pause: the waiting calls get an error result, finished ones keep theirs,
+    /// and the conversation can take a new task. Does nothing without a pause.
+    pub fn abandon_pause(&mut self) {
+        if let Some(pause) = self.pause.take() {
+            self.messages.extend(pause.abandon());
+        }
     }
 
     /// A context that starts from existing history.

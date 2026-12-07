@@ -31,7 +31,7 @@ while let Some(event) = stream.next().await { /* AgentEvent */ }
 
 Other builder methods: `response_format(..)` (sampling and thinking live on the client, see model-client),
 `cancel_policy(..)`, `cancel_message(..)`. `Agent` is stateless; `Context` holds `messages`
-(no system prompt), `usage` (running total) and `metadata`.
+(no system prompt; `response.output_text()` also reads a final result made of blocks), `usage` (running total), `metadata` and `state` (kept by tools).
 
 `AgentResponse`: `context`, `message` (final), `finish_reason`, `usage` (this run),
 `iterations`, `error: Option<ModelError>`, `text()`.
@@ -39,9 +39,11 @@ Other builder methods: `response_format(..)` (sampling and thinking live on the 
 ## Loop rules
 
 - Each iteration streams one model turn. A turn must complete before any tool is dispatched. A `MaxTokens` reply is never dispatched even if its calls parse: the run ends `MaxTokens`, keeping the partial text (calls dropped from history).
-- Tool calls from one reply run concurrently, isolated per task; panic or error becomes an
-  `Error: ...` result. History holds one result per call id in call order.
-- `Approval::Always` tools are not run yet; the model gets an error result.
+- Tool calls from one reply run concurrently by default, isolated per task;
+  `tool_execution(ToolExecution::Sequential)` runs them one at a time in model order. A panic or
+  error becomes an `Error: ...` result and later calls still run. History holds one result per call id in call order.
+- `Approval::Always` tools pause the run (`FinishReason::Interrupt`); see
+  [interrupts](interrupts.md).
 - Ends: no tool calls (model's finish reason), `stop_at_tools` success (`EndTurn`, message is
   the tool result), `IterationLimit`, `Cancelled`, or `Error` with `response.error`.
 - A failed model call is reported in the response, not as `Err`. `Err` means the run died.
@@ -49,7 +51,8 @@ Other builder methods: `response_format(..)` (sampling and thinking live on the 
 ## Events
 
 `AgentEvent` is non-exhaustive: `ModelCall`, `Model(StreamEvent)`, `ModelResponse`, `ToolCall`
-(request order), `ToolResult` (completion order), `ToolRepair` (a malformed call was rejected; see
+(request order), `ToolProgress` (from `ToolContext::report_progress`, before that call's result),
+`ToolResult` (completion order), `ToolRepair` (a malformed call was rejected; see
 [tool-repair.md](tool-repair.md)), `Error`, `Done(Box<AgentResponse>)` (always
 last). Match with a wildcard arm.
 
@@ -58,7 +61,8 @@ last). Match with a wildcard arm.
 `run_with_cancel` / `run_stream_with_cancel` take a `CancellationToken`. It races the model
 call and each stream item. A kept tool-call turn always has exactly one result per call, in call
 order (finished results kept, the rest error results), so the returned context is reusable.
-`CancelPolicy::Immediate` (default) aborts running tools; `AfterToolBatch` lets the batch finish.
+`CancelPolicy::Immediate` (default) aborts running tools; `AfterToolBatch` lets the batch finish
+(including queued sequential calls, which `Immediate` never starts).
 Dropping the stream aborts the run and in-flight tools.
 
 ## Rules

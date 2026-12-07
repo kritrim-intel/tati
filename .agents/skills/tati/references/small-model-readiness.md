@@ -13,7 +13,7 @@ structured-output reliability.
 ## Target models and the 32k floor
 
 Tati targets Qwen3.5 4B and 9B on Ollama or `llama-server`. `ContextBudget::MIN_CONTEXT_WINDOW`
-is 32,768 and `ContextBudget::default()` is that window with a 4,096 reserve. The policy is opt-in: the floor applies to agents that configure one, and
+is 32,768 and `ContextBudget::default()` is that window with a 4,096 reserve and 256 for the chat template. The policy is opt-in: the floor applies to agents that configure one, and
 `.context_policy(ContextPolicy::default())` is the small-model setup. A smaller window
 fails `AgentBuilder::build()` with `AgentBuildError::ContextWindowTooSmall { window, minimum }`.
 Tests opt out with `ContextBudget::below_floor(window, reserve)`. The server must really run

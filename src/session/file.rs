@@ -12,7 +12,7 @@ use tokio::io::AsyncWriteExt;
 use super::groups;
 use super::{SNAPSHOT_VERSION, SessionError, SessionId, SessionSnapshot, SessionStore};
 use crate::message::{Message, Usage};
-use crate::runtime::Context;
+use crate::runtime::{Context, Pause};
 
 const TEMP_ATTEMPTS: usize = 32;
 
@@ -25,6 +25,10 @@ struct WireOut<'a> {
     messages: &'a [Message],
     usage: Usage,
     metadata: &'a Map<String, Value>,
+    #[serde(skip_serializing_if = "Map::is_empty")]
+    state: &'a Map<String, Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pause: &'a Option<Pause>,
 }
 
 /// The on-disk shape of version 1, owned for reading. Unknown extra fields are ignored.
@@ -36,6 +40,10 @@ struct WireIn {
     usage: Usage,
     #[serde(default)]
     metadata: Map<String, Value>,
+    #[serde(default)]
+    state: Map<String, Value>,
+    #[serde(default)]
+    pause: Option<Pause>,
 }
 
 /// Test-only controls: fail or pause a save just before the rename.
@@ -173,6 +181,8 @@ impl Inner {
             messages: &context.messages,
             usage: context.usage,
             metadata: &context.metadata,
+            state: &context.state,
+            pause: &context.pause,
         };
         let bytes = serde_json::to_vec_pretty(&wire).map_err(|e| SessionError::Corrupt {
             id: id.to_string(),
@@ -337,6 +347,8 @@ fn decode(id: &SessionId, bytes: &[u8]) -> Result<SessionSnapshot, SessionError>
             messages: wire.messages,
             usage: wire.usage,
             metadata: wire.metadata,
+            state: wire.state,
+            pause: wire.pause,
         },
     })
 }

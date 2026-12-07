@@ -28,6 +28,7 @@ All continuity lives in the `Context` you pass in and get back (`tati::runtime::
 | `messages` | conversation so far, without the system prompt (the loop prepends it on each call) |
 | `usage` | tokens summed over every model call made with this context |
 | `metadata` | free-form `serde_json` map for you; the loop never reads it |
+| `state` | what tools keep for the conversation ([guide 03](03-tools.md)) |
 
 ### Builder options
 
@@ -39,6 +40,7 @@ All continuity lives in the `Context` you pass in and get back (`tati::runtime::
 | `finalize_on_exhaustion(bool)` | off | reserve the last call for a tool-free answer |
 | `stop_at_tools([names])` | none | end the run when one of these succeeds; names must exist |
 | `response_format(..)` | server default | applied to every model call. Sampling and thinking are not set here: put them on the client with `default_options` |
+| `tool_execution(ToolExecution)` | `Concurrent` | `Sequential` runs one call at a time, in order |
 | `cancel_policy(CancelPolicy)` | `Immediate` | see Cancellation |
 | `cancel_message(text)` | none | closing assistant message added when cancelled |
 | `tool_repair(policy)` | off | bounded corrective turns for malformed tool calls ([guide 09](09-tool-call-repair.md)) |
@@ -71,11 +73,13 @@ even when its calls parse (see step 3).
 
 ### Running tools
 
-Calls from one reply run concurrently, each on its own tokio task, through
-`ToolSet::execute`, which never fails: unknown tools, invalid arguments and tool errors become
+Calls from one reply run concurrently by default, each on its own tokio task, through
+`ToolSet::execute`. Set `tool_execution(ToolExecution::Sequential)` when tools write to the same
+place: each call then starts only after the previous result and its hooks are done, in the order
+the model made them, and a failed call does not stop the later ones. `ToolSet::execute` which never fails: unknown tools, invalid arguments and tool errors become
 `Error: ...` outputs the model sees. A tool that **panics** also becomes an error output and
-does not disturb its siblings. A tool whose `approval()` is `Approval::Always` is not run; the
-model sees an error result saying approval is unsupported (approval flow is deferred).
+does not disturb its siblings. A tool whose `approval()` is `Approval::Always` pauses the run
+until the caller answers ([approval and interrupts](18-interrupts.md)).
 
 `ToolResult` events arrive in completion order. The history always holds results in **call
 order**, exactly one per call id, so a slow first tool never reorders the transcript.
@@ -85,7 +89,7 @@ order**, exactly one per call id, so a slow first tool never reorders the transc
 | `finish_reason` | When |
 | --- | --- |
 | `EndTurn` (or `MaxTokens`, ...) | the model answered without tool calls |
-| `EndTurn` | a `stop_at_tools` tool succeeded; `response.message` is its result |
+| `EndTurn` | a `stop_at_tools` tool succeeded, or a successful tool called `ctx.stop_run()`; `response.message` is its result |
 | `IterationLimit` | `max_iterations` model calls were used (the last tool batch still ran), or the finalization turn answered |
 | `Cancelled` | the cancellation token fired |
 | `Error` | the model call failed; `response.error` holds the `ModelError`, the context keeps the history up to the failure |
@@ -106,6 +110,7 @@ inside a tokio runtime because the loop runs on a spawned task.
 | `Model(StreamEvent)` | each granular model event (text and reasoning deltas, tool-call fragments) |
 | `ModelResponse { iteration, message, usage, finish_reason }` | when the reply is complete |
 | `ToolCall(ToolCall)` | per call, in request order, when the batch starts |
+| `ToolProgress { call_id, tool_name, data }` | when a running tool calls `ctx.report_progress`, before that call's result |
 | `ToolResult { call_id, tool_name, output }` | per call, in completion order |
 | `ToolRepair { iteration, problem }` | a malformed tool call was rejected and a corrective turn follows (needs a `ToolRepairPolicy`) |
 | `Error(ModelError)` | when a model call fails |
@@ -133,6 +138,8 @@ What the history looks like is the part that matters, because you reuse the cont
 - `CancelPolicy::Immediate` (default): running tools are aborted, and see the token through
   `ToolContext::cancellation` first. `CancelPolicy::AfterToolBatch`: tools do not see the
   cancellation, the batch finishes, and the run ends before another model call.
+- With `ToolExecution::Sequential`, `Immediate` also keeps queued calls from starting (they get
+  the same error result), while `AfterToolBatch` still runs them.
 - With `cancel_message`, a final assistant message is appended and returned.
 
 Dropping the `AgentStream` (or the future from `run`) aborts the run and every tool call in
@@ -144,8 +151,8 @@ flight. The loop also stops when its event receiver closes.
   reply after it. If you reuse the context, the next task follows an unanswered user message.
 - **Mid-run model error:** the run ends with `FinishReason::Error`; text the model had
   streamed before the failure is dropped, not kept as a partial assistant message.
-- **`Approval::Always`:** the tool is never run; the model gets an error output saying
-  approval is not supported.
+- **`Approval::Always`:** the run ends with `FinishReason::Interrupt`; `agent.resume` runs or
+  rejects the call.
 - **API keys:** presets (`ollama`, `llama_server`) only set the base URL and read no default
   API key environment variable. Call `api_key_env("VAR")` on the builder to read a key.
 - **Streaming:** the agent always streams from the model; `chat` is a client-only call, the

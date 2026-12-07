@@ -35,7 +35,7 @@ required to build or change this module.
 
 The window must be at least 32,768 tokens (`ContextBudget::MIN_CONTEXT_WINDOW`; see
 [small-model readiness](11-small-model-readiness.md)). `ContextBudget::default()` is
-exactly that floor with a 4,096-token reserve.
+exactly that floor with a 4,096-token reserve and 256 tokens of overhead.
 
 `available()` is the window minus both. `build()` refuses a budget with nothing available
 (`AgentBuildError::EmptyContextBudget`) and one whose window is under the floor
@@ -64,10 +64,23 @@ trimmed.
 
 ## Estimating tokens
 
-`TokenEstimator::count(&str)` is the one method. The default `CharTokenEstimator` is
-characters divided by four, rounded up (it counts Unicode characters, not bytes). It is a
-guess, so keep a reserve and rely on overflow recovery. Inject a real tokenizer with
-`ContextPolicy::with_estimator(Arc<dyn TokenEstimator>)`.
+`TokenEstimator::count(&str)` is the one method. The default `CharTokenEstimator` weighs each
+character by its kind, because tokenizers split numbers and symbols far finer than words:
+
+| Character | Tokens |
+| --- | --- |
+| ASCII letter, whitespace | 1/4 |
+| digit, or a space before a digit | 1 |
+| ASCII punctuation, any non-ASCII character | 3/4 |
+
+Against the Qwen3.5 tokenizer this is within a few percent on number-heavy rows, CSV and JSON,
+15 to 35% high on prose, code and Chinese, about 70% high on Bengali, and still about 20% low on
+long hashes. It is a guess, so keep a reserve and rely on overflow recovery. Inject a real
+tokenizer with `ContextPolicy::with_estimator(Arc<dyn TokenEstimator>)`.
+
+The chat template adds text the agent never sees; with tools Qwen3.5 adds about 240 tokens.
+`ContextBudget::default` reserves 256 for it. A budget made with `ContextBudget::new` reserves
+none: add `.with_protocol_overhead(256)`.
 
 ## Two ways a run ends on context
 

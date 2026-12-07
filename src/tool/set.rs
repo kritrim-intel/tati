@@ -1,4 +1,4 @@
-//! [`ToolSet`]: tools by exact name, with safe execution.
+//! [`ToolSet`]: tools by name, with safe execution.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -17,12 +17,36 @@ pub enum ToolSetError {
     /// Two tools share a name.
     #[error("duplicate tool name `{0}`")]
     Duplicate(String),
+    /// A tool name differs from a registered one only by `-` against `_`, so a model's
+    /// spelling could not tell them apart.
+    #[error("tool name `{name}` differs from `{existing}` only by `-` and `_`")]
+    Ambiguous {
+        /// The name being added.
+        name: String,
+        /// The registered name it clashes with.
+        existing: String,
+    },
     /// A tool has an empty name.
     #[error("tool name must not be empty")]
     EmptyName,
+    /// A tool name is longer than 64 characters or has a character other than an ASCII
+    /// letter, digit, `_` or `-`.
+    #[error("invalid tool name `{0}`: use 1 to 64 ASCII letters, digits, `_` or `-`")]
+    InvalidName(String),
     /// A tool has an empty description; models rely on it to choose the tool.
     #[error("tool `{0}` has an empty description")]
     EmptyDescription(String),
+}
+
+/// Longest tool name hosted providers accept.
+const MAX_NAME_LEN: usize = 64;
+
+/// Whether every provider accepts `name`.
+fn is_portable_name(name: &str) -> bool {
+    name.len() <= MAX_NAME_LEN
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
 struct Entry {
@@ -30,7 +54,10 @@ struct Entry {
     spec: ToolSpec,
 }
 
-/// Tools addressable by exact name, in insertion order.
+/// Tools addressable by name, in insertion order.
+///
+/// A model that misspells a name slightly still reaches its tool: see
+/// [`resolve`](ToolSet::resolve).
 ///
 /// Parameter schemas are normalized once, when a tool is added.
 #[derive(Default)]
@@ -45,12 +72,11 @@ impl ToolSet {
         Self::default()
     }
 
-    /// Add a tool, rejecting an empty (or blank) name, an empty description and an already
-    /// used name.
+    /// Add a tool, rejecting a bad name, an empty description and an already used name.
     ///
-    /// Names and descriptions go to the model on the wire. For a name every provider
-    /// accepts, use 1 to 64 ASCII letters, digits, `_` or `-`; this is advice, not
-    /// enforced, because local servers are more lenient. Lookup is by exact name.
+    /// Names and descriptions go to the model on the wire, so a name must be one every
+    /// provider accepts: 1 to 64 ASCII letters, digits, `_` or `-`. A name that differs from a
+    /// registered one only by `-` against `_` is rejected.
     pub fn add(&mut self, tool: impl Tool + 'static) -> Result<&mut Self, ToolSetError> {
         self.add_shared(Arc::new(tool))
     }
@@ -61,13 +87,23 @@ impl ToolSet {
         if name.trim().is_empty() {
             return Err(ToolSetError::EmptyName);
         }
+        if !is_portable_name(&name) {
+            return Err(ToolSetError::InvalidName(name));
+        }
         if tool.description().trim().is_empty() {
             return Err(ToolSetError::EmptyDescription(name));
         }
         if self.index.contains_key(&name) {
             return Err(ToolSetError::Duplicate(name));
         }
-        let spec = tool.spec();
+        let underscored = name.replace('-', "_");
+        if let Some(existing) = self.names().find(|n| n.replace('-', "_") == underscored) {
+            let existing = existing.to_owned();
+            return Err(ToolSetError::Ambiguous { name, existing });
+        }
+        let mut spec = tool.spec();
+        // Dispatch goes by the registered name, so that is the one the model is told.
+        spec.name.clone_from(&name);
         self.index.insert(name, self.entries.len());
         self.entries.push(Entry { tool, spec });
         Ok(self)
@@ -76,6 +112,28 @@ impl ToolSet {
     /// Exact-name lookup.
     pub fn get(&self, name: &str) -> Option<&Arc<dyn Tool>> {
         self.index.get(name).map(|&i| &self.entries[i].tool)
+    }
+
+    /// The registered name a model's `name` stands for: the exact name, else a registered name
+    /// whose `-` read as `_` give `name`, else the first registered name equal to it ignoring
+    /// case. [`execute`](ToolSet::execute) and [`approval`](ToolSet::approval) go through it;
+    /// [`get`](ToolSet::get) and [`contains`](ToolSet::contains) are exact.
+    pub fn resolve(&self, name: &str) -> Option<&str> {
+        self.position(name)
+            .map(|i| self.entries[i].spec.name.as_str())
+    }
+
+    fn position(&self, name: &str) -> Option<usize> {
+        if let Some(&i) = self.index.get(name) {
+            return Some(i);
+        }
+        let hyphenated = name.contains('_').then(|| {
+            self.names()
+                .position(|n| n.contains('-') && n.replace('-', "_") == name)
+        });
+        hyphenated
+            .flatten()
+            .or_else(|| self.names().position(|n| n.eq_ignore_ascii_case(name)))
     }
 
     /// Whether a tool with this name exists.
@@ -103,9 +161,10 @@ impl ToolSet {
         self.entries.iter().map(|e| e.spec.clone()).collect()
     }
 
-    /// The approval policy of a tool, or `None` if it does not exist.
+    /// The approval policy of the tool `name` [resolves](ToolSet::resolve) to, or `None` if
+    /// there is none.
     pub fn approval(&self, name: &str) -> Option<Approval> {
-        self.get(name).map(|t| t.approval())
+        self.position(name).map(|i| self.entries[i].tool.approval())
     }
 
     /// Check a whole reply's tool calls without running any: every call must name a
@@ -127,7 +186,7 @@ impl ToolSet {
     /// The tool and normalized arguments for a call, or what is wrong with it. Null
     /// arguments (some models send them for a no-argument tool) are treated as `{}`.
     fn check(&self, call: &ToolCall) -> Result<(&Entry, Value), String> {
-        let Some(&i) = self.index.get(&call.name) else {
+        let Some(i) = self.position(&call.name) else {
             return Err(format!("unknown tool `{}`", call.name));
         };
         let entry = &self.entries[i];
@@ -165,9 +224,8 @@ impl ToolSet {
                 let mut output = ToolOutput::error(format!("Error: {problem}"));
                 // A tool's own bound holds for the errors raised on its behalf too.
                 let cap = self
-                    .index
-                    .get(&call.name)
-                    .and_then(|&i| self.entries[i].tool.result_cap());
+                    .position(&call.name)
+                    .and_then(|i| self.entries[i].tool.result_cap());
                 if let Some(cap) = cap {
                     output.content = cap_chars(&output.content, cap);
                 }
@@ -312,12 +370,29 @@ mod tests {
     }
 
     #[test]
-    fn lookup_stays_exact_for_unusual_names() {
+    fn rejects_names_a_provider_would_refuse() {
         let mut set = ToolSet::new();
-        set.add(Meta("Get Weather", "d")).unwrap();
-        assert!(set.contains("Get Weather"));
-        assert!(!set.contains("get weather"));
-        assert!(!set.contains("Get Weather "));
+        let too_long: &'static str = "a".repeat(65).leak();
+        for name in [
+            "get weather",
+            "f_v2.0.0",
+            "mcp/read",
+            "météo",
+            " add",
+            too_long,
+        ] {
+            assert_eq!(
+                set.add(Meta(name, "d")).err(),
+                Some(ToolSetError::InvalidName(name.into())),
+                "{name}"
+            );
+        }
+        assert!(set.is_empty());
+        let longest: &'static str = "a".repeat(64).leak();
+        set.add(Meta("Get-Weather_2", "d")).unwrap();
+        set.add(Meta(longest, "d")).unwrap();
+        assert!(set.contains("Get-Weather_2"));
+        assert!(!set.contains("get-weather_2"));
     }
 
     #[test]

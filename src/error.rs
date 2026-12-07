@@ -189,6 +189,9 @@ pub enum Error {
     /// A hook failed; the run was stopped.
     #[error(transparent)]
     Hook(#[from] crate::runtime::HookError),
+    /// A paused conversation could not be resumed or run.
+    #[error(transparent)]
+    Resume(#[from] crate::runtime::ResumeError),
     /// A session could not be loaded or saved.
     #[error(transparent)]
     Session(#[from] crate::session::SessionError),

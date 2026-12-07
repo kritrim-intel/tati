@@ -54,6 +54,20 @@ cargo fmt --check
 - Run one test: `cargo test <name>`; one file: `cargo test --test <file>`.
 - Before finishing a change, `cargo fmt`, clippy and the full test run must pass.
 
+## Features And Crates
+
+Tati is one crate. Optional parts are added as cargo features, not as new crates.
+
+- Put optional functionality in a module of `tati` behind a cargo feature that is off by
+  default, with its dependencies marked `optional`. Examples: `tools` for the ready-made
+  tools, `mcp` for the MCP client.
+- Add a separate crate only when a feature cannot do the job, for example a proc macro,
+  which Rust requires in its own crate. Say why and ask the user first.
+- Gate the feature's tests, examples and doc examples too, so the default build never needs
+  it. Once a feature exists, run the commands below both without features and with
+  `--all-features`.
+- Document each feature in `README.md` and the skill.
+
 ## Dependencies
 
 Approved set: `tokio`, `reqwest`, `serde`, `serde_json`, `thiserror`, `async-trait`,

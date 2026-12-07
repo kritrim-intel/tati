@@ -666,3 +666,69 @@ async fn a_non_streamed_reply_with_one_malformed_call_reports_every_call() {
     }
     assert!(message.contains("add"), "{message}");
 }
+
+/// `add`, but refusing a negative `a`: a rule only `check_args` states.
+struct NonNegativeAdd(Add);
+
+#[async_trait]
+impl Tool for NonNegativeAdd {
+    fn name(&self) -> &str {
+        self.0.name()
+    }
+    fn description(&self) -> &str {
+        self.0.description()
+    }
+    fn parameters(&self) -> Value {
+        self.0.parameters()
+    }
+    fn check_args(&self, args: &Value) -> Result<(), String> {
+        match args["a"].as_i64() {
+            Some(a) if a < 0 => Err("`a` must not be negative".into()),
+            _ => Ok(()),
+        }
+    }
+    async fn call(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
+        self.0.call(args, ctx).await
+    }
+}
+
+#[tokio::test]
+async fn without_repair_a_failed_check_args_stops_only_its_own_call() {
+    let stub = StubServer::start(vec![
+        sse_calls(&[("add", r#"{"a":-1,"b":3}"#), ("add", GOOD)], "tool_calls"),
+        sse_text("done"),
+    ])
+    .await;
+    let add = Add::default();
+    let agent = Agent::builder("helper", native(&stub))
+        .instructions("Be brief.")
+        .tool(NonNegativeAdd(add.clone()))
+        .build()
+        .unwrap();
+
+    let response = agent.run("add", Context::new()).await.unwrap();
+
+    assert_eq!(response.finish_reason, FinishReason::EndTurn);
+    assert_eq!(add.runs.load(Ordering::SeqCst), 1, "the good sibling ran");
+    let results: Vec<(&str, bool)> = response
+        .context
+        .messages
+        .iter()
+        .filter_map(|m| match m {
+            Message::Tool {
+                content, is_error, ..
+            } => Some((content.as_str(), *is_error)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        results,
+        [
+            (
+                "Error: invalid arguments for `add`: `a` must not be negative",
+                true
+            ),
+            ("5", false)
+        ]
+    );
+}

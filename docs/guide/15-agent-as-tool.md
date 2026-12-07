@@ -96,7 +96,7 @@ Every hook event of a child run carries `HookEvent::parent: Option<ParentRef>`:
 | `call_id` | the parent's tool call id, as the model gave it |
 | `position` | the call's index in the parent's batch |
 
-Provider call ids can repeat, so tell calls apart by `(run_id, turn, position)`. Top-level runs have
+Provider call ids can repeat across turns, so tell calls apart by `(run_id, turn, position)`. Top-level runs have
 `parent: None`. `ToolContext::run_id()`, `turn()` and `position()` expose the same identity to custom
 tools.
 

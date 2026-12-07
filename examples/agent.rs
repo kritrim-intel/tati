@@ -1,4 +1,4 @@
-//! Agent tour: a tool loop, streamed events and cancellation.
+//! Agent tour: a tool loop, streamed events, tool progress and cancellation.
 //!
 //! Run with `cargo run --example agent`. With `TATI_MODEL=<model>` it talks to a local Ollama
 //! (`TATI_URL` overrides the endpoint); without it a scripted `MockModel` plays the model,
@@ -31,7 +31,9 @@ impl Tool for Add {
                "properties": {"a": {"type": "integer"}, "b": {"type": "integer"}},
                "required": ["a", "b"]})
     }
-    async fn call(&self, args: Value, _ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
+    async fn call(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
+        // Shown to whoever watches the run, never to the model.
+        ctx.report_progress("adding").await;
         let a = args["a"]
             .as_i64()
             .ok_or_else(|| ToolError::msg("a must be an integer"))?;
@@ -70,6 +72,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         match event {
             AgentEvent::ModelCall { iteration } => println!("-- model call {iteration}"),
             AgentEvent::ToolCall(call) => println!("tool call: {} {}", call.name, call.arguments),
+            AgentEvent::ToolProgress {
+                tool_name, data, ..
+            } => println!("tool progress: {tool_name}: {data}"),
             AgentEvent::ToolResult {
                 tool_name, output, ..
             } => println!("tool result: {tool_name} -> {}", output.content),

@@ -19,12 +19,14 @@ pub use delegate::{DelegateBudget, DelegateBuildError, DelegateTool, DelegateToo
 pub use crate::runtime::{
     AgentEvent, AgentResponse, AgentStream, CancelPolicy, CharTokenEstimator, Context,
     ContextBudget, ContextPolicy, DenialReason, Hook, HookError, HookEvent, HookKind, HookOutcome,
-    ParentRef, SlidingWindow, TokenEstimator, ToolDenial, ToolRepairPolicy,
+    Interrupt, ParentRef, Pause, ReplacementTool, ResumeError, SlidingWindow, TokenEstimator,
+    ToolDenial, ToolExecution, ToolRepairPolicy,
 };
 
 use crate::error::{Error, Result};
 use crate::model::ChatModel;
 use crate::runtime::{self, LoopConfig};
+use serde_json::Value;
 
 /// A model plus instructions and tools. Create it with [`Agent::builder`].
 pub struct Agent {
@@ -55,6 +57,8 @@ impl Agent {
 
     /// Run the agent on `task` and wait for the final response.
     ///
+    /// Fails with `Error::Resume` when `context` is paused (see [`resume`](Agent::resume)).
+    ///
     /// The task is appended to `context` as a user message. The returned response holds the
     /// updated context. A failed model call is reported in the response, not as `Err`;
     /// `Err` means the run itself died (for example the model implementation panicked).
@@ -71,17 +75,57 @@ impl Agent {
         context: Context,
         cancel: CancellationToken,
     ) -> Result<AgentResponse> {
-        let mut stream = self.run_stream_with_cancel(task, context, cancel);
-        while let Some(event) = stream.next().await {
-            match event {
-                AgentEvent::Done(response) => return Ok(*response),
-                AgentEvent::HookFailed(error) => return Err(Error::Hook(error)),
-                _ => {}
-            }
+        if context.pause.is_some() {
+            return Err(ResumeError::Paused.into());
         }
-        Err(Error::Agent(
-            "the run ended without a final response".into(),
-        ))
+        finish(self.run_stream_with_cancel(task, context, cancel)).await
+    }
+
+    /// Carry on a paused run (`FinishReason::Interrupt`). `answers` pairs every waiting
+    /// [`Interrupt::id`] with its answer; a built-in approval takes `true`, or
+    /// `{"approved": false, "reason": ".."}`. Calls that finished before the pause are not run
+    /// again; the waiting ones run **from the start**.
+    ///
+    /// `response.usage` covers the resumed part only; `response.iterations` counts the whole
+    /// run. The pause is data in the context, so a crash while resuming leaves the saved copy
+    /// as it was, and resuming that copy runs the waiting calls again.
+    pub async fn resume(
+        &self,
+        context: Context,
+        answers: impl IntoIterator<Item = (String, Value)>,
+    ) -> Result<AgentResponse> {
+        self.resume_with_cancel(context, answers, CancellationToken::new())
+            .await
+    }
+
+    /// Like [`resume`](Agent::resume) with a cancellation token.
+    pub async fn resume_with_cancel(
+        &self,
+        context: Context,
+        answers: impl IntoIterator<Item = (String, Value)>,
+        cancel: CancellationToken,
+    ) -> Result<AgentResponse> {
+        finish(self.resume_stream_with_cancel(context, answers, cancel)?).await
+    }
+
+    /// Like [`resume`](Agent::resume), streaming events. Answers that do not fit are reported
+    /// before anything starts.
+    pub fn resume_stream(
+        &self,
+        context: Context,
+        answers: impl IntoIterator<Item = (String, Value)>,
+    ) -> std::result::Result<AgentStream, ResumeError> {
+        self.resume_stream_with_cancel(context, answers, CancellationToken::new())
+    }
+
+    /// Like [`resume_stream`](Agent::resume_stream) with a cancellation token.
+    pub fn resume_stream_with_cancel(
+        &self,
+        context: Context,
+        answers: impl IntoIterator<Item = (String, Value)>,
+        cancel: CancellationToken,
+    ) -> std::result::Result<AgentStream, ResumeError> {
+        runtime::spawn_resume(self.config.clone(), context, answers, cancel)
     }
 
     /// Run the agent and stream its events. Must be called inside a tokio runtime. The
@@ -99,4 +143,18 @@ impl Agent {
     ) -> AgentStream {
         runtime::spawn(self.config.clone(), context, task.into(), cancel)
     }
+}
+
+/// Wait for the response of a run.
+async fn finish(mut stream: AgentStream) -> Result<AgentResponse> {
+    while let Some(event) = stream.next().await {
+        match event {
+            AgentEvent::Done(response) => return Ok(*response),
+            AgentEvent::HookFailed(error) => return Err(Error::Hook(error)),
+            _ => {}
+        }
+    }
+    Err(Error::Agent(
+        "the run ended without a final response".into(),
+    ))
 }

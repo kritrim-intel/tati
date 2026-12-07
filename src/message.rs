@@ -1,12 +1,17 @@
 //! Conversation messages shared by every layer.
 
+mod content;
+
 use std::ops::{Add, AddAssign};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub(crate) use content::result_text;
+pub use content::{ContentBlock, DocumentFormat, DocumentSource, ImageFormat, ImageSource};
+
 /// A tool invocation requested by the model.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolCall {
     /// Call id; the matching [`Message::Tool`] result echoes it.
     pub id: String,
@@ -106,6 +111,9 @@ pub enum Message {
         /// Whether the call failed.
         #[serde(default)]
         is_error: bool,
+        /// Further parts of the result, after `content`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        blocks: Vec<ContentBlock>,
     },
 }
 
@@ -155,6 +163,7 @@ impl Message {
             tool_name: tool_name.into(),
             content: content.into(),
             is_error: false,
+            blocks: Vec::new(),
         }
     }
 
@@ -169,16 +178,26 @@ impl Message {
             tool_name: tool_name.into(),
             content: content.into(),
             is_error: true,
+            blocks: Vec::new(),
         }
     }
 
-    /// The message text, whatever the variant.
+    /// The message text, whatever the variant. A tool result may hold more in
+    /// [`blocks`](Message::blocks).
     pub fn content(&self) -> &str {
         match self {
             Message::System { content }
             | Message::User { content }
             | Message::Assistant { content, .. }
             | Message::Tool { content, .. } => content,
+        }
+    }
+
+    /// Extra blocks of a tool result; empty for other variants.
+    pub fn blocks(&self) -> &[ContentBlock] {
+        match self {
+            Message::Tool { blocks, .. } => blocks,
+            _ => &[],
         }
     }
 

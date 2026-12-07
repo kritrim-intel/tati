@@ -30,17 +30,18 @@ Opt-in: no policy, no change. Exported from `tati::agent` and `tati::runtime`:
   is kept for the reply. `.with_protocol_overhead(n)` covers template and prompt-JSON text.
   `available()` must be above zero (`AgentBuildError::EmptyContextBudget`). The window must
   be at least 32,768 (`ContextBudget::MIN_CONTEXT_WINDOW`; `ContextBudget::default()` is the
-  floor with a 4,096 reserve), else `AgentBuildError::ContextWindowTooSmall`. Tests opt out
+  floor with a 4,096 reserve and 256 overhead), else `AgentBuildError::ContextWindowTooSmall`. Tests opt out
   with `ContextBudget::below_floor(window, reserve)`.
 - `ContextPolicy::with_estimator(Arc<dyn TokenEstimator>)` replaces the default
-  characters-over-four guess (Unicode characters, not bytes).
+  guess: letters and spaces 1/4 token, digits (and a space before one) 1, punctuation and
+  non-ASCII 3/4. With `ContextBudget::new` and tools, add `.with_protocol_overhead(256)`.
 
 ## What a request keeps
 
 The request is a projection; `Context::messages` is never trimmed. It keeps the system
 prompt, the tool schemas and response format (counted), the current task, and the newest
 history that fits with no gaps. An assistant tool-call message and its results are one unit.
-Tool results over the per-result limit are shortened in the request only (call id, tool name
+Tool results over the per-result limit (text and blocks together) are shortened in the request only (call id, tool name
 and error flag kept, a `[truncated: ...]` marker added). `AgentEvent::ContextTrimmed` reports
 a trimmed request.
 

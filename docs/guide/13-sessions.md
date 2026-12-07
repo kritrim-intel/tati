@@ -9,7 +9,7 @@ id after a restart. Companion program: `cargo run --example sessions`
 
 A snapshot is the run [`Context`](05-agent-loop.md) as of a completed run: the canonical
 messages (including whole tool-call and tool-result exchanges), the cumulative `Usage` and
-the free-form `metadata`. It does **not** hold the agent: model, instructions, tools, hooks
+the free-form `metadata` and the tools' `state`. It does **not** hold the agent: model, instructions, tools, hooks
 and context policy are code, so you build the agent again and hand it to the session. A
 resumed conversation therefore runs on whatever agent you supply today.
 
@@ -79,6 +79,9 @@ One JSON file per session; the directory is created on the first save.
 ```json
 { "version": 1, "id": "ada-chat", "revision": 3, "messages": [...], "usage": {...}, "metadata": {...} }
 ```
+
+`state` is written only when it is not empty. A file without it loads with empty state, so the
+version stays 1; a build from before `state` existed ignores it and drops it on its next save.
 
 A checked-in v1 file lives at `tests/fixtures/session_v1.json`.
 

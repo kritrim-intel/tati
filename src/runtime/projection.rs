@@ -5,7 +5,7 @@
 use std::ops::Range;
 
 use super::budget::{ContextPolicy, TokenEstimator};
-use crate::message::Message;
+use crate::message::{ContentBlock, DocumentSource, Message};
 use crate::model::{ResponseFormat, ToolSpec};
 
 /// The request view of a history: what to send, and what it cost to get there.
@@ -154,16 +154,41 @@ pub(crate) fn message_tokens(estimator: &dyn TokenEstimator, message: &Message) 
             })
             .sum(),
         Message::Tool {
-            call_id, tool_name, ..
-        } => estimator.count(call_id) + estimator.count(tool_name),
+            call_id,
+            tool_name,
+            blocks,
+            ..
+        } => {
+            estimator.count(call_id)
+                + estimator.count(tool_name)
+                + blocks
+                    .iter()
+                    .map(|b| block_tokens(estimator, b))
+                    .sum::<usize>()
+        }
         _ => 0,
     };
     estimator.count(message.content()) + extra + FRAMING
 }
 
+/// Tokens charged for one image. The estimator reads text, and the real cost depends on the
+/// image size and the model, so this is a flat figure for an image of about a megapixel.
+const IMAGE_TOKENS: usize = 1_024;
+
+fn block_tokens(estimator: &dyn TokenEstimator, block: &ContentBlock) -> usize {
+    match (block.as_text(), block) {
+        (Some(text), _) => estimator.count(&text),
+        (None, ContentBlock::Document { source, .. }) => match source {
+            DocumentSource::Base64(data) | DocumentSource::Text(data) => estimator.count(data),
+        },
+        (None, _) => IMAGE_TOKENS,
+    }
+}
+
 /// Shorten every tool result longer than `limit` tokens, in place, and return the indices
-/// of the ones shortened. The call id, tool name and error flag are kept; the text keeps its head and
-/// ends with a marker saying it was cut.
+/// of the ones shortened. The call id, tool name and error flag are kept. The leading text
+/// is served first, then each block in order from what is left: a text-like block that does
+/// not fit keeps its head, and anything else is replaced by a note saying it was omitted.
 pub(crate) fn shorten_tool_results(
     messages: &mut [Message],
     limit: usize,
@@ -171,10 +196,39 @@ pub(crate) fn shorten_tool_results(
 ) -> Vec<usize> {
     let mut shortened = Vec::new();
     for (i, message) in messages.iter_mut().enumerate() {
-        if let Message::Tool { content, .. } = message
-            && let Some(cut) = shorten_text(content, limit, estimator)
-        {
+        let Message::Tool {
+            content, blocks, ..
+        } = message
+        else {
+            continue;
+        };
+        let mut changed = false;
+        if let Some(cut) = shorten_text(content, limit, estimator) {
             *content = cut;
+            changed = true;
+        }
+        let mut left = limit.saturating_sub(estimator.count(content));
+        for block in blocks {
+            let cost = block_tokens(estimator, block);
+            if cost <= left {
+                left -= cost;
+                continue;
+            }
+            let cut = block
+                .as_text()
+                .filter(|_| left > 0)
+                .and_then(|text| shorten_text(&text, left, estimator));
+            let smaller = cut.unwrap_or_else(|| {
+                format!("[{} omitted to fit the context budget]", block.label())
+            });
+            // A replacement that is not smaller than the block is no use.
+            if estimator.count(&smaller) < cost {
+                *block = ContentBlock::text(smaller);
+                changed = true;
+            }
+            left = 0;
+        }
+        if changed {
             shortened.push(i);
         }
     }
@@ -259,6 +313,56 @@ mod tests {
             Message::assistant_with_tools("", vec![call(id)]),
             Message::tool(id, "t", text(result_tokens)),
         ]
+    }
+
+    #[test]
+    fn blocks_are_counted_and_shortened_to_the_same_limit() {
+        let est = crate::runtime::CharTokenEstimator::default();
+        let image = ContentBlock::image(crate::message::ImageFormat::Png, "x".repeat(100_000));
+        let mut message = Message::tool("c", "t", "head");
+        let plain = message_tokens(&est, &message);
+        if let Message::Tool { blocks, .. } = &mut message {
+            blocks.push(image.clone());
+        }
+        assert_eq!(message_tokens(&est, &message), plain + IMAGE_TOKENS);
+
+        let mut roomy = vec![message.clone()];
+        assert!(shorten_tool_results(&mut roomy, 2_000, &est).is_empty());
+        assert_eq!(roomy[0].blocks(), std::slice::from_ref(&image));
+
+        let mut tight = vec![message];
+        assert_eq!(shorten_tool_results(&mut tight, 100, &est), vec![0]);
+        assert_eq!(tight[0].content(), "head");
+        assert_eq!(
+            tight[0].blocks(),
+            [ContentBlock::text(
+                "[image omitted to fit the context budget]"
+            )]
+        );
+    }
+
+    #[test]
+    fn a_long_text_block_keeps_its_head() {
+        let est = crate::runtime::CharTokenEstimator::default();
+        let mut messages = vec![Message::Tool {
+            call_id: "c".into(),
+            tool_name: "t".into(),
+            content: String::new(),
+            is_error: false,
+            blocks: vec![
+                ContentBlock::json(serde_json::json!({"k": "v".repeat(4_000)})),
+                ContentBlock::text("w".repeat(4_000)),
+            ],
+        }];
+        assert_eq!(shorten_tool_results(&mut messages, 50, &est), vec![0]);
+        let blocks = messages[0].blocks();
+        let first = blocks[0].as_text().unwrap_or_default();
+        assert!(first.starts_with("{\"k\":\"vvv"), "{first}");
+        assert!(first.contains("[truncated"), "{first}");
+        assert_eq!(
+            blocks[1],
+            ContentBlock::text("[text omitted to fit the context budget]")
+        );
     }
 
     #[test]
@@ -367,6 +471,7 @@ mod tests {
             tool_name,
             content,
             is_error,
+            ..
         } = &messages[1]
         else {
             panic!("tool message expected");
@@ -377,7 +482,7 @@ mod tests {
         assert!(content.contains("[truncated"), "{content}");
         assert!(content.len() < long.len());
         assert!(
-            est.count(content) <= 10 + 15,
+            est.count(content) <= 10 + 25,
             "marker stays small: {content}"
         );
         assert_eq!(messages[2], Message::user(long), "only tool results shrink");

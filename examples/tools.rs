@@ -1,4 +1,5 @@
-//! Tools: derive a schema, build a `ToolSet` and run model tool calls safely.
+//! Tools: derive a schema, write a tool as a type or a closure, run model tool calls safely and
+//! return structured results.
 //!
 //! Run with `cargo run --example tools`. No model or network is needed.
 
@@ -7,15 +8,15 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tati::{
-    message::ToolCall,
-    tool::{Tool, ToolContext, ToolError, ToolOutput, ToolSet, schema_for},
+    message::{ContentBlock, ToolCall},
+    tool::{FunctionTool, Tool, ToolContext, ToolError, ToolOutput, ToolSet, schema_for},
 };
 
 #[derive(JsonSchema, Deserialize)]
 struct AddArgs {
-    /// First addend.
+    /// First number.
     a: i64,
-    /// Second addend.
+    /// Second number.
     b: i64,
 }
 
@@ -42,6 +43,29 @@ impl Tool for Add {
 async fn main() -> Result<(), tati::tool::ToolSetError> {
     let mut tools = ToolSet::new();
     tools.add(Add)?;
+    // The same kind of tool without a type of its own.
+    tools.add(FunctionTool::new(
+        "multiply",
+        "Multiply two integers.",
+        |args: AddArgs, _ctx: ToolContext| async move {
+            Ok(ToolOutput::new((args.a.saturating_mul(args.b)).to_string()))
+        },
+    ))?;
+
+    // A result can carry blocks after its text: JSON, images and documents.
+    tools.add(FunctionTool::new(
+        "divide",
+        "Divide two integers.",
+        |args: AddArgs, _ctx: ToolContext| async move {
+            let (Some(quotient), Some(remainder)) =
+                (args.a.checked_div(args.b), args.a.checked_rem(args.b))
+            else {
+                return Ok(ToolOutput::error("Error: cannot divide by zero"));
+            };
+            let data = json!({"quotient": quotient, "remainder": remainder});
+            Ok(ToolOutput::new("division").with_block(ContentBlock::json(data)))
+        },
+    ))?;
 
     println!(
         "spec: {}",
@@ -60,7 +84,28 @@ async fn main() -> Result<(), tati::tool::ToolSetError> {
         println!("{args} -> is_error={} {:?}", out.is_error, out.content);
     }
     let out = tools
-        .execute(&ToolCall::new("call_2", "nope", json!({})), &ctx)
+        .execute(
+            &ToolCall::new("call_2", "multiply", json!({"a": 4, "b": 5})),
+            &ctx,
+        )
+        .await;
+    println!("multiply -> {:?}", out.content);
+    let out = tools
+        .execute(
+            &ToolCall::new("call_4", "divide", json!({"a": 17, "b": 5})),
+            &ctx,
+        )
+        .await;
+    println!(
+        "divide -> {:?} + {}",
+        out.content,
+        serde_json::to_string(&out.blocks).unwrap_or_default()
+    );
+
+    // A model's near miss still finds the tool.
+    println!("`ADD` resolves to {:?}", tools.resolve("ADD"));
+    let out = tools
+        .execute(&ToolCall::new("call_3", "nope", json!({})), &ctx)
         .await;
     println!("unknown -> {:?}", out.content);
     Ok(())

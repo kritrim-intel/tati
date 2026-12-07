@@ -8,7 +8,6 @@ use thiserror::Error;
 
 use super::as_tool::{AgentTool, refused};
 use super::{Agent, DEFAULT_MAX_RESULT_CHARS};
-use crate::runtime::Context;
 use crate::tool::{Limits, Tool, ToolContext, ToolError, ToolOutput, TreeLink, cap_chars};
 
 /// The depth and model-turn limits for one run tree: a template, not a counter.
@@ -227,13 +226,12 @@ impl DelegateTool {
         // running at the same time can never spend more than the tree holds. The guard hands
         // unused turns back once, however the call ends.
         let reservation =
-            match link.reserve_child(specialist.tool.max_iterations(), self.budget.limits()) {
+            match link.reserve_child(specialist.tool.turns_wanted(ctx), self.budget.limits()) {
                 Ok(reservation) => reservation,
                 Err(refusal) => return refused(refusal),
             };
-        let tool = specialist.tool.with_max_iterations(reservation.granted());
-        tool.run_task(task, ctx, Context::new(), Some(reservation))
-            .await
+        let tool = specialist.tool.granted(ctx, reservation.granted());
+        tool.run_task(task, ctx, Some(reservation)).await
     }
 }
 

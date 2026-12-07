@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use serde_json::Value;
 
 use super::{SessionError, SessionId};
 use crate::agent::Agent;
@@ -47,7 +48,7 @@ pub trait SessionStore: Send + Sync {
 /// A conversation bound to a store and an id: it loads the saved context, runs an agent on
 /// it and saves the result.
 ///
-/// Only a run that ends with `FinishReason::EndTurn` is committed. For any other outcome (a
+/// Only a run that ends with `FinishReason::EndTurn`, or pauses with `Interrupt`, is committed. For any other outcome (a
 /// model error, cancellation, the iteration limit, a context overflow, a pending tool stop)
 /// and for a run that died with `Err`, the session keeps its prior context, nothing is saved,
 /// and the response is still returned so the caller can inspect it; retrying the same task
@@ -127,12 +128,30 @@ impl Session {
         self.saved
     }
 
+    /// Answer the questions of a paused session and carry on (see `Agent::resume`), then save
+    /// the result. It is saved however the resumed run ends: the waiting calls have run, and
+    /// keeping the old pause would let them run twice.
+    pub async fn answer(
+        &mut self,
+        agent: &Agent,
+        answers: impl IntoIterator<Item = (String, Value)>,
+    ) -> Result<AgentResponse> {
+        let response = agent.resume(self.context.clone(), answers).await?;
+        self.context = response.context.clone();
+        self.saved = false;
+        self.save().await?;
+        Ok(response)
+    }
+
     /// Run `agent` on `task` with the session's context, then save the result. The agent is
     /// supplied by the caller each time: snapshots carry no agent configuration. Commits only
-    /// an `EndTurn` run (see the type docs).
+    /// a run that ends with `EndTurn` or pauses with `Interrupt` (see the type docs).
     pub async fn run(&mut self, agent: &Agent, task: impl Into<String>) -> Result<AgentResponse> {
         let response = agent.run(task, self.context.clone()).await?;
-        if !matches!(response.finish_reason, FinishReason::EndTurn) {
+        if !matches!(
+            response.finish_reason,
+            FinishReason::EndTurn | FinishReason::Interrupt
+        ) {
             return Ok(response);
         }
         self.context = response.context.clone();
