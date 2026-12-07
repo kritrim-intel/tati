@@ -25,7 +25,7 @@ let client = OpenAiCompatClient::builder("https://host/v1", "m")
 ```
 
 Builder methods: `base_url`, `api_key`, `api_key_env`, `stream_usage(bool)` (default true; false omits `stream_options`), `timeout` (default 300 s; also the
-idle gap for streams), `http_client(reqwest::Client)`, `capabilities(ModelCapabilities)`, `tool_call_mode` (`Native`, or
+idle gap for streams), `http_client(reqwest::Client)`, `capabilities(ModelCapabilities)`, `default_options(GenerationOptions)` (client-wide sampling and thinking; a request's own set fields win; merged in `wire_request`, so `BeforeModelCall` hooks see them, and wrappers must forward `wire_request`), `dialect(impl Dialect)` (built in: `GenericDialect`, `OllamaDialect`, `LlamaServerDialect`; implement `Dialect::sampling`/`thinking`, reusing `standard_sampling`, for another compatible provider; refuse what cannot be sent; a non-compatible provider implements `ChatModel`), `tool_call_mode` (`Native`, or
 `PromptJson` for models without native tools; see [prompt-tools.md](prompt-tools.md)). `build()` returns
 `Result<_, ModelError>`. Constants `OLLAMA_URL`, `LLAMA_SERVER_URL`. Accessors `base_url()`,
 `model()`. `OpenAiCompatClient` is `Clone` and implements `ChatModel`, so hold it as

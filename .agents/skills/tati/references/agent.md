@@ -29,7 +29,7 @@ let mut stream = agent.run_stream("task", Context::new());    // inside a tokio 
 while let Some(event) = stream.next().await { /* AgentEvent */ }
 ```
 
-Other builder methods: `options(GenerationOptions)`, `response_format(..)`,
+Other builder methods: `response_format(..)` (sampling and thinking live on the client, see model-client),
 `cancel_policy(..)`, `cancel_message(..)`. `Agent` is stateless; `Context` holds `messages`
 (no system prompt), `usage` (running total) and `metadata`.
 

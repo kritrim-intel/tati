@@ -1285,3 +1285,50 @@ async fn hook_text_cannot_use_up_room_the_prompt_json_protocol_needs() {
     assert_eq!(response.finish_reason, FinishReason::ContextWindowExceeded);
     assert!(stub.requests().is_empty(), "nothing was sent");
 }
+
+#[tokio::test]
+async fn the_request_event_carries_the_clients_default_options_even_through_retry() {
+    use tati::model::{GenerationOptions, Thinking};
+
+    for wrap in [false, true] {
+        let stub = StubServer::start(vec![answer()]).await;
+        let client = OpenAiCompatClient::llama_server("m")
+            .base_url(stub.base_url())
+            .default_options(GenerationOptions {
+                temperature: Some(0.7),
+                top_k: Some(20),
+                thinking: Some(Thinking::Off),
+                ..Default::default()
+            })
+            .build()
+            .unwrap();
+        let model: Arc<dyn ChatModel> = if wrap {
+            Arc::new(Retry::builder(Arc::new(client)).build().unwrap())
+        } else {
+            Arc::new(client)
+        };
+        let log = new_log();
+        let agent = builder(model).hook(Rec::new("a", &log)).build().unwrap();
+
+        agent.run("go", Context::new()).await.unwrap();
+
+        let seen = events(&log)
+            .into_iter()
+            .find_map(|e| match e.kind {
+                HookKind::BeforeModelCall { request } => Some(request),
+                _ => None,
+            })
+            .unwrap();
+        let body = stub.requests()[0].body.clone();
+        assert_eq!(seen.options.temperature, Some(0.7), "retry wrapped: {wrap}");
+        assert_eq!(seen.options.top_k, Some(20));
+        assert_eq!(seen.options.thinking, Some(Thinking::Off));
+        // What the hook saw is what went on the wire.
+        assert_eq!(body["temperature"], 0.7);
+        assert_eq!(body["top_k"], 20);
+        assert_eq!(
+            body["chat_template_kwargs"],
+            json!({"enable_thinking": false})
+        );
+    }
+}

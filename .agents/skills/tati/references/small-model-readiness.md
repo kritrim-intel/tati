@@ -7,6 +7,7 @@ structured-output reliability.
 
 - Target models and the 32k floor
 - Bounded integer schemas
+- Sampling and thinking
 - The evaluation harness
 
 ## Target models and the 32k floor
@@ -24,6 +25,20 @@ with the window (`OLLAMA_CONTEXT_LENGTH=32768`, `llama-server --ctx-size 32768`)
 `format` is `uint8`..`uint64` or `int8`..`int64`. 64-bit types use their full range. Explicit
 `minimum`/`maximum`, exclusive bounds, and `allOf`/`anyOf`/`oneOf`/`not` suppress inference. For a custom range use
 `#[schemars(range(min = 1, max = 10))]`.
+
+## Sampling and thinking
+
+`GenerationOptions` has `temperature`, `top_p`, `top_k`, `min_p`, `presence_penalty`,
+`frequency_penalty`, `seed`, `max_tokens`, `stop` and `thinking: Option<bool>`; unset fields
+are not sent. Set client-wide defaults with `OpenAiCompatBuilder::default_options`; a request's own set fields (`ChatRequest::with_options`) win. Agents have no sampling options.
+`thinking: Option<Thinking>` (`Off`, `On`) is spelled by the client's `Dialect`: `OllamaDialect` uses
+`reasoning_effort` (`none`/`medium`), `LlamaServerDialect` uses `chat_template_kwargs.enable_thinking`,
+`GenericDialect` sends nothing and refuses. There are no low/medium/high levels (Qwen3.5 ignores
+them, measured on both backends) and no token budget. The presets set the dialect;
+`builder.dialect(..)` overrides. An inexpressible mode is `ModelError::InvalidRequest` before
+any call. `top_k` and `min_p` work
+on llama-server only. A set typed field owns its wire key: the same key in `extra` is
+`ModelError::InvalidRequest`. No model-specific defaults are bundled.
 
 ## The evaluation harness
 

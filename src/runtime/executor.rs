@@ -23,8 +23,8 @@ use crate::error::ModelError;
 use crate::memory::{MemoryEntry, Recall, render};
 use crate::message::{Message, ToolCall, Usage, call_note, reply_text};
 use crate::model::{
-    ChatModel, ChatRequest, ChatResponse, FinishReason, GenerationOptions, RequestObserver,
-    ResponseFormat, RetryControl, RetryEvent, RetryObserver, StreamAccumulator,
+    ChatModel, ChatRequest, ChatResponse, FinishReason, RequestObserver, ResponseFormat,
+    RetryControl, RetryEvent, RetryObserver, StreamAccumulator,
 };
 use crate::tool::{
     Approval, Claim, Limits, Reservation, ToolContext, ToolOutput, ToolSet, TreeLink, UsageSink,
@@ -55,7 +55,6 @@ pub(crate) struct LoopConfig {
     pub max_iterations: usize,
     pub finalize_on_exhaustion: bool,
     pub stop_at_tools: HashSet<String>,
-    pub options: GenerationOptions,
     pub response_format: Option<ResponseFormat>,
     pub cancel_policy: CancelPolicy,
     pub cancel_message: Option<String>,
@@ -695,7 +694,7 @@ impl Run {
             messages.push(Message::system(instructions));
         }
         messages.extend(history);
-        let mut request = ChatRequest::new(messages).with_options(self.config.options.clone());
+        let mut request = ChatRequest::new(messages);
         if !finalizing {
             request = request.with_tools(tools);
         }

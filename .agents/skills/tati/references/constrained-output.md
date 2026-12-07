@@ -45,8 +45,9 @@ back with `client.capabilities()`.
 
 Typed fields own `model`, `stream`, `stream_options`, `messages`, `tools`, `temperature`,
 `top_p`, `max_tokens`, `stop`, `seed`, `response_format`. An `extra` key with such a name is
-`ModelError::InvalidRequest`, never an overwrite. Other keys (`top_k`, `keep_alive`) pass
-through.
+`ModelError::InvalidRequest`, never an overwrite. `top_k`, `min_p`, `presence_penalty`, `frequency_penalty`, `chat_template_kwargs` and
+`reasoning_effort` are owned only while the matching typed option is set (thinking, via the dialect). Other keys
+(`keep_alive`) pass through.
 
 ## Errors
 

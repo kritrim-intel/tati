@@ -38,7 +38,7 @@ All continuity lives in the `Context` you pass in and get back (`tati::runtime::
 | `max_iterations(n)` | 10 | model calls per run, at least 1 |
 | `finalize_on_exhaustion(bool)` | off | reserve the last call for a tool-free answer |
 | `stop_at_tools([names])` | none | end the run when one of these succeeds; names must exist |
-| `options(GenerationOptions)`, `response_format(..)` | server default | applied to every model call |
+| `response_format(..)` | server default | applied to every model call. Sampling and thinking are not set here: put them on the client with `default_options` |
 | `cancel_policy(CancelPolicy)` | `Immediate` | see Cancellation |
 | `cancel_message(text)` | none | closing assistant message added when cancelled |
 | `tool_repair(policy)` | off | bounded corrective turns for malformed tool calls ([guide 09](09-tool-call-repair.md)) |

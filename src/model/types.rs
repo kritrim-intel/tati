@@ -38,6 +38,17 @@ pub enum ResponseFormat {
     },
 }
 
+/// How much a model should think before answering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum Thinking {
+    /// No thinking.
+    Off,
+    /// Thinking at the provider's default depth.
+    On,
+}
+
 /// Sampling and length controls. Unset fields use the server default.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct GenerationOptions {
@@ -56,6 +67,49 @@ pub struct GenerationOptions {
     /// Sampling seed for reproducible output.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seed: Option<u64>,
+    /// Sample only from the `k` most likely tokens. Honored by `llama-server`; Ollama's
+    /// OpenAI-compatible endpoint ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_k: Option<u32>,
+    /// Drop tokens whose probability is below this share of the best token's. Honored by
+    /// `llama-server`; Ollama's OpenAI-compatible endpoint ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_p: Option<f32>,
+    /// Penalty for tokens that already appeared, regardless of count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presence_penalty: Option<f32>,
+    /// Penalty that grows with how often a token already appeared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frequency_penalty: Option<f32>,
+    /// Thinking for models that support it, such as Qwen3.5. `None` leaves the server and
+    /// chat template default. How it is sent depends on the client's
+    /// [`Dialect`](super::Dialect); a mode the dialect cannot express is refused with
+    /// `ModelError::InvalidRequest`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<Thinking>,
+}
+
+impl GenerationOptions {
+    /// These options with every unset field filled from `defaults`. A field set here wins;
+    /// `stop` counts as set when non-empty.
+    pub fn over(&self, defaults: &GenerationOptions) -> GenerationOptions {
+        GenerationOptions {
+            temperature: self.temperature.or(defaults.temperature),
+            top_p: self.top_p.or(defaults.top_p),
+            max_tokens: self.max_tokens.or(defaults.max_tokens),
+            stop: if self.stop.is_empty() {
+                defaults.stop.clone()
+            } else {
+                self.stop.clone()
+            },
+            seed: self.seed.or(defaults.seed),
+            top_k: self.top_k.or(defaults.top_k),
+            min_p: self.min_p.or(defaults.min_p),
+            presence_penalty: self.presence_penalty.or(defaults.presence_penalty),
+            frequency_penalty: self.frequency_penalty.or(defaults.frequency_penalty),
+            thinking: self.thinking.or(defaults.thinking),
+        }
+    }
 }
 
 /// One request to a chat model.
@@ -72,12 +126,13 @@ pub struct ChatRequest {
     /// Sampling and length controls.
     #[serde(default)]
     pub options: GenerationOptions,
-    /// Provider-specific fields passed through untouched (for example `top_k` or a grammar).
+    /// Provider-specific fields passed through untouched (for example a grammar).
     ///
     /// Typed fields own their wire keys (`model`, `stream`, `stream_options`, `messages`,
     /// `tools`, `temperature`, `top_p`, `max_tokens`, `stop`, `seed`, `response_format`). A
     /// key colliding with one is rejected with `ModelError::InvalidRequest` when the request
-    /// is sent; it never overwrites a typed field.
+    /// is sent; it never overwrites a typed field. The optional sampling fields (`top_k`,
+    /// `min_p`, the penalties, `thinking`) own their keys only while set.
     #[serde(default)]
     pub extra: Map<String, Value>,
     /// Who watches `Retry` backoffs for this request. Not serialized and ignored by

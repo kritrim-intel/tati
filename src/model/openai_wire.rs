@@ -6,6 +6,7 @@ use std::collections::HashMap;
 
 use serde_json::{Map, Value, json};
 
+use super::dialect::Dialect;
 use super::stream::{BlockDelta, BlockStart, StreamEvent};
 use super::types::{ChatRequest, ChatResponse, FinishReason, ResponseFormat};
 use crate::error::ModelError;
@@ -32,6 +33,7 @@ pub(super) fn request_body(
     request: &ChatRequest,
     stream: bool,
     include_usage: bool,
+    dialect: &dyn Dialect,
 ) -> Result<Value, ModelError> {
     let mut body = Map::new();
     body.insert("model".into(), json!(model));
@@ -51,21 +53,9 @@ pub(super) fn request_body(
         });
         body.insert("tools".into(), Value::Array(tools.collect()));
     }
-    let o = &request.options;
-    if let Some(v) = o.temperature {
-        body.insert("temperature".into(), number(v));
-    }
-    if let Some(v) = o.top_p {
-        body.insert("top_p".into(), number(v));
-    }
-    if let Some(v) = o.max_tokens {
-        body.insert("max_tokens".into(), json!(v));
-    }
-    if !o.stop.is_empty() {
-        body.insert("stop".into(), json!(o.stop));
-    }
-    if let Some(v) = o.seed {
-        body.insert("seed".into(), json!(v));
+    dialect.sampling(&request.options, &mut body)?;
+    if let Some(mode) = request.options.thinking {
+        dialect.thinking(mode, &mut body)?;
     }
     match &request.response_format {
         None | Some(ResponseFormat::Text) => {}
@@ -97,15 +87,6 @@ pub(super) fn request_body(
         body.insert(k.clone(), v.clone());
     }
     Ok(Value::Object(body))
-}
-
-/// An `f32` as a JSON number without widening noise (`0.7` stays `0.7`).
-fn number(v: f32) -> Value {
-    v.to_string()
-        .parse::<f64>()
-        .ok()
-        .and_then(serde_json::Number::from_f64)
-        .map_or(Value::Null, Value::Number)
 }
 
 fn message_to_wire(message: &Message) -> Value {

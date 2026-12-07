@@ -9,8 +9,9 @@ use serde_json::json;
 use tati::error::ModelError;
 use tati::message::{Message, ToolCall, Usage};
 use tati::model::{
-    ChatModel, ChatRequest, ChatStream, FinishReason, GenerationOptions, OpenAiCompatClient,
-    ResponseFormat, StreamAccumulator, StreamEvent, ToolSpec,
+    ChatModel, ChatRequest, ChatStream, Dialect, FinishReason, GenerationOptions, GenericDialect,
+    LlamaServerDialect, OllamaDialect, OpenAiCompatClient, ResponseFormat, StreamAccumulator,
+    StreamEvent, Thinking, ToolSpec, standard_sampling,
 };
 
 use common::{StubReply, StubServer, chunk, completion};
@@ -123,6 +124,224 @@ async fn chat_posts_to_chat_completions_with_wire_format_messages() {
             "keep_alive": "5m",
         })
     );
+}
+
+async fn client_with(stub: &StubServer, dialect: impl Dialect + 'static) -> OpenAiCompatClient {
+    OpenAiCompatClient::builder(&stub.base_url(), "test-model")
+        .dialect(dialect)
+        .build()
+        .unwrap()
+}
+
+fn thinking(t: Thinking) -> ChatRequest {
+    ask("hi").with_options(GenerationOptions {
+        thinking: Some(t),
+        ..Default::default()
+    })
+}
+
+#[tokio::test]
+async fn sampling_fields_reach_the_wire() {
+    let stub =
+        StubServer::start(vec![StubReply::json(completion("m", "ok", "stop", (1, 1)))]).await;
+    let client = client_for(&stub).await;
+    client
+        .chat(ask("hi").with_options(GenerationOptions {
+            top_k: Some(20),
+            min_p: Some(0.0),
+            presence_penalty: Some(1.5),
+            frequency_penalty: Some(0.5),
+            ..Default::default()
+        }))
+        .await
+        .unwrap();
+    let b = &stub.requests()[0].body;
+    assert_eq!(b["top_k"], 20);
+    assert_eq!(b["min_p"], 0.0);
+    assert_eq!(b["presence_penalty"], 1.5);
+    assert_eq!(b["frequency_penalty"], 0.5);
+}
+
+#[tokio::test]
+async fn client_default_options_apply_and_a_request_field_wins() {
+    let stub = StubServer::start(vec![
+        StubReply::json(completion("m", "ok", "stop", (1, 1))),
+        StubReply::json(completion("m", "ok", "stop", (1, 1))),
+        StubReply::sse(vec![chunk("m", json!({"content": "ok"}), Some("stop"))]),
+    ])
+    .await;
+    let client = OpenAiCompatClient::llama_server("test-model")
+        .base_url(stub.base_url())
+        .default_options(GenerationOptions {
+            temperature: Some(0.7),
+            top_k: Some(20),
+            stop: vec!["END".into()],
+            thinking: Some(Thinking::Off),
+            ..Default::default()
+        })
+        .build()
+        .unwrap();
+
+    client.chat(ask("hi")).await.unwrap();
+    client
+        .chat(ask("hi").with_options(GenerationOptions {
+            temperature: Some(0.1),
+            stop: vec!["STOP".into()],
+            thinking: Some(Thinking::On),
+            ..Default::default()
+        }))
+        .await
+        .unwrap();
+    collect(client.chat_stream(ask("hi")).await.unwrap()).await;
+
+    let reqs = stub.requests();
+    let (a, b, c) = (&reqs[0].body, &reqs[1].body, &reqs[2].body);
+    assert_eq!(a["temperature"], 0.7);
+    assert_eq!(a["top_k"], 20);
+    assert_eq!(a["stop"], json!(["END"]));
+    assert_eq!(a["chat_template_kwargs"], json!({"enable_thinking": false}));
+    // The request's own fields win; unset ones still come from the client.
+    assert_eq!(b["temperature"], 0.1);
+    assert_eq!(b["top_k"], 20);
+    assert_eq!(b["stop"], json!(["STOP"]));
+    assert_eq!(b["chat_template_kwargs"], json!({"enable_thinking": true}));
+    // Streaming uses the same defaults.
+    assert_eq!(c["temperature"], 0.7);
+}
+
+/// The body one request puts on the wire through `dialect`.
+async fn body_for(dialect: impl Dialect + 'static, request: ChatRequest) -> serde_json::Value {
+    let stub =
+        StubServer::start(vec![StubReply::json(completion("m", "ok", "stop", (1, 1)))]).await;
+    let client = client_with(&stub, dialect).await;
+    client.chat(request).await.unwrap();
+    stub.requests()[0].body.clone()
+}
+
+#[tokio::test]
+async fn each_dialect_spells_thinking_its_own_way() {
+    for (mode, effort, enabled) in [
+        (Thinking::Off, "none", false),
+        (Thinking::On, "medium", true),
+    ] {
+        let ollama = body_for(OllamaDialect, thinking(mode)).await;
+        assert_eq!(ollama["reasoning_effort"], effort);
+        assert!(ollama.get("chat_template_kwargs").is_none());
+
+        let llama = body_for(LlamaServerDialect, thinking(mode)).await;
+        assert_eq!(
+            llama["chat_template_kwargs"],
+            json!({"enable_thinking": enabled})
+        );
+        assert!(llama.get("reasoning_effort").is_none());
+    }
+}
+
+#[tokio::test]
+async fn the_generic_dialect_refuses_thinking_before_the_network() {
+    for mode in [Thinking::Off, Thinking::On] {
+        let stub = StubServer::start(vec![]).await;
+        let client = client_with(&stub, GenericDialect).await;
+        let err = client.chat(thinking(mode)).await.unwrap_err();
+        assert!(
+            matches!(err, ModelError::InvalidRequest(_)),
+            "{mode:?}: {err:?}"
+        );
+        assert!(stub.requests().is_empty());
+    }
+}
+
+/// A provider tati does not ship: it renames one field and refuses another.
+#[derive(Debug)]
+struct StrictProvider;
+
+impl Dialect for StrictProvider {
+    fn sampling(
+        &self,
+        options: &GenerationOptions,
+        body: &mut serde_json::Map<String, serde_json::Value>,
+    ) -> Result<(), ModelError> {
+        if options.temperature.is_some() {
+            return Err(ModelError::InvalidRequest("no temperature".into()));
+        }
+        standard_sampling(options, body);
+        if let Some(limit) = body.remove("max_tokens") {
+            body.insert("max_completion_tokens".into(), limit);
+        }
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_caller_can_add_a_provider_dialect_without_changing_tati() {
+    let options = |temperature| {
+        ask("hi").with_options(GenerationOptions {
+            temperature,
+            max_tokens: Some(64),
+            top_p: Some(0.9),
+            ..Default::default()
+        })
+    };
+
+    let body = body_for(StrictProvider, options(None)).await;
+    assert_eq!(body["max_completion_tokens"], 64);
+    assert!(body.get("max_tokens").is_none());
+    assert_eq!(body["top_p"], 0.9);
+
+    let stub = StubServer::start(vec![]).await;
+    let client = client_with(&stub, StrictProvider).await;
+    let err = client.chat(options(Some(0.5))).await.unwrap_err();
+    assert!(matches!(err, ModelError::InvalidRequest(_)), "{err:?}");
+    assert!(stub.requests().is_empty());
+}
+
+#[tokio::test]
+async fn presets_choose_their_dialect() {
+    let stub =
+        StubServer::start(vec![StubReply::json(completion("m", "ok", "stop", (1, 1)))]).await;
+    let client = OpenAiCompatClient::llama_server("m")
+        .base_url(stub.base_url())
+        .build()
+        .unwrap();
+    client.chat(thinking(Thinking::Off)).await.unwrap();
+    assert_eq!(
+        stub.requests()[0].body["chat_template_kwargs"],
+        json!({"enable_thinking": false})
+    );
+}
+
+#[tokio::test]
+async fn unset_sampling_fields_and_thinking_stay_off_the_wire() {
+    let stub =
+        StubServer::start(vec![StubReply::json(completion("m", "ok", "stop", (1, 1)))]).await;
+    let client = client_for(&stub).await;
+    client.chat(ask("hi")).await.unwrap();
+    let body = &stub.requests()[0].body;
+    for key in [
+        "top_k",
+        "min_p",
+        "presence_penalty",
+        "frequency_penalty",
+        "chat_template_kwargs",
+        "reasoning_effort",
+    ] {
+        assert!(body.get(key).is_none(), "{key} leaked");
+    }
+}
+
+#[tokio::test]
+async fn extra_cannot_override_a_set_sampling_field() {
+    let stub = StubServer::start(vec![]).await;
+    let client = client_for(&stub).await;
+    let request = ask("hi")
+        .with_options(GenerationOptions {
+            top_k: Some(20),
+            ..Default::default()
+        })
+        .with_extra("top_k", json!(40));
+    let err = client.chat(request).await.unwrap_err();
+    assert!(matches!(err, ModelError::InvalidRequest(_)), "{err:?}");
+    assert!(stub.requests().is_empty());
 }
 
 #[tokio::test]
@@ -886,6 +1105,24 @@ async fn live_checks(client: OpenAiCompatClient) {
         streamed.usage.input_tokens > 0,
         "stream usage: {streamed:?}"
     );
+
+    // Thinking off must produce no reasoning, on the same prompt, on either backend.
+    let quiet = ChatRequest::new(vec![Message::user("What is 17*3? Answer with the number.")])
+        .with_options(GenerationOptions {
+            max_tokens: Some(700),
+            temperature: Some(0.0),
+            thinking: Some(Thinking::Off),
+            ..Default::default()
+        });
+    let resp = client.chat(quiet).await.unwrap();
+    let Message::Assistant {
+        content, reasoning, ..
+    } = &resp.message
+    else {
+        panic!("expected an assistant message: {resp:?}");
+    };
+    assert!(reasoning.is_none(), "thinking off still reasoned: {resp:?}");
+    assert!(content.contains("51"), "answer: {content:?}");
 }
 
 #[tokio::test]

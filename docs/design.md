@@ -178,7 +178,7 @@ pub struct ChatRequest {
     pub messages: Vec<Message>,
     pub tools: Vec<ToolSpec>,
     pub response_format: Option<ResponseFormat>,   // JSON schema for structured output
-    pub options: GenerationOptions,                // temperature, max_tokens, top_p, ...
+    pub options: GenerationOptions,                // temperature, top_p, top_k, min_p, penalties, thinking, ...
 }
 
 pub struct ChatResponse {
@@ -193,6 +193,11 @@ pub struct ChatResponse {
 
 `ChatRequest` replaces agentbyte's `**kwargs` plus `config` dict with typed fields.
 Unknown provider-specific options go in a `extra: serde_json::Map` passed through.
+Client-wide sampling and thinking defaults are set with `OpenAiCompatBuilder::default_options`,
+as in agentbyte and Strands; a request's own set fields override them. Agents carry no sampling
+options. The `Dialect` trait on the client spells generation options for OpenAI-compatible
+servers and can be implemented by callers; a provider with another wire format implements
+`ChatModel`. See [the provider plan](roadmap/providers-plan.md).
 
 **One OpenAI-compatible client.**
 

@@ -18,6 +18,7 @@ pub type ChatStream = Pin<Box<dyn Stream<Item = Result<StreamEvent, ModelError>>
 /// What kind of content block is starting.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum BlockStart {
     /// Answer text.
     Text,
@@ -35,6 +36,7 @@ pub enum BlockStart {
 /// An incremental piece of a content block.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "text", rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum BlockDelta {
     /// More answer text.
     Text(String),

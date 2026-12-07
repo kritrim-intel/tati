@@ -38,6 +38,10 @@ qualification critical path. M4.4 splits in two. M4.5 last.
 - `ModelCapabilities` is only a caller-declared response-format gate. Add generation and
   backend profiles: temperature, top-p, top-k, min-p, penalties, seed, thinking on or off.
   Verify each is honored on both backends and expose them through the agent path.
+- Status: typed `top_k`, `min_p`, penalties and `thinking` are in `GenerationOptions` and
+  verified on the wire, and live on Qwen3.5 4B (Ollama and llama-server: thinking off returns no
+  reasoning). Not done: streamed fixtures, 9B vs 4B two-tools gap, nested-delegation and
+  budget evals, inline thinking text below.
 - Inline thinking text is forwarded as answer text. Keep reasoning out of PromptJson and verdict
   parsing.
 - Agents always use `chat_stream`. Capture sanitized SSE fixtures from both backends: interleaved
@@ -76,6 +80,9 @@ Split in two.
 - Add public repository metadata, a CHANGELOG, Strands Apache-2.0 notice if material was copied,
   and check MIT ownership and provenance.
 - Decide what history is published (squash to a clean root or keep).
+
+OpenAI and Anthropic are planned, not part of this milestone: see
+[providers-plan.md](providers-plan.md). Its reasoning-replay decision is due before M4.5.
 
 ## Out of scope
 

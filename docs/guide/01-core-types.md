@@ -83,7 +83,7 @@ That is the point: tests swap in a fake, and retry or logging wrappers implement
 
 `ChatRequest` carries `messages`, `tools: Vec<ToolSpec>`, a typed `response_format`
 (`Text`, `JsonObject`, `JsonSchema`), typed `GenerationOptions` (temperature, top_p,
-max_tokens, stop, seed) and an `extra` map of provider-specific fields passed through
+max_tokens, stop, seed, top_k, min_p, penalties, thinking) and an `extra` map of provider-specific fields passed through
 untouched. `ChatResponse` has the assistant `message`, `usage`, `model` and `finish_reason`.
 
 ### FinishReason

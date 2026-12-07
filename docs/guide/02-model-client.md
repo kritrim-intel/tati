@@ -24,7 +24,7 @@ let reply = client.chat(ChatRequest::new(vec![Message::user("hi")])).await?;
 
 All three return an `OpenAiCompatBuilder`. A preset only picks the default URL; there is no
 provider-specific type. The builder methods are `base_url`, `api_key`, `api_key_env`,
-`timeout`, `http_client` and `tool_call_mode`, then `build()`, which returns
+`timeout`, `http_client`, `tool_call_mode`, `default_options` and `dialect`, then `build()`, which returns
 `Result<_, ModelError>` and rejects an empty model or URL up front.
 
 - **API key.** Local servers need none. For others use `api_key_env("MY_VAR")`, which reads
@@ -38,6 +38,19 @@ provider-specific type. The builder methods are `base_url`, `api_key`, `api_key_
   replies carry native `tool_calls`) or `ToolCallMode::PromptJson` for models whose template
   has no tool support: tools move into the prompt and calls are decoded from a JSON envelope.
   See [08-prompt-tool-protocol.md](08-prompt-tool-protocol.md).
+- **`default_options`.** Sampling and thinking defaults for every request this client sends
+  (`temperature`, `top_p`, `top_k`, `min_p`, penalties, `seed`, `max_tokens`, `stop`,
+  `thinking`). A field set on a request's own `GenerationOptions` wins; unset fields use the
+  client's. Agents set no sampling of their own, so give a specialist that needs different
+  settings its own client. Hooks see the merged options in `BeforeModelCall`, so a recorder
+  captures what was really sent. See [11-small-model-readiness.md](11-small-model-readiness.md).
+- **Example.** `examples/client_config.rs` configures a client once and uses it directly, with
+  no agent: defaults, a per-request override, the merged request, and streaming.
+- **`dialect`.** How generation options are spelled and which are refused. The presets set
+  `OllamaDialect` and `LlamaServerDialect`; `builder` uses `GenericDialect`. For another
+  OpenAI-compatible provider implement the `Dialect` trait (`sampling`, `thinking`) and pass it
+  in. A provider with a different wire format implements `ChatModel` instead. See the
+  [provider plan](../roadmap/providers-plan.md).
 
 ## One place for the wire format
 

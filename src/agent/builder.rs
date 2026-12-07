@@ -7,7 +7,7 @@ use thiserror::Error;
 
 use super::Agent;
 use crate::memory::{Memory, Recall, RecallPolicy};
-use crate::model::{ChatModel, GenerationOptions, ResponseFormat};
+use crate::model::{ChatModel, ResponseFormat};
 use crate::runtime::{
     CancelPolicy, ContextBudget, ContextPolicy, Hook, LoopConfig, ToolRepairPolicy,
 };
@@ -66,7 +66,6 @@ pub struct AgentBuilder {
     max_iterations: usize,
     finalize_on_exhaustion: bool,
     stop_at_tools: Vec<String>,
-    options: GenerationOptions,
     response_format: Option<ResponseFormat>,
     cancel_policy: CancelPolicy,
     cancel_message: Option<String>,
@@ -87,7 +86,6 @@ impl AgentBuilder {
             max_iterations: 10,
             finalize_on_exhaustion: false,
             stop_at_tools: Vec::new(),
-            options: GenerationOptions::default(),
             response_format: None,
             cancel_policy: CancelPolicy::default(),
             cancel_message: None,
@@ -138,12 +136,6 @@ impl AgentBuilder {
     /// be a registered tool.
     pub fn stop_at_tools<S: Into<String>>(mut self, names: impl IntoIterator<Item = S>) -> Self {
         self.stop_at_tools = names.into_iter().map(Into::into).collect();
-        self
-    }
-
-    /// Sampling and length controls for every model call.
-    pub fn options(mut self, options: GenerationOptions) -> Self {
-        self.options = options;
         self
     }
 
@@ -255,7 +247,6 @@ impl AgentBuilder {
                 max_iterations: self.max_iterations,
                 finalize_on_exhaustion: self.finalize_on_exhaustion,
                 stop_at_tools: self.stop_at_tools.into_iter().collect::<HashSet<_>>(),
-                options: self.options,
                 response_format: self.response_format,
                 cancel_policy: self.cancel_policy,
                 cancel_message: self.cancel_message,

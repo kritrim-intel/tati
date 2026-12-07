@@ -1,6 +1,7 @@
 //! Model layer: the [`ChatModel`] trait and its request, response and stream types.
 
 mod capabilities;
+mod dialect;
 mod openai;
 mod openai_wire;
 mod prompt_tools;
@@ -12,6 +13,7 @@ mod types;
 use async_trait::async_trait;
 
 pub use capabilities::ModelCapabilities;
+pub use dialect::{Dialect, GenericDialect, LlamaServerDialect, OllamaDialect, standard_sampling};
 pub use openai::{
     LLAMA_SERVER_URL, OLLAMA_URL, OpenAiCompatBuilder, OpenAiCompatClient, ToolCallMode,
 };
@@ -25,7 +27,7 @@ pub use stream::{
     response_to_events,
 };
 pub use types::{
-    ChatRequest, ChatResponse, FinishReason, GenerationOptions, ResponseFormat, ToolSpec,
+    ChatRequest, ChatResponse, FinishReason, GenerationOptions, ResponseFormat, Thinking, ToolSpec,
 };
 
 use crate::error::ModelError;
@@ -41,7 +43,9 @@ pub trait ChatModel: Send + Sync {
     /// carries tools in the prompt returns the request with the protocol text added and the
     /// native tools removed. The agent loop shows this view to hooks and counts it against
     /// the context budget; the request actually sent is unchanged. The default is the request
-    /// itself; a wrapper forwards to the model it wraps.
+    /// itself; a wrapper forwards to the model it wraps. That includes anything the model adds
+    /// on its own, such as client default options, so a wrapper that does not forward hides
+    /// them from hooks.
     fn wire_request(&self, request: &ChatRequest) -> Result<ChatRequest, ModelError> {
         Ok(request.clone())
     }

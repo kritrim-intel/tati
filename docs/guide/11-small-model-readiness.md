@@ -39,6 +39,46 @@ inferred when the schema also uses `allOf`, `anyOf`, `oneOf` or `not`, since the
 bound the value there. Bounds you declare yourself are never overridden; for a tighter range
 use `#[schemars(range(min = 1, max = 10))]`.
 
+## Sampling and thinking
+
+Qwen3.5 recommends specific sampling values and thinks by default. `GenerationOptions` carries
+them as typed fields: `temperature`, `top_p`, `top_k`, `min_p`, `presence_penalty`,
+`frequency_penalty`, `seed` and `thinking`. Unset fields are not sent.
+
+```rust
+let client = OpenAiCompatClient::llama_server("qwen3.5-4b")
+    .default_options(GenerationOptions {
+        temperature: Some(0.7),
+        top_p: Some(0.8),
+        top_k: Some(20),
+        presence_penalty: Some(1.5),
+        thinking: Some(Thinking::Off),
+        ..Default::default()
+    })
+    .build()?;
+let agent = Agent::builder("assistant", client).instructions("...").build()?;
+```
+
+Set them on the client, as agentbyte and Strands do; a field on a request's own options
+overrides the client's. `thinking` is a `Thinking`: `Off` or `On`. Providers spell it differently, so the client has a
+`Dialect` (a trait), set by the preset:
+
+| Dialect | `Off` / `On` |
+|---|---|
+| `OllamaDialect` (`OpenAiCompatClient::ollama`) | `reasoning_effort` `none` / `medium` |
+| `LlamaServerDialect` (`llama_server`) | `chat_template_kwargs.enable_thinking` |
+| `GenericDialect` (`builder`) | refused |
+
+There are no `low`/`medium`/`high` levels and no token budget: on Qwen3.5 4B (same prompt,
+temperature 0, 3 runs) all three levels gave identical reasoning on both Ollama and
+llama-server, and a budget exists only on llama-server and depends on the model's template.
+`Off` removed reasoning on both. A mode the dialect cannot express fails with
+`ModelError::InvalidRequest` before any network call. Set the dialect with
+`builder.dialect(..)`. `top_k` and `min_p` are
+honored by llama-server, and Ollama's OpenAI-compatible endpoint ignores them. Tati does not
+bundle model-specific values: pick them for your model. A typed field owns its wire key while
+set, so the same key in `extra` is rejected. Runnable: `examples/sampling_profile.rs`.
+
 ## The evaluation harness
 
 `examples/small_model_eval.rs` runs a fixed set of tasks N times per configuration and prints

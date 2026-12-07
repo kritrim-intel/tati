@@ -3,6 +3,7 @@
 
 use std::fmt;
 use std::future::poll_fn;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
@@ -11,12 +12,13 @@ use serde_json::Value;
 
 use super::ChatModel;
 use super::capabilities::ModelCapabilities;
+use super::dialect::{Dialect, GenericDialect, LlamaServerDialect, OllamaDialect};
 use super::openai_wire::{ChunkTranslator, SseDecoder, parse_response, request_body};
 use super::prompt_tools;
 use super::stream::{
     ChannelStream, ChatStream, EventSender, StreamAccumulator, StreamEvent, response_to_events,
 };
-use super::types::{ChatRequest, ChatResponse};
+use super::types::{ChatRequest, ChatResponse, GenerationOptions};
 use crate::error::ModelError;
 use crate::message::Usage;
 
@@ -55,6 +57,8 @@ pub struct OpenAiCompatBuilder {
     tool_call_mode: ToolCallMode,
     stream_usage: bool,
     capabilities: ModelCapabilities,
+    dialect: Arc<dyn Dialect>,
+    defaults: GenerationOptions,
 }
 
 impl OpenAiCompatBuilder {
@@ -69,6 +73,8 @@ impl OpenAiCompatBuilder {
             tool_call_mode: ToolCallMode::default(),
             stream_usage: true,
             capabilities: ModelCapabilities::default(),
+            dialect: Arc::new(GenericDialect),
+            defaults: GenerationOptions::default(),
         }
     }
 
@@ -126,6 +132,21 @@ impl OpenAiCompatBuilder {
         self
     }
 
+    /// Default sampling and thinking options for every request. A field set on a request's
+    /// own options wins; unset fields use these. Default: none (server defaults).
+    pub fn default_options(mut self, options: GenerationOptions) -> Self {
+        self.defaults = options;
+        self
+    }
+
+    /// Choose how provider-specific fields such as thinking are spelled. The Ollama and
+    /// llama-server presets set this; default [`GenericDialect`]. Pass your own
+    /// [`Dialect`] for another compatible provider.
+    pub fn dialect(mut self, dialect: impl Dialect + 'static) -> Self {
+        self.dialect = Arc::new(dialect);
+        self
+    }
+
     /// Validate and build the client.
     pub fn build(self) -> Result<OpenAiCompatClient, ModelError> {
         if self.base_url.trim().is_empty() {
@@ -153,6 +174,8 @@ impl OpenAiCompatBuilder {
             tool_call_mode: self.tool_call_mode,
             stream_usage: self.stream_usage,
             capabilities: self.capabilities,
+            dialect: self.dialect,
+            defaults: self.defaults,
         })
     }
 }
@@ -168,6 +191,8 @@ pub struct OpenAiCompatClient {
     tool_call_mode: ToolCallMode,
     stream_usage: bool,
     capabilities: ModelCapabilities,
+    dialect: Arc<dyn Dialect>,
+    defaults: GenerationOptions,
 }
 
 impl fmt::Debug for OpenAiCompatClient {
@@ -189,12 +214,12 @@ impl OpenAiCompatClient {
 
     /// Preset for Ollama at [`OLLAMA_URL`].
     pub fn ollama(model: &str) -> OpenAiCompatBuilder {
-        OpenAiCompatBuilder::new(OLLAMA_URL, model)
+        OpenAiCompatBuilder::new(OLLAMA_URL, model).dialect(OllamaDialect)
     }
 
     /// Preset for `llama-server` at [`LLAMA_SERVER_URL`].
     pub fn llama_server(model: &str) -> OpenAiCompatBuilder {
-        OpenAiCompatBuilder::new(LLAMA_SERVER_URL, model)
+        OpenAiCompatBuilder::new(LLAMA_SERVER_URL, model).dialect(LlamaServerDialect)
     }
 
     /// The base URL requests go to, without a trailing slash.
@@ -214,12 +239,20 @@ impl OpenAiCompatClient {
 
     fn body(&self, request: &ChatRequest, stream: bool) -> Result<Value, ModelError> {
         self.capabilities.check(request)?;
-        request_body(&self.model, request, stream, stream && self.stream_usage)
+        request_body(
+            &self.model,
+            request,
+            stream,
+            stream && self.stream_usage,
+            self.dialect.as_ref(),
+        )
     }
 
     /// The request as it goes on the wire, and whether the reply is a prompt-JSON envelope
     /// that must be decoded (only when tools were offered).
-    fn prepare(&self, request: ChatRequest) -> Result<(ChatRequest, bool), ModelError> {
+    fn prepare(&self, mut request: ChatRequest) -> Result<(ChatRequest, bool), ModelError> {
+        // The client's defaults are part of the request as sent, so hooks see them too.
+        request.options = request.options.over(&self.defaults);
         match self.tool_call_mode {
             ToolCallMode::PromptJson => {
                 let decode = !request.tools.is_empty();
