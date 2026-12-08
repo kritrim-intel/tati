@@ -11,7 +11,8 @@ use super::stream::{BlockDelta, BlockStart, StreamEvent};
 use super::types::{ChatRequest, ChatResponse, FinishReason, ResponseFormat, ToolChoice};
 use crate::error::ModelError;
 use crate::message::{
-    ContentBlock, ImageSource, Message, ToolCall, Usage, call_note, reply_text, result_text,
+    ContentBlock, ImageSource, Message, ToolCall, Usage, call_note, current_turn_start, reply_text,
+    result_text,
 };
 
 /// Wire keys owned by typed fields (set or not), which `extra` may never use.
@@ -43,7 +44,8 @@ pub(super) fn request_body(
     if include_usage {
         body.insert("stream_options".into(), json!({"include_usage": true}));
     }
-    body.insert("messages".into(), messages_to_wire(&request.messages)?);
+    let messages = messages_to_wire(&request.messages, dialect)?;
+    body.insert("messages".into(), messages);
     if !request.tools.is_empty() {
         let tools = request.tools.iter().map(|t| {
             json!({"type": "function", "function": {
@@ -108,14 +110,25 @@ fn forced_choice(request: &ChatRequest) -> Result<Option<&ToolChoice>, ModelErro
 
 /// The `messages` array. A `tool` message holds only text, so the images of a batch of
 /// results follow it in one user message, after the last `tool` message of the batch.
-fn messages_to_wire(messages: &[Message]) -> Result<Value, ModelError> {
+fn messages_to_wire(messages: &[Message], dialect: &dyn Dialect) -> Result<Value, ModelError> {
     let mut wire = Vec::with_capacity(messages.len());
     let mut images = Vec::new();
-    for message in messages {
+    let current = current_turn_start(messages);
+    for (i, message) in messages.iter().enumerate() {
         if !matches!(message, Message::Tool { .. }) {
             flush_images(&mut wire, &mut images);
         }
-        wire.push(message_to_wire(message, &mut images)?);
+        let mut out = message_to_wire(message, &mut images)?;
+        if i >= current
+            && let Message::Assistant {
+                reasoning: Some(reasoning),
+                ..
+            } = message
+            && let Some(out) = out.as_object_mut()
+        {
+            dialect.reasoning(reasoning, out);
+        }
+        wire.push(out);
     }
     flush_images(&mut wire, &mut images);
     Ok(Value::Array(wire))

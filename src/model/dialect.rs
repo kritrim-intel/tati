@@ -30,6 +30,12 @@ pub trait Dialect: fmt::Debug + Send + Sync {
         Ok(())
     }
 
+    /// Write the `reasoning` a model gave with an assistant turn into that turn's wire
+    /// `message`. Called only for the turns after the latest user message, the ones a model
+    /// still working through its tools needs to see again. The default writes nothing, since a
+    /// server may reject a field it does not know.
+    fn reasoning(&self, _reasoning: &str, _message: &mut Map<String, Value>) {}
+
     /// Write the fields for `thinking` into `body`. The default refuses every mode.
     fn thinking(&self, mode: Thinking, _body: &mut Map<String, Value>) -> Result<(), ModelError> {
         Err(ModelError::InvalidRequest(format!(
@@ -77,6 +83,10 @@ impl Dialect for GenericDialect {}
 pub struct OllamaDialect;
 
 impl Dialect for OllamaDialect {
+    fn reasoning(&self, reasoning: &str, message: &mut Map<String, Value>) {
+        message.insert("reasoning".into(), json!(reasoning));
+    }
+
     fn thinking(&self, mode: Thinking, body: &mut Map<String, Value>) -> Result<(), ModelError> {
         let effort = match mode {
             Thinking::Off => "none",
@@ -95,6 +105,10 @@ impl Dialect for OllamaDialect {
 pub struct LlamaServerDialect;
 
 impl Dialect for LlamaServerDialect {
+    fn reasoning(&self, reasoning: &str, message: &mut Map<String, Value>) {
+        message.insert("reasoning_content".into(), json!(reasoning));
+    }
+
     fn thinking(&self, mode: Thinking, body: &mut Map<String, Value>) -> Result<(), ModelError> {
         let on = match mode {
             Thinking::Off => false,

@@ -313,6 +313,16 @@ impl ChatModel for OpenAiCompatClient {
         self.prepare(request.clone()).map(|(wire, _)| wire)
     }
 
+    fn sends_reasoning(&self) -> bool {
+        // The prompt protocol rewrites the history without it.
+        if matches!(self.tool_call_mode, ToolCallMode::PromptJson) {
+            return false;
+        }
+        let mut probe = serde_json::Map::new();
+        self.dialect.reasoning("probe", &mut probe);
+        !probe.is_empty()
+    }
+
     async fn chat(&self, request: ChatRequest) -> Result<ChatResponse, ModelError> {
         let (request, decode) = self.prepare(request)?;
         let response = self.raw_chat(&request).await?;

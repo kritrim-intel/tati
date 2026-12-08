@@ -49,7 +49,7 @@ provider-specific type. The builder methods are `base_url`, `api_key`, `api_key_
 - **`dialect`.** How generation options are spelled and which settings are refused. The presets set
   `OllamaDialect` and `LlamaServerDialect`; `builder` uses `GenericDialect`. For another
   OpenAI-compatible provider implement the `Dialect` trait (`sampling`, `thinking`,
-  `tool_choice`) and pass it in. A provider with a different wire format implements `ChatModel` instead. See the
+  `tool_choice`, `reasoning`) and pass it in. A provider with a different wire format implements `ChatModel` instead. See the
   [provider plan](../roadmap/providers-plan.md).
 
 ## Tool choice
@@ -111,6 +111,17 @@ JSON is a `ModelError::Decode`. A missing tool-call id is generated (`call_0`, .
 reads `prompt_tokens`, `completion_tokens` and `prompt_tokens_details.cached_tokens`.
 `finish_reason` maps through `FinishReason::from_provider`; some servers say `stop` while
 returning tool calls, so tool calls present with `stop` is reported as `ToolUse`.
+
+### Reasoning goes back during a tool loop
+
+A thinking model that does not see its own earlier reasoning between tool calls tends to start
+the task again and repeat calls. So `OllamaDialect` (as `reasoning`) and `LlamaServerDialect`
+(as `reasoning_content`) send it back with the assistant turns that follow the latest user
+message. Older reasoning is not sent, and the context budget counts only what is sent. A
+`ChatModel` of your own says whether it sends any through `sends_reasoning` (the default says
+yes), and a wrapper forwards that method.
+`GenericDialect` sends none, because an unknown server may reject the field: pick the dialect
+that matches your server. `ToolCallMode::PromptJson` sends none either.
 
 ## Errors
 

@@ -94,6 +94,17 @@ impl ToolSet {
         if tool.description().trim().is_empty() {
             return Err(ToolSetError::EmptyDescription(name));
         }
+        self.check_free(&name)?;
+        let mut spec = tool.spec();
+        // Dispatch goes by the registered name, so that is the one the model is told.
+        spec.name.clone_from(&name);
+        self.insert(name, Entry { tool, spec });
+        Ok(self)
+    }
+
+    /// Reject a name that is taken, or too close to one that is.
+    fn check_free(&self, name: &str) -> Result<(), ToolSetError> {
+        let name = name.to_owned();
         if self.index.contains_key(&name) {
             return Err(ToolSetError::Duplicate(name));
         }
@@ -102,12 +113,23 @@ impl ToolSet {
             let existing = existing.to_owned();
             return Err(ToolSetError::Ambiguous { name, existing });
         }
-        let mut spec = tool.spec();
-        // Dispatch goes by the registered name, so that is the one the model is told.
-        spec.name.clone_from(&name);
+        Ok(())
+    }
+
+    fn insert(&mut self, name: String, entry: Entry) {
         self.index.insert(name, self.entries.len());
-        self.entries.push(Entry { tool, spec });
-        Ok(self)
+        self.entries.push(entry);
+    }
+
+    /// Add every tool of `other`, or none if a name is taken. Calls no method of any tool.
+    pub(super) fn merge(&mut self, other: ToolSet) -> Result<(), ToolSetError> {
+        for entry in &other.entries {
+            self.check_free(&entry.spec.name)?;
+        }
+        for entry in other.entries {
+            self.insert(entry.spec.name.clone(), entry);
+        }
+        Ok(())
     }
 
     /// Add every tool of `source`, or none if one is rejected.

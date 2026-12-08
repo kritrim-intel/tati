@@ -1,5 +1,6 @@
 //! [`AgentTool`]: an agent exposed as a tool another agent can call.
 
+use std::cell::RefCell;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -38,6 +39,32 @@ struct TaskArgs {
     /// What the specialist agent should do, with everything it needs to know: it sees
     /// nothing else of the conversation.
     task: String,
+}
+
+thread_local! {
+    /// The tool lists the current search for delegation limits is inside.
+    static VISITING: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Marks one tool list as being searched until dropped.
+struct Visit;
+
+impl Visit {
+    /// `None` when the search is already inside `list`.
+    fn enter(list: usize) -> Option<Self> {
+        VISITING.with_borrow_mut(|visiting| {
+            (!visiting.contains(&list)).then(|| {
+                visiting.push(list);
+                Self
+            })
+        })
+    }
+}
+
+impl Drop for Visit {
+    fn drop(&mut self) {
+        VISITING.with_borrow_mut(Vec::pop);
+    }
 }
 
 /// An [`Agent`](super::Agent) exposed as a [`Tool`]. Create it with
@@ -319,7 +346,11 @@ impl Tool for AgentTool {
     }
 
     fn delegation_limits(&self) -> Option<(usize, usize)> {
-        self.config.tools.snapshot().delegation_limits()
+        let tools = self.config.tools.snapshot();
+        // An agent can hold itself as a tool, directly or through others: look at each tool
+        // list once on the way down.
+        let _entered = Visit::enter(Arc::as_ptr(&tools) as usize)?;
+        tools.delegation_limits()
     }
 
     async fn call(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {

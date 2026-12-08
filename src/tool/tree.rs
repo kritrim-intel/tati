@@ -124,6 +124,12 @@ impl TreeLink {
         inner.bind(limits);
     }
 
+    /// The bound limits as `(max_depth, max_turns)`.
+    pub(crate) fn limits(&self) -> Option<(usize, usize)> {
+        let limits = self.tree.lock().limits;
+        limits.map(|l| (l.max_depth, l.max_turns))
+    }
+
     /// Claim this run's next model turn, atomically against the live balance (its grant
     /// minus what it took, what its running children hold and what finished ones used).
     pub(crate) fn claim_turn(&self) -> Claim {

@@ -64,12 +64,18 @@ impl LiveTools {
 
     /// Add every tool of `source`, or none if one is rejected.
     pub fn add(&self, source: &impl ToolSource) -> Result<(), ToolSetError> {
-        self.update(|tools| tools.add_source(source))
+        // The source and its tools are asked before the list is locked, so they may look at
+        // the list themselves.
+        let mut new = ToolSet::new();
+        new.add_source(source)?;
+        self.update(|tools| tools.merge(new))
     }
 
     /// Add one tool.
     pub fn add_tool(&self, tool: impl Tool + 'static) -> Result<(), ToolSetError> {
-        self.update(|tools| tools.add(tool).map(drop))
+        let mut new = ToolSet::new();
+        new.add(tool)?;
+        self.update(|tools| tools.merge(new))
     }
 
     /// Remove the tool with exactly this name; `false` when there is none.

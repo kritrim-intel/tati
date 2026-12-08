@@ -8,7 +8,12 @@ use crate::message::{Message, ToolCall};
 use crate::tool::ToolOutput;
 
 /// The version of the [`Pause`] record this build writes and resumes.
-pub const PAUSE_VERSION: u32 = 1;
+pub const PAUSE_VERSION: u32 = 2;
+
+/// The result an unfinished call gets in a session whose answers were taken but whose run did
+/// not finish.
+pub(crate) const INTERRUPTED: &str =
+    "Error: the answered call did not finish; it may or may not have run";
 
 /// The result a call gets when its pause is abandoned.
 const ABANDONED: &str = "Error: the call was waiting for an answer and was abandoned";
@@ -47,6 +52,15 @@ pub(crate) struct PausedCall {
     pub answers: Map<String, Value>,
     #[serde(default)]
     pub saved: Option<Value>,
+    /// Which of the answers are to questions the tool itself asked.
+    #[serde(default)]
+    pub from_tool: Vec<String>,
+    /// How many times a hook has had the call run again.
+    #[serde(default)]
+    pub attempt: usize,
+    /// How many times the call has paused, so that each question gets an id of its own.
+    #[serde(default)]
+    pub asked: usize,
 }
 
 /// A run stopped in the middle of a tool batch. It lives in
@@ -64,6 +78,10 @@ pub struct Pause {
     pub(crate) tool_retries: usize,
     /// Turns the run's delegation tree had used.
     pub(crate) tree_turns: usize,
+    /// The tree's `(max_depth, max_turns)`, which a resumed root run keeps even if the tool
+    /// that set them is gone.
+    #[serde(default)]
+    pub(crate) tree_limits: Option<(usize, usize)>,
 }
 
 impl Pause {
@@ -110,15 +128,18 @@ impl Pause {
 
     /// The reply and one result per call, giving up on the unfinished ones.
     pub(crate) fn abandon(self) -> Vec<Message> {
+        self.close(ABANDONED)
+    }
+
+    /// The reply and one result per call, the unfinished ones failing with `why`.
+    pub(crate) fn close(self, why: &str) -> Vec<Message> {
         let results: Vec<Message> = self
             .message
             .tool_calls()
             .iter()
             .zip(self.calls)
             .map(|(call, paused)| {
-                let output = paused
-                    .result
-                    .unwrap_or_else(|| ToolOutput::error(ABANDONED));
+                let output = paused.result.unwrap_or_else(|| ToolOutput::error(why));
                 Message::Tool {
                     call_id: call.id.clone(),
                     tool_name: call.name.clone(),

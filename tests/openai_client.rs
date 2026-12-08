@@ -11,7 +11,8 @@ use tati::message::{Message, ToolCall, Usage};
 use tati::model::{
     ChatModel, ChatRequest, ChatStream, Dialect, FinishReason, GenerationOptions, GenericDialect,
     LlamaServerDialect, OllamaDialect, OpenAiCompatClient, ResponseFormat, StreamAccumulator,
-    StreamEvent, Thinking, ToolChoice, ToolSpec, standard_sampling, standard_tool_choice,
+    StreamEvent, Thinking, ToolCallMode, ToolChoice, ToolSpec, standard_sampling,
+    standard_tool_choice,
 };
 
 use common::{StubReply, StubServer, chunk, completion};
@@ -420,6 +421,56 @@ async fn a_choice_no_offered_tool_can_satisfy_is_refused() {
     assert!(unknown.contains("`sub`"), "{unknown}");
     let none = refusal(Enforcing, ask("hi").with_tool_choice(ToolChoice::Any)).await;
     assert!(none.contains("no tool is offered"), "{none}");
+}
+
+/// One finished exchange, then a new task part way through its tool loop.
+fn thinking_history() -> ChatRequest {
+    let turn = |reasoning: &str, id: &str| Message::Assistant {
+        content: String::new(),
+        reasoning: Some(reasoning.into()),
+        tool_calls: vec![ToolCall::new(id, "add", json!({}))],
+        usage: None,
+    };
+    ChatRequest::new(vec![
+        Message::user("old task"),
+        turn("old plan", "a"),
+        Message::tool("a", "add", "1"),
+        Message::user("task"),
+        turn("first plan", "b"),
+        Message::tool("b", "add", "2"),
+        turn("second plan", "c"),
+        Message::tool("c", "add", "3"),
+    ])
+}
+
+#[tokio::test]
+async fn reasoning_of_the_current_turn_goes_back_under_the_servers_name() {
+    for (body, key) in [
+        (
+            body_for(OllamaDialect, thinking_history()).await,
+            "reasoning",
+        ),
+        (
+            body_for(LlamaServerDialect, thinking_history()).await,
+            "reasoning_content",
+        ),
+    ] {
+        let sent: Vec<_> = body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["role"] == "assistant")
+            .map(|m| m.get(key).and_then(|v| v.as_str()))
+            .collect();
+        assert_eq!(sent, [None, Some("first plan"), Some("second plan")]);
+    }
+}
+
+#[tokio::test]
+async fn an_unknown_server_gets_no_reasoning() {
+    let body = body_for(GenericDialect, thinking_history()).await;
+
+    assert!(!body.to_string().contains("plan"), "{body}");
 }
 
 #[tokio::test]
@@ -1225,4 +1276,20 @@ async fn live_llama_server() {
         return;
     };
     live_checks(client).await;
+}
+
+#[test]
+fn only_a_client_that_sends_reasoning_is_charged_for_it() {
+    let ollama = OpenAiCompatClient::ollama("m").build().unwrap();
+    let llama = OpenAiCompatClient::llama_server("m").build().unwrap();
+    let prompted = OpenAiCompatClient::ollama("m")
+        .tool_call_mode(ToolCallMode::PromptJson)
+        .build()
+        .unwrap();
+    let unknown = OpenAiCompatClient::builder("http://localhost:1", "m")
+        .build()
+        .unwrap();
+
+    assert!(ollama.sends_reasoning() && llama.sends_reasoning());
+    assert!(!prompted.sends_reasoning() && !unknown.sends_reasoning());
 }

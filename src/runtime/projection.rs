@@ -5,7 +5,7 @@
 use std::ops::Range;
 
 use super::budget::{ContextPolicy, TokenEstimator};
-use crate::message::{ContentBlock, DocumentSource, Message};
+use crate::message::{ContentBlock, DocumentSource, Message, current_turn_start};
 use crate::model::{ResponseFormat, ToolSpec};
 
 /// The request view of a history: what to send, and what it cost to get there.
@@ -38,6 +38,7 @@ pub(crate) struct Preflight {
 /// set) lowers the available budget below the configured one.
 pub(crate) fn project(
     policy: &ContextPolicy,
+    reasoning: bool,
     fixed: usize,
     history: &[Message],
     task_index: usize,
@@ -59,10 +60,7 @@ pub(crate) fn project(
     let groups = group_messages(&view);
     let task_group = groups.iter().position(|g| g.contains(&task_index));
     let cost_of = |range: &Range<usize>| -> usize {
-        view[range.clone()]
-            .iter()
-            .map(|m| message_tokens(estimator, m))
-            .sum()
+        history_tokens(estimator, &view, range.clone(), reasoning)
     };
 
     let protected = task_group.map_or(0, |g| cost_of(&groups[g]));
@@ -138,6 +136,32 @@ pub(crate) fn fixed_tokens(
         .and_then(|f| serde_json::to_string(f).ok())
         .map_or(0, |f| estimator.count(&f));
     system + tools + format
+}
+
+/// Tokens the messages at `range` cost in a request made of `messages`: each message, plus
+/// the reasoning that goes back to the server with it, if the model sends any (`reasoning`).
+pub(crate) fn history_tokens(
+    estimator: &dyn TokenEstimator,
+    messages: &[Message],
+    range: Range<usize>,
+    reasoning: bool,
+) -> usize {
+    let current = if reasoning {
+        current_turn_start(messages)
+    } else {
+        messages.len()
+    };
+    range
+        .map(|i| {
+            let reasoning = match &messages[i] {
+                Message::Assistant {
+                    reasoning: Some(r), ..
+                } if i >= current => estimator.count(r),
+                _ => 0,
+            };
+            message_tokens(estimator, &messages[i]) + reasoning
+        })
+        .sum()
 }
 
 /// Tokens one message costs in a request: its text, any tool calls, plus a fixed per-message
@@ -372,12 +396,12 @@ mod tests {
         history.push(Message::user("task"));
         history.extend(exchange("b", 20));
         let task = 4;
-        let all = project(&policy(100_000), 0, &history, task, 0, None).unwrap();
+        let all = project(&policy(100_000), true, 0, &history, task, 0, None).unwrap();
         assert_eq!(all.messages, history);
         assert_eq!((all.dropped_messages, all.shortened_results), (0, 0));
 
         // room for the task and one 20-token exchange, not two
-        let tight = project(&policy(50), 0, &history, task, 0, None).unwrap();
+        let tight = project(&policy(50), true, 0, &history, task, 0, None).unwrap();
         assert_eq!(tight.messages, history[task..].to_vec());
         assert_eq!(tight.dropped_messages, 4);
         assert!(tight.tokens <= 50, "{}", tight.tokens);
@@ -386,7 +410,7 @@ mod tests {
     #[test]
     fn a_protected_payload_over_the_budget_is_a_preflight_error() {
         let history = vec![Message::user(text(40))];
-        let err = project(&policy(100), 70, &history, 0, 0, None).unwrap_err();
+        let err = project(&policy(100), true, 70, &history, 0, 0, None).unwrap_err();
         assert_eq!(err.available, 100);
         assert!(err.required > 100, "{err:?}");
         assert!(err.required >= 70 + 40);
@@ -396,7 +420,7 @@ mod tests {
     fn an_oversized_latest_result_is_shortened_not_dropped() {
         let mut history = vec![Message::user("task")];
         history.extend(exchange("a", 5_000));
-        let out = project(&policy(400), 0, &history, 0, 0, None).unwrap();
+        let out = project(&policy(400), true, 0, &history, 0, 0, None).unwrap();
         assert_eq!(out.shortened_results, 1);
         assert_eq!(out.dropped_messages, 0);
         assert_eq!(out.messages.len(), 3);
@@ -410,10 +434,10 @@ mod tests {
         let mut history = vec![Message::user("task")];
         history.extend(exchange("a", 20));
         let policy = policy(1_000);
-        let full = project(&policy, 100, &history, 0, 0, None).unwrap();
+        let full = project(&policy, true, 100, &history, 0, 0, None).unwrap();
         let cap = full.tokens * 3 / 4;
         assert!(cap < 100 + 5, "the cap is below the protected floor: {cap}");
-        let floor = project(&policy, 100, &history, 0, 1, Some(cap)).unwrap();
+        let floor = project(&policy, true, 100, &history, 0, 1, Some(cap)).unwrap();
         assert_eq!(floor.messages, vec![Message::user("task")]);
         assert_eq!(floor.tokens, 105);
     }
@@ -437,7 +461,7 @@ mod tests {
         history.extend(exchange("a", 500)); // shortened, then dropped by the window
         history.push(Message::user("task"));
         history.extend(exchange("b", 5));
-        let out = project(&policy(60), 0, &history, 4, 0, None).unwrap();
+        let out = project(&policy(60), true, 0, &history, 4, 0, None).unwrap();
         assert_eq!(out.messages.len(), 3, "task and the small exchange");
         assert_eq!(out.shortened_results, 0);
     }
@@ -448,9 +472,9 @@ mod tests {
         history.extend(exchange("a", 60));
         history.extend(exchange("b", 60));
         let policy = policy(100);
-        let l0 = project(&policy, 0, &history, 0, 0, None).unwrap();
+        let l0 = project(&policy, true, 0, &history, 0, 0, None).unwrap();
         let cap = Some(l0.tokens * 3 / 4);
-        let l1 = project(&policy, 0, &history, 0, 1, cap).unwrap();
+        let l1 = project(&policy, true, 0, &history, 0, 1, cap).unwrap();
         assert!(l1.tokens < l0.tokens, "{} !< {}", l1.tokens, l0.tokens);
     }
 
@@ -498,6 +522,36 @@ mod tests {
         let mut messages = vec![Message::tool("c", "t", text(12))];
         assert_eq!(shorten_tool_results(&mut messages, 10, &est).len(), 0);
         assert_eq!(messages[0].content(), text(12));
+    }
+
+    #[test]
+    fn only_reasoning_the_server_will_read_counts() {
+        let turn = |reasoning: &str| Message::Assistant {
+            content: "done".into(),
+            reasoning: Some(reasoning.into()),
+            tool_calls: Vec::new(),
+            usage: None,
+        };
+        let history = |old: &str, new: &str| {
+            vec![
+                Message::user("old"),
+                turn(old),
+                Message::user("task"),
+                turn(new),
+            ]
+        };
+        let count = |sends, h: &[Message]| {
+            project(&policy(100_000), sends, 0, h, 2, 0, None)
+                .unwrap()
+                .tokens
+        };
+        let tokens = |h: &[Message]| count(true, h);
+        let plain = tokens(&history("", ""));
+
+        assert_eq!(tokens(&history(&text(200), "")), plain);
+        assert!(tokens(&history("", &text(200))) >= plain + 190);
+        // A model that sends none back is not charged for it.
+        assert_eq!(count(false, &history("", &text(200))), plain);
     }
 
     #[test]

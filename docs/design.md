@@ -228,6 +228,12 @@ options. The `Dialect` trait on the client spells generation options for OpenAI-
 servers and can be implemented by callers; a provider with another wire format implements
 `ChatModel`.
 
+The dialect also sends reasoning back, for assistant turns after the latest user message only.
+Without it Qwen3.5 9B repeated tool calls it had already made. Qwen's template drops older
+reasoning, so sending or budgeting it would be waste. `ChatModel::sends_reasoning` tells the
+loop whether to budget it at all: charging for text that is never sent could push a tool result
+out of the window.
+
 `ToolChoice` (auto, any, a named tool) is a request field, as in Strands. A dialect refuses a
 forced choice unless it says the server enforces it: Ollama ignores the field and `llama-server`
 does not reliably apply it to Qwen3.5, and a silently ignored constraint looks obeyed. See [the provider plan](roadmap/providers-plan.md).
@@ -434,8 +440,12 @@ let response = agent.run("task", &mut ctx).await?;
   batch is a versioned record in `Context::pause`, outside the history, holding finished sibling
   results, answers, effective calls, counters and delegation turns used, and for a delegated
   agent its whole context. `Agent::resume` checks every answer against a waiting question, never
-  redispatches a finished call and runs waiting calls from the start (at least once across a
-  crash). An approval is bound to the exact call shown. Guide: `docs/guide/18-interrupts.md`.
+  redispatches a finished call and runs waiting calls from the start. An approval is bound to
+  the exact call shown, each round of questions has its own ids, and the record keeps the retry
+  attempt and the delegation limits. `Session::answer` claims the pause with a revision-checked
+  save before dispatch (at most once within one store; `FileSessionStore` does not lock across
+  processes); `Agent::resume` on a copied `Context` is at least once.
+  Guide: `docs/guide/18-interrupts.md`.
 - **Memory (M3.3).** `Memory` is an injected async, object-safe trait: `write(scope, text)`
   and `recall(scope, query, limit)`, with `MemoryScope`, `MemoryEntry` and `MemoryError`.
   `InMemoryStore` is the scoped in-process implementation; ranking is deterministic term

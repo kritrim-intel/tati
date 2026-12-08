@@ -17,7 +17,7 @@ use tokio::task::{Id, JoinHandle, JoinSet};
 use tokio_util::sync::CancellationToken;
 
 use super::hook::{MAX_CONTRIBUTION_CHARS, ParentRef, next_run_id};
-use super::projection::{Preflight, fixed_tokens, message_tokens, project};
+use super::projection::{Preflight, fixed_tokens, history_tokens, project};
 use super::{
     AgentEvent, AgentResponse, CharTokenEstimator, Context, ContextPolicy, DenialReason, Hook,
     HookError, HookEvent, HookKind, HookOutcome, Interrupt, PAUSE_VERSION, Pause, PausedCall,
@@ -187,8 +187,14 @@ pub(crate) fn spawn_child(
             Some(reservation) => reservation.link(),
             None => TreeLink::root(),
         };
+        // A resumed root run keeps the limits it started with, whatever its tools are now.
+        let saved = match &start {
+            Start::Resume(pause) => pause.tree_limits,
+            Start::Task(_) => None,
+        };
         if reservation.is_none()
-            && let Some((max_depth, max_turns)) = config.tools.snapshot().delegation_limits()
+            && let Some((max_depth, max_turns)) =
+                saved.or_else(|| config.tools.snapshot().delegation_limits())
         {
             // The root run binds the tree's limits up front, so every run below it is
             // charged from its first turn.
@@ -605,7 +611,10 @@ impl Run {
                         &message,
                         Message::Assistant { reasoning: Some(r), .. } if !r.trim().is_empty()
                     );
-                    if self.empty_replies < self.config.empty_reply_retries && iteration < max {
+                    if self.empty_replies < self.config.empty_reply_retries
+                        && iteration < max
+                        && self.link.remaining() > 0
+                    {
                         // The empty reply stays out of the history: the same request is made
                         // again, without thinking when that is where the answer went.
                         self.empty_replies += 1;
@@ -698,6 +707,7 @@ impl Run {
                         repairs: self.repairs,
                         tool_retries: self.tool_retries,
                         tree_turns: self.link.used(),
+                        tree_limits: self.link.limits(),
                     });
                 }
                 return Ok(Some(Finish::new(FinishReason::Interrupt, None)));
@@ -835,6 +845,7 @@ impl Run {
                         );
                     project(
                         policy,
+                        self.config.model.sends_reasoning(),
                         fixed,
                         &self.ctx.messages,
                         self.task_index,
@@ -907,7 +918,11 @@ impl Run {
         // send the request without recall instead.
         if prepared.recalled
             && let (Some(policy), Some(view)) = (&self.config.context_policy, &wire)
-            && request_tokens(policy.estimator(), view) > prepared.limit
+            && request_tokens(
+                policy.estimator(),
+                view,
+                self.config.model.sends_reasoning(),
+            ) > prepared.limit
         {
             return self.prepare_with(finalizing, extra, level, cap, false);
         }
@@ -929,8 +944,12 @@ impl Run {
         let mut wire = self.config.model.wire_request(&prepared.request).ok();
         if let (Some(policy), Some(view)) = (&self.config.context_policy, &wire) {
             let estimator = policy.estimator();
-            let overhead = request_tokens(estimator, view)
-                .saturating_sub(request_tokens(estimator, &prepared.request));
+            let overhead = request_tokens(estimator, view, self.config.model.sends_reasoning())
+                .saturating_sub(request_tokens(
+                    estimator,
+                    &prepared.request,
+                    self.config.model.sends_reasoning(),
+                ));
             if overhead > 0 {
                 prepared = self.request(finalizing, extra, level, cap, overhead, with_recall)?;
                 wire = self.config.model.wire_request(&prepared.request).ok();
@@ -1136,8 +1155,18 @@ impl Run {
                 gates.push(Gate::Run);
                 continue;
             }
-            let (plan, denial, asks) = self.before_tool(i, 0, call, &states[i].answers).await?;
-            gates.push(gate(&plan, denial, asks, &mut states[i]));
+            let resumed = states[i].ran.is_some();
+            let (plan, denial, asks) = self
+                .before_tool(i, states[i].attempt, call, &states[i].answers)
+                .await?;
+            // A call that was waiting names a tool exactly. If that tool is gone, a near
+            // miss must not take the call, or the answer given for it.
+            gates.push(if resumed && !plan.tools.contains(&plan.call.name) {
+                let error = format!("Error: unknown tool `{}`", plan.call.name);
+                Gate::Refused(ToolOutput::error(error), None)
+            } else {
+                gate(&plan, denial, asks, &mut states[i])
+            });
             plans.push(plan);
         }
         // Calls that never run get their error result before anything is dispatched, so no
@@ -1147,7 +1176,9 @@ impl Run {
                 Gate::Run => {}
                 Gate::Wait(asks) => waiting[i] = asks,
                 Gate::Refused(output, denial) => {
-                    self.finish_slot(&mut slots, i, &calls[i], &plans[i].call, output, denial)
+                    let attempt = states[i].attempt;
+                    let ran = &plans[i].call;
+                    self.finish_slot(&mut slots, i, attempt, &calls[i], ran, output, denial)
                         .await?;
                 }
             }
@@ -1156,7 +1187,9 @@ impl Run {
         if self.cancel.is_cancelled() {
             for (i, call) in calls.iter().enumerate() {
                 if slots[i].is_none() {
-                    self.finish_slot(&mut slots, i, call, &plans[i].call, aborted(), None)
+                    let attempt = states[i].attempt;
+                    let ran = &plans[i].call;
+                    self.finish_slot(&mut slots, i, attempt, call, ran, aborted(), None)
                         .await?;
                 }
             }
@@ -1179,7 +1212,7 @@ impl Run {
         let mut set: JoinSet<ToolOutput> = JoinSet::new();
         let mut slot_of: HashMap<Id, usize> = HashMap::new();
         let mut stop_flags = stop_flags;
-        let mut retries = vec![0; calls.len()];
+        let mut retries: Vec<usize> = states.iter().map(|s| s.attempt).collect();
         // The result of a call waiting to run again, used if a cancel keeps it from starting.
         let mut superseded: HashMap<usize, ToolOutput> = HashMap::new();
         let mut links: Vec<CallLink> = vec![CallLink::default(); calls.len()];
@@ -1261,6 +1294,8 @@ impl Run {
             let raised = std::mem::take(&mut links[i].lock().raised);
             if !raised.is_empty() {
                 states[i].saved = links[i].lock().keep.take();
+                let names = raised.iter().map(|r| r.name.clone());
+                states[i].from_tool.extend(names);
                 waiting[i] = raised;
                 if sequential {
                     pending.clear();
@@ -1287,6 +1322,8 @@ impl Run {
             if again {
                 self.tool_retries += 1;
                 retries[i] += 1;
+                // The retry is a new call: it does not continue what the last one saved.
+                states[i].saved = None;
                 stop_flags[i] = Arc::default();
                 stop_requests[i] = false;
                 let ((plan, denial, asks), cancelled_again) = self
@@ -1384,7 +1421,8 @@ impl Run {
         self.drain_progress(&mut progress, calls, &slots, immediate)
             .await?;
         for (i, output) in finished {
-            self.finish_slot(&mut slots, i, &calls[i], &plans[i].call, output, None)
+            let ran = &plans[i].call;
+            self.finish_slot(&mut slots, i, retries[i], &calls[i], ran, output, None)
                 .await?;
         }
         if !self.cancel.is_cancelled() && waiting.iter().any(|w| !w.is_empty()) {
@@ -1394,9 +1432,12 @@ impl Run {
                 state.stop = state.result.is_some()
                     && (stop_requests[i]
                         || self.config.stop_at_tools.contains(&plans[i].call.name));
+                state.attempt = retries[i];
+                state.asked += usize::from(!waiting[i].is_empty());
+                let asked = state.asked;
                 state.waiting = std::mem::take(&mut waiting[i])
                     .into_iter()
-                    .map(|raised| self.interrupt(history, &calls[i], &plans[i].call, raised))
+                    .map(|raised| self.interrupt(history, asked, &calls[i], &plans[i].call, raised))
                     .collect();
             }
             return Ok(Batch::Paused(states));
@@ -1408,7 +1449,8 @@ impl Run {
                     self.emit_result(call, &previous).await?;
                     slots[i] = Some(previous);
                 } else {
-                    self.finish_slot(&mut slots, i, call, &plans[i].call, aborted(), None)
+                    let ran = &plans[i].call;
+                    self.finish_slot(&mut slots, i, retries[i], call, ran, aborted(), None)
                         .await?;
                 }
             }
@@ -1493,7 +1535,9 @@ impl Run {
                 }
                 HookOutcome::ReplaceCall(new) => {
                     planned.arguments = new.arguments;
-                    if selected.is_none() {
+                    // A name the hook kept is not looked up again: if that tool is gone, a
+                    // near miss must not take the call.
+                    if selected.is_none() && new.name != planned.name {
                         planned.name = match self.tools.resolve(&new.name) {
                             Some(registered) => registered.to_owned(),
                             None => new.name,
@@ -1529,12 +1573,20 @@ impl Run {
     fn interrupt(
         &self,
         history: usize,
+        asked: usize,
         call: &ToolCall,
         ran: &ToolCall,
         raised: Raised,
     ) -> Interrupt {
+        // The round goes beside the number, where no call id or question name can imitate it.
+        let round = if asked > 1 {
+            format!("#{asked}")
+        } else {
+            String::new()
+        };
+        let id = format!("{history}{round}:{}:{}", call.id, raised.name);
         Interrupt {
-            id: format!("{history}:{}:{}", call.id, raised.name),
+            id,
             name: raised.name,
             reason: raised.reason,
             call: raised.call.unwrap_or_else(|| ran.clone()),
@@ -1632,16 +1684,18 @@ impl Run {
 
     /// Finish a call while no tool is waiting on this one: after-call hooks, then the result
     /// event. A retry asked for here is ignored, as the call did not run or the run is over.
+    #[allow(clippy::too_many_arguments)]
     async fn finish_slot(
         &self,
         slots: &mut [Option<ToolOutput>],
         index: usize,
+        attempt: usize,
         call: &ToolCall,
         ran: &ToolCall,
         output: ToolOutput,
         denial: Option<ToolDenial>,
     ) -> Result<(), Stop> {
-        let (output, _) = self.after_tool(index, 0, ran, output, denial).await?;
+        let (output, _) = self.after_tool(index, attempt, ran, output, denial).await?;
         self.emit_result(call, &output).await?;
         slots[index] = Some(output);
         Ok(())
@@ -1672,6 +1726,14 @@ fn gate(
 ) -> Gate {
     if let Some(denial) = denial {
         return Gate::Refused(denial.output(), Some(denial));
+    }
+    // What a tool asked, or kept, belongs to the call it was running. A changed call starts
+    // over. Answers to a hook's own questions stay: the change may be the hook acting on them.
+    if state.ran.as_ref().is_some_and(|ran| *ran != plan.call) {
+        state.saved = None;
+        for name in std::mem::take(&mut state.from_tool) {
+            state.answers.remove(&name);
+        }
     }
     if plan.tools.approval(&plan.call.name) == Some(Approval::Always) {
         // An approval covers the call that was shown, not a changed one.
@@ -1734,13 +1796,13 @@ fn join_block(instructions: String, block: Option<String>) -> String {
 }
 
 /// Estimated tokens of a whole request: messages, tool schemas and response format.
-fn request_tokens(estimator: &dyn super::TokenEstimator, request: &ChatRequest) -> usize {
-    let messages: usize = request
-        .messages
-        .iter()
-        .map(|m| message_tokens(estimator, m))
-        .sum();
-    messages
+fn request_tokens(
+    estimator: &dyn super::TokenEstimator,
+    request: &ChatRequest,
+    reasoning: bool,
+) -> usize {
+    let all = 0..request.messages.len();
+    history_tokens(estimator, &request.messages, all, reasoning)
         + fixed_tokens(
             estimator,
             "",

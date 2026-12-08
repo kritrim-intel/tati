@@ -9,7 +9,7 @@ use super::{SessionError, SessionId};
 use crate::agent::Agent;
 use crate::error::Result;
 use crate::model::FinishReason;
-use crate::runtime::{AgentResponse, Context};
+use crate::runtime::{AgentResponse, Context, INTERRUPTED, ResumeError};
 
 /// The snapshot version [`FileSessionStore`](super::FileSessionStore) writes and reads.
 pub const SNAPSHOT_VERSION: u32 = 1;
@@ -129,14 +129,36 @@ impl Session {
     }
 
     /// Answer the questions of a paused session and carry on (see `Agent::resume`), then save
-    /// the result. It is saved however the resumed run ends: the waiting calls have run, and
-    /// keeping the old pause would let them run twice.
+    /// the result, however the resumed run ends.
+    ///
+    /// The pause is used up in the store before anything runs, so the waiting calls run at
+    /// most once: a second handle answering the same pause gets `StaleRevision`. This is as
+    /// strong as the store's revision check, and
+    /// [`FileSessionStore`](super::FileSessionStore) holds it within one store value only, not
+    /// across processes. If the run
+    /// then fails, is dropped or the process dies, the stored conversation shows the waiting
+    /// calls as unfinished. Answers that do not fit are refused before anything is written.
     pub async fn answer(
         &mut self,
         agent: &Agent,
         answers: impl IntoIterator<Item = (String, Value)>,
     ) -> Result<AgentResponse> {
-        let response = agent.resume(self.context.clone(), answers).await?;
+        let answers: Vec<(String, Value)> = answers.into_iter().collect();
+        let pause = self.context.pause.clone();
+        let mut checked = pause.clone().ok_or(ResumeError::NotPaused)?;
+        checked.answer(answers.clone())?;
+
+        let paused = self.context.clone();
+        let mut claimed = paused.clone();
+        claimed.pause = None;
+        if let Some(pause) = pause {
+            claimed.messages.extend(pause.close(INTERRUPTED));
+        }
+        self.revision = self.store.save(&self.id, &claimed, self.revision).await?;
+        self.context = claimed;
+        self.saved = true;
+
+        let response = agent.resume(paused, answers).await?;
         self.context = response.context.clone();
         self.saved = false;
         self.save().await?;

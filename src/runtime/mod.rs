@@ -20,6 +20,7 @@ pub use hook::{
     DenialReason, Hook, HookError, HookEvent, HookKind, HookOutcome, MAX_CONTRIBUTION_CHARS,
     ParentRef, ReplacementTool, ToolDenial,
 };
+pub(crate) use pause::INTERRUPTED;
 pub(crate) use pause::PausedCall;
 pub use pause::{Interrupt, PAUSE_VERSION, Pause, ResumeError};
 pub use repair::ToolRepairPolicy;

@@ -54,6 +54,13 @@ pub trait ChatModel: Send + Sync {
         Ok(request.clone())
     }
 
+    /// Whether the reasoning of earlier assistant turns goes back to the server, which makes
+    /// it count against the context budget. The default says yes, which can only count too
+    /// much; a wrapper forwards to the model it wraps.
+    fn sends_reasoning(&self) -> bool {
+        true
+    }
+
     /// Send a request and stream the reply as granular events.
     ///
     /// The default calls [`chat`](ChatModel::chat) and replays the result as events, so a

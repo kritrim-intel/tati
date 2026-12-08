@@ -38,7 +38,15 @@ doing anything that must not happen twice.
   `event.answer(name)`. A hook that returns `Interrupt` again pauses again, so check the answer
   first. A denial wins over a pause.
 - An approval covers the call that was shown. If a hook changes the call on resume, it is asked
-  again.
+  again under a new id, so a late answer to the first question is `Unknown`.
+- The same goes for what a tool asked or kept itself: if a hook changes or redirects the call,
+  those answers are dropped and a child agent starts over. Answers to the hook's own questions
+  stay.
+- A call that paused during a hook's retry resumes as that same attempt.
+- A hook that retries an agent used as a tool starts the child over, which asks again for
+  whatever needs approval. Retrying an approved tool runs the same call again under the same
+  approval.
+- If the waiting call's tool was removed, it answers as unknown. A similar name never takes it.
 - Under `ToolExecution::Sequential`, calls after a waiting one are held back too. Concurrent
   calls that do not wait run to completion.
 - State written by a call before it asked is kept.
@@ -56,14 +64,22 @@ While paused, `agent.run` fails with `ResumeError::Paused` and `run_stream` ends
 results, waiting ones get an error result, and a new task can start.
 
 Answers are checked before anything runs: `Unknown` (stale or mistyped id), `Duplicate`,
-`Unanswered` (every waiting question needs one), `NotPaused`, `Version`.
+`Unanswered` (every waiting question needs one), `NotPaused`, `Version`. A pause saved by an
+earlier build with another record version cannot be answered: abandon it and ask again.
 
 ## Side effects and crashes
 
-Resuming does not mark the saved pause as used. If the process dies while resuming, the saved
-copy is unchanged and resuming it runs the waiting calls again. For calls that must happen at
-most once, make the tool idempotent (the interrupt id is a usable key). `Session::answer` saves
-however the resumed run ends, so a model error after the tools ran does not bring them back.
+`Session::answer` uses the pause up in the store before anything runs, so the waiting calls run
+at most once. A second handle answering the same pause gets `StaleRevision`. This is as strong
+as the store's revision check: `FileSessionStore` serializes saves within one store value only,
+so share one between handles, and let only one process answer a session. If the run then
+fails, is dropped or the process dies, the stored conversation shows those calls as failed with
+"may or may not have run", and there is no pause left to answer. It is saved however the resumed
+run ends.
+
+`Agent::resume` keeps no record: the `Context` is yours. Resuming a copy of it again, after an
+error or a crash, runs the waiting calls again. For calls that must happen at most once, use a
+session or make the tool idempotent.
 
 ## Delegated agents
 

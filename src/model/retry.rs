@@ -608,6 +608,10 @@ impl ChatModel for Retry {
         self.inner.wire_request(request)
     }
 
+    fn sends_reasoning(&self) -> bool {
+        self.inner.sends_reasoning()
+    }
+
     async fn chat(&self, request: ChatRequest) -> Result<ChatResponse, ModelError> {
         let mut state = self.attempts();
         loop {

@@ -228,6 +228,15 @@ pub(crate) fn reply_text(content: &str, notes: impl IntoIterator<Item = String>)
     text
 }
 
+/// Where the turn in progress starts: just after the latest user message. Reasoning from
+/// before it is neither sent to the server nor counted against the context budget.
+pub(crate) fn current_turn_start(messages: &[Message]) -> usize {
+    messages
+        .iter()
+        .rposition(|m| matches!(m, Message::User { .. }))
+        .map_or(0, |i| i + 1)
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
