@@ -136,6 +136,8 @@ pub trait Tool: Send + Sync {
     fn description(&self) -> &str;
     fn parameters(&self) -> serde_json::Value;          // JSON Schema
     fn approval(&self) -> Approval { Approval::Never }
+    fn output_schema(&self) -> Option<serde_json::Value> { None }
+    fn annotations(&self) -> ToolAnnotations { ToolAnnotations::default() }
     async fn call(&self, args: serde_json::Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError>;
     fn spec(&self) -> ToolSpec;                          // default: normalized schema
 }
@@ -163,6 +165,10 @@ Differences from agentbyte:
 - **Closure tools.** `FunctionTool::new(name, description, closure)` covers agentbyte's `@tool`
   without a proc macro (which would need new dependencies): the schema comes from the closure's
   argument type and the closure gets an owned `ToolContext`.
+- **Output schema and annotations** are trait methods, not fields of `ToolSpec` (Strands puts
+  the output schema on its spec). `ToolSpec` is what a request carries to any `ChatModel`, so
+  keeping them off it means no client can send them by serializing the spec. They are
+  descriptive: no result check, and annotations are never a security boundary.
 - **Portable names.** `ToolSet` accepts only 1 to 64 of `A-Za-z0-9_-`, the hosted providers' rule.
 - **Validation** is a small check of required fields and JSON types against the schema,
   done before `call`. Failures are reported to the model as an error `ToolOutput`.
@@ -220,7 +226,11 @@ Client-wide sampling and thinking defaults are set with `OpenAiCompatBuilder::de
 as in agentbyte and Strands; a request's own set fields override them. Agents carry no sampling
 options. The `Dialect` trait on the client spells generation options for OpenAI-compatible
 servers and can be implemented by callers; a provider with another wire format implements
-`ChatModel`. See [the provider plan](roadmap/providers-plan.md).
+`ChatModel`.
+
+`ToolChoice` (auto, any, a named tool) is a request field, as in Strands. A dialect refuses a
+forced choice unless it says the server enforces it: Ollama ignores the field and `llama-server`
+does not reliably apply it to Qwen3.5, and a silently ignored constraint looks obeyed. See [the provider plan](roadmap/providers-plan.md).
 
 **One OpenAI-compatible client.**
 

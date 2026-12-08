@@ -4,11 +4,12 @@ use std::fmt;
 
 use serde_json::{Map, Value, json};
 
-use super::types::{GenerationOptions, Thinking};
+use super::types::{GenerationOptions, Thinking, ToolChoice};
 use crate::error::ModelError;
 
-/// How an OpenAI-compatible server spells [`GenerationOptions`]. The rest of the wire format
-/// (messages, tools, response format, streaming) is shared by every dialect.
+/// How an OpenAI-compatible server spells [`GenerationOptions`] and which constraints it
+/// enforces. The rest of the wire format (messages, tools, response format, streaming) is
+/// shared by every dialect.
 ///
 /// Implement this to support another compatible provider and inject it with
 /// [`OpenAiCompatBuilder::dialect`](super::OpenAiCompatBuilder::dialect). A dialect belongs to
@@ -35,6 +36,31 @@ pub trait Dialect: fmt::Debug + Send + Sync {
             "{mode:?} is not supported by {self:?}; see Dialect on the client builder"
         )))
     }
+
+    /// Write the fields for a forced `choice` (never [`ToolChoice::Auto`], which needs none)
+    /// into `body`. The default refuses, because a server that ignores the field would look
+    /// like it had obeyed. For a server that does enforce it, call [`standard_tool_choice`].
+    fn tool_choice(
+        &self,
+        choice: &ToolChoice,
+        _body: &mut Map<String, Value>,
+    ) -> Result<(), ModelError> {
+        Err(ModelError::InvalidRequest(format!(
+            "tool choice {choice:?} is not supported by {self:?}; \
+             see Dialect on the client builder"
+        )))
+    }
+}
+
+/// Write a forced `choice` as OpenAI spells it: `required`, or the named function.
+/// [`ToolChoice::Auto`] writes nothing. For a [`Dialect`] of a server that enforces it.
+pub fn standard_tool_choice(choice: &ToolChoice, body: &mut Map<String, Value>) {
+    let value = match choice {
+        ToolChoice::Auto => return,
+        ToolChoice::Any => json!("required"),
+        ToolChoice::Tool(name) => json!({"type": "function", "function": {"name": name}}),
+    };
+    body.insert("tool_choice".into(), value);
 }
 
 /// An unknown server: standard field names and no thinking control. The default.
@@ -45,6 +71,8 @@ impl Dialect for GenericDialect {}
 
 /// Ollama: `reasoning_effort` as a switch, `none` for `Off` and `medium` for `On`. Qwen3.5
 /// treats `low`, `medium` and `high` the same, so there are no levels.
+///
+/// A forced tool choice is refused: Ollama's OpenAI-compatible endpoint ignores the field.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct OllamaDialect;
 
@@ -60,6 +88,9 @@ impl Dialect for OllamaDialect {
 }
 
 /// `llama-server`: `chat_template_kwargs.enable_thinking`.
+///
+/// A forced tool choice is refused: with Qwen3.5 the server accepts the field but does not
+/// reliably enforce it.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LlamaServerDialect;
 

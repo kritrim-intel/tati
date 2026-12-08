@@ -1,5 +1,5 @@
 //! Tools: derive a schema, write a tool as a type or a closure, run model tool calls safely and
-//! return structured results.
+//! return structured results, and describe a tool to your own code.
 //!
 //! Run with `cargo run --example tools`. No model or network is needed.
 
@@ -10,7 +10,8 @@ use serde_json::{Value, json};
 use tati::{
     message::{ContentBlock, ToolCall},
     tool::{
-        FunctionTool, LiveTools, Tool, ToolContext, ToolError, ToolOutput, ToolSet, schema_for,
+        FunctionTool, LiveTools, Tool, ToolAnnotations, ToolContext, ToolError, ToolOutput,
+        ToolSet, schema_for,
     },
 };
 
@@ -110,6 +111,22 @@ async fn main() -> Result<(), tati::tool::ToolSetError> {
         .execute(&ToolCall::new("call_3", "nope", json!({})), &ctx)
         .await;
     println!("unknown -> {:?}", out.content);
+
+    // What a tool says about itself stays with your code; the model is not told.
+    let lookup = FunctionTool::new(
+        "lookup",
+        "Look a number up.",
+        |args: AddArgs, _ctx: ToolContext| async move {
+            Ok(ToolOutput::new((args.a - args.b).to_string()))
+        },
+    )
+    .with_output::<i64>()
+    .with_annotations(ToolAnnotations::new().read_only(true));
+    println!(
+        "lookup: read_only={:?}, result schema {}",
+        lookup.annotations().read_only,
+        lookup.output_schema().unwrap_or_default()
+    );
 
     // A set is also a group of tools, and an agent's list can change while it runs.
     let live = LiveTools::new(ToolSet::new());

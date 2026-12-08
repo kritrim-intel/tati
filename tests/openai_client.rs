@@ -11,7 +11,7 @@ use tati::message::{Message, ToolCall, Usage};
 use tati::model::{
     ChatModel, ChatRequest, ChatStream, Dialect, FinishReason, GenerationOptions, GenericDialect,
     LlamaServerDialect, OllamaDialect, OpenAiCompatClient, ResponseFormat, StreamAccumulator,
-    StreamEvent, Thinking, ToolSpec, standard_sampling,
+    StreamEvent, Thinking, ToolChoice, ToolSpec, standard_sampling, standard_tool_choice,
 };
 
 use common::{StubReply, StubServer, chunk, completion};
@@ -342,6 +342,84 @@ async fn extra_cannot_override_a_set_sampling_field() {
     let err = client.chat(request).await.unwrap_err();
     assert!(matches!(err, ModelError::InvalidRequest(_)), "{err:?}");
     assert!(stub.requests().is_empty());
+}
+
+// ---------------------------------------------------------------- tool choice
+
+fn choose(choice: ToolChoice) -> ChatRequest {
+    ask("hi")
+        .with_tools(vec![ToolSpec {
+            name: "add".into(),
+            description: "Add.".into(),
+            parameters: json!({"type": "object"}),
+        }])
+        .with_tool_choice(choice)
+}
+
+/// A server that enforces the choice, as OpenAI does.
+#[derive(Debug)]
+struct Enforcing;
+
+impl Dialect for Enforcing {
+    fn tool_choice(
+        &self,
+        choice: &ToolChoice,
+        body: &mut serde_json::Map<String, serde_json::Value>,
+    ) -> Result<(), ModelError> {
+        standard_tool_choice(choice, body);
+        Ok(())
+    }
+}
+
+async fn refusal(dialect: impl Dialect + 'static, request: ChatRequest) -> String {
+    let stub = StubServer::start(vec![]).await;
+    let client = client_with(&stub, dialect).await;
+    let error = client.chat(request).await.unwrap_err();
+    assert!(stub.requests().is_empty(), "refused before the network");
+    match error {
+        ModelError::InvalidRequest(message) => message,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn auto_tool_choice_needs_nothing_on_the_wire() {
+    let body = body_for(OllamaDialect, choose(ToolChoice::Auto)).await;
+    assert!(body.get("tool_choice").is_none());
+    assert_eq!(body["tools"][0]["function"]["name"], "add");
+}
+
+#[tokio::test]
+async fn a_forced_tool_choice_is_refused_where_it_is_not_enforced() {
+    let named = || ToolChoice::Tool("add".into());
+    for choice in [ToolChoice::Any, named()] {
+        for message in [
+            refusal(GenericDialect, choose(choice.clone())).await,
+            refusal(OllamaDialect, choose(choice.clone())).await,
+            refusal(LlamaServerDialect, choose(choice.clone())).await,
+        ] {
+            assert!(message.contains("tool choice"), "{message}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_enforcing_dialect_sends_the_standard_spelling() {
+    let any = body_for(Enforcing, choose(ToolChoice::Any)).await;
+    assert_eq!(any["tool_choice"], "required");
+    let named = body_for(Enforcing, choose(ToolChoice::Tool("add".into()))).await;
+    assert_eq!(
+        named["tool_choice"],
+        json!({"type": "function", "function": {"name": "add"}})
+    );
+}
+
+#[tokio::test]
+async fn a_choice_no_offered_tool_can_satisfy_is_refused() {
+    let unknown = refusal(Enforcing, choose(ToolChoice::Tool("sub".into()))).await;
+    assert!(unknown.contains("`sub`"), "{unknown}");
+    let none = refusal(Enforcing, ask("hi").with_tool_choice(ToolChoice::Any)).await;
+    assert!(none.contains("no tool is offered"), "{none}");
 }
 
 #[tokio::test]

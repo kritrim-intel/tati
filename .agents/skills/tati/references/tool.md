@@ -9,6 +9,8 @@ Read this to define a tool, build a `ToolSet`, or run model tool calls. Module: 
 - Result content
 - Progress
 - State and stopping
+- Sources and live changes
+- Describing a tool
 - Schemas
 - ToolSet
 - Rules
@@ -80,6 +82,13 @@ failed.
 `ToolSource { fn tools(&self) -> Vec<Arc<dyn Tool>> }` is a group; add it with
 `AgentBuilder::tools(&source)`. `agent.tools()` (`LiveTools`) has `add`, `add_tool`, `remove`,
 `update` and `snapshot`. Changes apply from the next model call, never to a batch in flight.
+
+## Describing a tool
+
+`FunctionTool::with_output::<T>()` and `with_annotations(ToolAnnotations::new().read_only(true))`,
+or override `Tool::output_schema` / `Tool::annotations`. Read them with
+`tools.get(name)`. They are never sent to the provider, results are not checked against the
+schema, and annotations are not a security boundary: stop calls with approval or a hook.
 
 ## Schemas
 

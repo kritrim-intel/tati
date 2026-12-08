@@ -38,6 +38,24 @@ pub enum ResponseFormat {
     },
 }
 
+/// Whether the model may, must, or must in one particular way call a tool.
+///
+/// `Any` and `Tool` are constraints the server has to enforce. A client refuses them with
+/// `ModelError::InvalidRequest` unless its [`Dialect`](super::Dialect) says the server does,
+/// and neither `OllamaDialect` nor `LlamaServerDialect` does.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ToolChoice {
+    /// The model decides. The same as leaving the choice unset.
+    #[default]
+    Auto,
+    /// The model must call at least one of the offered tools.
+    Any,
+    /// The model must call the offered tool with this name.
+    Tool(String),
+}
+
 /// How much a model should think before answering.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -120,6 +138,9 @@ pub struct ChatRequest {
     /// Tools the model may call.
     #[serde(default)]
     pub tools: Vec<ToolSpec>,
+    /// Whether a tool must be called. `None` leaves it to the model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_choice: Option<ToolChoice>,
     /// Required answer shape.
     #[serde(default)]
     pub response_format: Option<ResponseFormat>,
@@ -132,7 +153,8 @@ pub struct ChatRequest {
     /// `tools`, `temperature`, `top_p`, `max_tokens`, `stop`, `seed`, `response_format`). A
     /// key colliding with one is rejected with `ModelError::InvalidRequest` when the request
     /// is sent; it never overwrites a typed field. The optional sampling fields (`top_k`,
-    /// `min_p`, the penalties, `thinking`) own their keys only while set.
+    /// `min_p`, the penalties, `thinking`) own their keys only while set, as does
+    /// `tool_choice` while it is `Any` or `Tool`.
     #[serde(default)]
     pub extra: Map<String, Value>,
     /// Who watches `Retry` backoffs for this request. Not serialized and ignored by
@@ -153,6 +175,12 @@ impl ChatRequest {
     /// Set the advertised tools.
     pub fn with_tools(mut self, tools: Vec<ToolSpec>) -> Self {
         self.tools = tools;
+        self
+    }
+
+    /// Set whether a tool must be called.
+    pub fn with_tool_choice(mut self, choice: ToolChoice) -> Self {
+        self.tool_choice = Some(choice);
         self
     }
 

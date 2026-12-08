@@ -46,11 +46,47 @@ provider-specific type. The builder methods are `base_url`, `api_key`, `api_key_
   captures what was really sent. See [11-small-model-readiness.md](11-small-model-readiness.md).
 - **Example.** `examples/client_config.rs` configures a client once and uses it directly, with
   no agent: defaults, a per-request override, the merged request, and streaming.
-- **`dialect`.** How generation options are spelled and which are refused. The presets set
+- **`dialect`.** How generation options are spelled and which settings are refused. The presets set
   `OllamaDialect` and `LlamaServerDialect`; `builder` uses `GenericDialect`. For another
-  OpenAI-compatible provider implement the `Dialect` trait (`sampling`, `thinking`) and pass it
-  in. A provider with a different wire format implements `ChatModel` instead. See the
+  OpenAI-compatible provider implement the `Dialect` trait (`sampling`, `thinking`,
+  `tool_choice`) and pass it in. A provider with a different wire format implements `ChatModel` instead. See the
   [provider plan](../roadmap/providers-plan.md).
+
+## Tool choice
+
+`ChatRequest::with_tool_choice` takes `ToolChoice::Auto` (the default), `Any` (call some tool)
+or `Tool(name)` (call that one).
+
+**The local servers cannot force a call**, so `OllamaDialect`, `LlamaServerDialect` and the
+default `GenericDialect` refuse `Any` and `Tool` with `ModelError::InvalidRequest`, before
+anything is sent. Sending a field the server ignores would look like it had obeyed. Checked with
+Qwen3.5 4B, thinking off:
+
+| Server | `required` | a named tool |
+| --- | --- | --- |
+| Ollama 0.40.16 | ignored: plain chat answered in text 3 of 3 | ignored: the other tool was called 3 of 3 |
+| `llama-server` build 12993 | not reliable: a text-only prompt called a tool 1 of 3 times, otherwise ran to the token limit | name is validated, but the other tool was still called |
+
+To steer a local model, offer only the tool you want and say so in the prompt. That narrows
+the choice but does not force a call, so check the reply.
+
+For a provider that does enforce it (OpenAI does), write the dialect:
+
+```rust
+#[derive(Debug)]
+struct MyProvider;
+
+impl Dialect for MyProvider {
+    fn tool_choice(&self, choice: &ToolChoice, body: &mut Map<String, Value>) -> Result<(), ModelError> {
+        standard_tool_choice(choice, body);
+        Ok(())
+    }
+}
+```
+
+A name that is not among the offered tools, or `Any` with no tools, is refused by every dialect.
+Prompt-JSON mode refuses `Any` and `Tool`. The choice belongs to one request: agents do not set
+it, because forcing a call on every turn would never let a run finish.
 
 ## One place for the wire format
 

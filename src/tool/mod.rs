@@ -4,6 +4,7 @@
 //! holds tools by name and runs calls safely: unknown tools, bad arguments and tool
 //! failures all come back as an error [`ToolOutput`] the model can read and retry.
 
+mod annotations;
 mod function;
 mod interrupt;
 mod schema;
@@ -25,6 +26,7 @@ use serde_json::{Map, Value};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+pub use annotations::ToolAnnotations;
 pub use function::FunctionTool;
 pub(crate) use interrupt::{CallLink, Raised};
 pub(crate) use schema::{normalize_output_schema, schema_for_output};
@@ -385,6 +387,19 @@ pub trait Tool: Send + Sync {
     /// accepts.
     fn check_args(&self, _args: &Value) -> Result<(), String> {
         Ok(())
+    }
+
+    /// JSON Schema of what a successful result holds, when the tool promises a shape. It
+    /// describes the tool to your code: it is not sent to the model, and tati does not check
+    /// results against it. The default is `None`.
+    fn output_schema(&self) -> Option<Value> {
+        None
+    }
+
+    /// What the tool says about its behavior (see [`ToolAnnotations`]). The default says
+    /// nothing.
+    fn annotations(&self) -> ToolAnnotations {
+        ToolAnnotations::default()
     }
 
     /// The most characters this tool's results may have, when it bounds them. A [`ToolSet`]

@@ -9,7 +9,10 @@ use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use super::{Approval, Tool, ToolContext, ToolError, ToolOutput, schema_for};
+use super::{
+    Approval, Tool, ToolAnnotations, ToolContext, ToolError, ToolOutput, schema_for,
+    schema_for_output,
+};
 
 type CallFuture = Pin<Box<dyn Future<Output = Result<ToolOutput, ToolError>> + Send>>;
 type Handler = Box<dyn Fn(Value, ToolContext) -> CallFuture + Send + Sync>;
@@ -62,6 +65,8 @@ pub struct FunctionTool {
     description: String,
     parameters: Value,
     approval: Approval,
+    output_schema: Option<Value>,
+    annotations: ToolAnnotations,
     handler: Handler,
     checker: Checker,
 }
@@ -91,6 +96,8 @@ impl FunctionTool {
             description: description.into(),
             parameters: schema_for::<A>(),
             approval: Approval::Never,
+            output_schema: None,
+            annotations: ToolAnnotations::default(),
             handler,
             checker: check_type::<A>,
         }
@@ -100,6 +107,21 @@ impl FunctionTool {
     #[must_use]
     pub fn with_approval(mut self, approval: Approval) -> Self {
         self.approval = approval;
+        self
+    }
+
+    /// Declare the shape of a successful result as the type `T` (see
+    /// [`Tool::output_schema`]).
+    #[must_use]
+    pub fn with_output<T: JsonSchema>(mut self) -> Self {
+        self.output_schema = Some(schema_for_output::<T>());
+        self
+    }
+
+    /// Set what the tool says about its behavior (see [`ToolAnnotations`]).
+    #[must_use]
+    pub fn with_annotations(mut self, annotations: ToolAnnotations) -> Self {
+        self.annotations = annotations;
         self
     }
 }
@@ -129,6 +151,14 @@ impl Tool for FunctionTool {
 
     fn approval(&self) -> Approval {
         self.approval
+    }
+
+    fn output_schema(&self) -> Option<Value> {
+        self.output_schema.clone()
+    }
+
+    fn annotations(&self) -> ToolAnnotations {
+        self.annotations.clone()
     }
 
     fn check_args(&self, args: &Value) -> Result<(), String> {

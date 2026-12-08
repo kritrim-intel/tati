@@ -33,8 +33,8 @@ configure a policy, and `.context_policy(ContextPolicy::default())` is the small
 ## Status
 
 Milestone 1 is in progress. Done: the core types (`message`, `error`, `ChatModel` and its
-stream events), the OpenAI-compatible client (Ollama / llama.cpp), the tool module (typed closure tools, portable
-names, JSON, image and document results, progress reports, conversation state, stop requests, near-miss tool names, tool groups and live changes, concurrent or sequential execution),
+stream events), the OpenAI-compatible client (Ollama / llama.cpp, with tool choice for providers that enforce it), the tool module (typed closure tools, portable
+names, JSON, image and document results, progress reports, conversation state, stop requests, near-miss tool names, tool groups and live changes, tool annotations and output schemas, concurrent or sequential execution),
 `testing::MockModel`, and the agent: builder, tool loop, events, `run`, `run_stream` and
 cancellation, a retry wrapper with endpoint concurrency limits, constrained output (JSON-schema
 `OutputConstraint`, typed decoding, per-server `ModelCapabilities`) and a prompt tool protocol

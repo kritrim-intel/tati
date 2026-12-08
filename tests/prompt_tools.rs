@@ -477,6 +477,18 @@ async fn resuming_after_a_stop_tool_run_keeps_roles_alternating() {
 }
 
 #[tokio::test]
+async fn a_forced_tool_choice_is_refused_in_prompt_mode() {
+    let stub = StubServer::start(vec![]).await;
+    let client = client_for(&stub);
+    let request = request_with_tool().with_tool_choice(tati::model::ToolChoice::Any);
+
+    let err = client.chat(request).await.unwrap_err();
+
+    assert!(matches!(err, ModelError::InvalidRequest(_)), "{err:?}");
+    assert!(stub.requests().is_empty(), "nothing reaches the server");
+}
+
+#[tokio::test]
 async fn a_response_format_cannot_be_combined_with_tools_in_prompt_mode() {
     let stub = StubServer::start(vec![json_text(r#"{"answer":"x"}"#, "stop")]).await;
     let client = client_for(&stub);

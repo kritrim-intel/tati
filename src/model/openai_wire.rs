@@ -8,7 +8,7 @@ use serde_json::{Map, Value, json};
 
 use super::dialect::Dialect;
 use super::stream::{BlockDelta, BlockStart, StreamEvent};
-use super::types::{ChatRequest, ChatResponse, FinishReason, ResponseFormat};
+use super::types::{ChatRequest, ChatResponse, FinishReason, ResponseFormat, ToolChoice};
 use crate::error::ModelError;
 use crate::message::{
     ContentBlock, ImageSource, Message, ToolCall, Usage, call_note, reply_text, result_text,
@@ -52,6 +52,9 @@ pub(super) fn request_body(
         });
         body.insert("tools".into(), Value::Array(tools.collect()));
     }
+    if let Some(choice) = forced_choice(request)? {
+        dialect.tool_choice(choice, &mut body)?;
+    }
     dialect.sampling(&request.options, &mut body)?;
     if let Some(mode) = request.options.thinking {
         dialect.thinking(mode, &mut body)?;
@@ -86,6 +89,21 @@ pub(super) fn request_body(
         body.insert(k.clone(), v.clone());
     }
     Ok(Value::Object(body))
+}
+
+/// The choice the server has to enforce, if any, checked against the offered tools.
+fn forced_choice(request: &ChatRequest) -> Result<Option<&ToolChoice>, ModelError> {
+    let problem = match &request.tool_choice {
+        None | Some(ToolChoice::Auto) => return Ok(None),
+        Some(ToolChoice::Any) if request.tools.is_empty() => "no tool is offered".to_owned(),
+        Some(ToolChoice::Tool(name)) if !request.tools.iter().any(|t| &t.name == name) => {
+            format!("`{name}` is not an offered tool")
+        }
+        Some(choice) => return Ok(Some(choice)),
+    };
+    Err(ModelError::InvalidRequest(format!(
+        "invalid tool choice: {problem}"
+    )))
 }
 
 /// The `messages` array. A `tool` message holds only text, so the images of a batch of

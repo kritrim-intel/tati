@@ -13,7 +13,10 @@ mod types;
 use async_trait::async_trait;
 
 pub use capabilities::ModelCapabilities;
-pub use dialect::{Dialect, GenericDialect, LlamaServerDialect, OllamaDialect, standard_sampling};
+pub use dialect::{
+    Dialect, GenericDialect, LlamaServerDialect, OllamaDialect, standard_sampling,
+    standard_tool_choice,
+};
 pub use openai::{
     LLAMA_SERVER_URL, OLLAMA_URL, OpenAiCompatBuilder, OpenAiCompatClient, ToolCallMode,
 };
@@ -27,7 +30,8 @@ pub use stream::{
     response_to_events,
 };
 pub use types::{
-    ChatRequest, ChatResponse, FinishReason, GenerationOptions, ResponseFormat, Thinking, ToolSpec,
+    ChatRequest, ChatResponse, FinishReason, GenerationOptions, ResponseFormat, Thinking,
+    ToolChoice, ToolSpec,
 };
 
 use crate::error::ModelError;

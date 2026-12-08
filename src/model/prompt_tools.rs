@@ -14,7 +14,7 @@
 
 use serde_json::{Value, json};
 
-use super::types::{ChatRequest, ChatResponse, FinishReason};
+use super::types::{ChatRequest, ChatResponse, FinishReason, ToolChoice};
 use crate::error::ModelError;
 use crate::message::{Message, ToolCall, result_text};
 
@@ -30,6 +30,11 @@ in the next user message. Use only these tools:";
 /// no tool history comes back unchanged. Offering tools together with a `response_format`
 /// is rejected, because the format would forbid the envelope.
 pub(super) fn project(request: &ChatRequest) -> Result<ChatRequest, ModelError> {
+    if !matches!(request.tool_choice, None | Some(ToolChoice::Auto)) {
+        return Err(ModelError::InvalidRequest(
+            "a forced tool choice cannot be enforced in prompt-JSON mode".into(),
+        ));
+    }
     let envelope = !request.tools.is_empty();
     if envelope && request.response_format.is_some() {
         return Err(ModelError::InvalidRequest(

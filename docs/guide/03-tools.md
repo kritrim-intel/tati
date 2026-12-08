@@ -189,6 +189,28 @@ asks for keep the tools they were offered, even a tool removed half way through 
 - A paused run resumes with the tools as they are then; a removed tool answers as unknown.
 - The context budget counts the tools of each request, so adding many tools leaves less history.
 
+## Describing a tool to your code
+
+A tool can say more than the model is told:
+
+```rust
+let search = FunctionTool::new("search", "Search the notes.", handler)
+    .with_output::<Hits>()
+    .with_annotations(ToolAnnotations::new().read_only(true));
+
+let tool = agent.tools().snapshot().get("search").cloned();
+```
+
+A tool type overrides `Tool::output_schema` and `Tool::annotations` instead.
+
+- The annotations are `title`, `read_only`, `destructive`, `idempotent` and `open_world`, as in
+  MCP. `None` means the tool does not say.
+- Neither is sent to the model or the provider, and tati does not act on them. The spec stays
+  name, description and parameters.
+- Results are not checked against the output schema.
+- Annotations are the tool's own claim, so they are **not a security boundary**. To stop a call
+  use [approval or a hook](18-interrupts.md).
+
 ## Schemas
 
 Derive the parameter schema from the argument struct, which also deserializes the arguments:
