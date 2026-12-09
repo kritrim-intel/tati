@@ -133,9 +133,9 @@ impl Session {
     ///
     /// The pause is used up in the store before anything runs, so the waiting calls run at
     /// most once: a second handle answering the same pause gets `StaleRevision`. This is as
-    /// strong as the store's revision check, and
-    /// [`FileSessionStore`](super::FileSessionStore) holds it within one store value only, not
-    /// across processes. If the run
+    /// strong as the store's revision check, which
+    /// [`FileSessionStore`](super::FileSessionStore) makes atomic across processes with a file
+    /// lock. If the run
     /// then fails, is dropped or the process dies, the stored conversation shows the waiting
     /// calls as unfinished. Answers that do not fit are refused before anything is written.
     pub async fn answer(

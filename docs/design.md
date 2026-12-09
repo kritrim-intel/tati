@@ -424,7 +424,8 @@ let response = agent.run("task", &mut ctx).await?;
   not stored and is supplied again on resume. `Session` binds store, id and context and commits
   only `Agent::run`s that end in `EndTurn` (other outcomes keep the prior context). Saves are atomic for readers (unique exclusive sibling temp file, `sync_all`,
   rename; crash durability is weaker: best-effort Unix directory sync), run in a lock-owning
-  spawned task so cancellation cannot half-commit, are serialized per store, and rejected with
+  spawned task so cancellation cannot half-commit, are serialized across processes by a per-session OS file lock
+  (`File::try_lock`, polled; the reason for Rust 1.89), and rejected with
   `StaleRevision` when the revision is not the stored one (0 means create). `NotFound`,
   `Corrupt` and `UnsupportedVersion` are distinct; an unreadable file is never overwritten.
   Resumed history is reprojected by `ContextPolicy` as usual. `Error::Session` wraps the

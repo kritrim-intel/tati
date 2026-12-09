@@ -15,6 +15,8 @@ use crate::message::{Message, Usage};
 use crate::runtime::{Context, Pause};
 
 const TEMP_ATTEMPTS: usize = 32;
+/// How often a save waiting for another process's commit tries the lock again.
+const LOCK_POLL: std::time::Duration = std::time::Duration::from_millis(10);
 
 /// The on-disk shape of version 1, borrowed for writing.
 #[derive(Serialize)]
@@ -91,8 +93,10 @@ struct Inner {
 /// **Concurrency and cancellation.** Saves through one store are serialized and the revision
 /// check runs under the lock. The commit (check, write, rename, cleanup) runs in its own
 /// spawned task that owns the lock, so dropping the `save` future cannot abandon a half-done
-/// commit or let a second save slip in. The lock does not span processes or two store values
-/// on the same directory. Needs a Tokio runtime.
+/// commit or let a second save slip in. The commit also holds an operating-system lock on
+/// `.s-<name>.lock` (never deleted), so another process or store value on the same directory
+/// waits for it, then sees the new revision. The lock needs a file system that supports
+/// advisory locks; a save fails with an I/O error where it does not. Needs a Tokio runtime.
 pub struct FileSessionStore {
     inner: Arc<Inner>,
 }
@@ -154,6 +158,38 @@ impl Inner {
         decode(id, &bytes).map(Some)
     }
 
+    fn lock_path(&self, id: &SessionId) -> PathBuf {
+        self.dir.join(format!(".{}.lock", file_stem(id)))
+    }
+
+    /// Take the operating-system lock on a session, which also excludes other processes and
+    /// other store values on the directory. Released when the returned file is dropped. The
+    /// lock file is never deleted: removing it would let two holders lock different files.
+    async fn lock_file(&self, id: &SessionId) -> Result<std::fs::File, SessionError> {
+        tokio::fs::create_dir_all(&self.dir)
+            .await
+            .map_err(|e| io(id, "create directory", e))?;
+        let file = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.lock_path(id))
+            .await
+            .map_err(|e| io(id, "open lock file", e))?
+            .into_std()
+            .await;
+        // Polled, so no runtime thread blocks while another process holds the lock.
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(file),
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    tokio::time::sleep(LOCK_POLL).await;
+                }
+                Err(std::fs::TryLockError::Error(e)) => return Err(io(id, "lock session", e)),
+            }
+        }
+    }
+
     /// The whole commit, run under the write lock by an owned task.
     async fn commit(
         &self,
@@ -161,6 +197,9 @@ impl Inner {
         context: &Context,
         expected_revision: u64,
     ) -> Result<u64, SessionError> {
+        // Held to the end of the commit, so the revision check and the rename are one step
+        // for every process.
+        let _session = self.lock_file(id).await?;
         // A stored file this library cannot read is an error, never silently replaced.
         let actual = self.read(id).await?.map_or(0, |s| s.revision);
         if actual != expected_revision {
@@ -399,6 +438,8 @@ mod tests {
         let mut names: Vec<String> = std::fs::read_dir(dir)
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            // The per-session lock files stay by design.
+            .filter(|name| !name.ends_with(".lock"))
             .collect();
         names.sort();
         names
@@ -500,6 +541,39 @@ mod tests {
         let loaded = store.load(&id("s")).await.unwrap();
         assert_eq!((loaded.revision, loaded.context), (rev + 1, ctx("first")));
         assert_eq!(files(&tmp.0), vec!["s-s.json"]);
+    }
+
+    #[tokio::test]
+    async fn a_second_store_on_the_same_directory_waits_for_the_commit_in_progress() {
+        let tmp = TempDir::new("two-stores");
+        let (a, b) = (
+            Arc::new(FileSessionStore::new(&tmp.0)),
+            Arc::new(FileSessionStore::new(&tmp.0)),
+        );
+        let rev = a.save(&id("s"), &ctx("base"), 0).await.unwrap();
+        let gate = Arc::new(Gate::default());
+        a.inner.hooks.lock().unwrap().gate = Some(gate.clone());
+
+        let first = {
+            let a = a.clone();
+            tokio::spawn(async move { a.save(&id("s"), &ctx("first"), rev).await })
+        };
+        gate.reached.notified().await; // the first commit holds the session, rename pending
+        let second = {
+            let b = b.clone();
+            tokio::spawn(async move { b.save(&id("s"), &ctx("second"), rev).await })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert!(!second.is_finished(), "the second save did not wait");
+        gate.release.notify_one();
+
+        assert_eq!(first.await.unwrap().unwrap(), rev + 1);
+        let err = second.await.unwrap().unwrap_err();
+        assert!(
+            matches!(err, SessionError::StaleRevision { actual, .. } if actual == rev + 1),
+            "{err:?}"
+        );
+        assert_eq!(a.load(&id("s")).await.unwrap().context, ctx("first"));
     }
 
     #[tokio::test]

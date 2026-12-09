@@ -34,8 +34,8 @@ up.
 - Answer every waiting id exactly once, or `ResumeError`.
 - Rebuild the agent the same way before resuming; the pause holds no configuration.
 - `Session::answer` uses the pause up before running, so waiting calls run at most once; if the
-  run fails they show as "may or may not have run". With `FileSessionStore` this holds within
-  one store value, not across processes. With plain `Agent::resume`, never resume the
+  run fails they show as "may or may not have run". `FileSessionStore` holds this across
+  processes with a file lock. With plain `Agent::resume`, never resume the
   same `Context` copy twice.
 - A question asked again gets a new id.
 - A hook that changes a call on resume drops that tool's own answers and child agent.

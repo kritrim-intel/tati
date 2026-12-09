@@ -12,8 +12,9 @@
 //! ```
 //!
 //! Each integration-test file that uses it declares `mod common;` and may not use every
-//! item, hence the `dead_code` expectation.
-#![expect(
+//! item, hence the `dead_code` allowance (an `expect` is fulfilled on some Rust versions and
+//! not on others).
+#![allow(
     dead_code,
     reason = "shared by several test files, each using a subset"
 )]

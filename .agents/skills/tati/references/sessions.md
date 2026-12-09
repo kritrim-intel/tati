@@ -44,7 +44,7 @@ let reply = session.run(&agent, "My name is Ada.").await?;                 // ru
 id stored inside and checked. Save: exclusive unique temp file, `sync_all`, atomic rename (live
 readers see old or new), best-effort Unix directory sync (a first save can still be lost on
 power failure). The commit runs in a spawned task holding the lock, so dropping the future
-cannot half-commit. Serialized per store value, not across processes. Tool-call/result groups
+cannot half-commit. Serialized across processes by a file lock. Tool-call/result groups
 are validated on save and load (`Corrupt`).
 
 ## Custom store

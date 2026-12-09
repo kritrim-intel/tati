@@ -395,6 +395,7 @@ async fn ids_differing_only_by_case_are_separate_sessions_on_disk() {
     let mut names: Vec<String> = std::fs::read_dir(dir.path())
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().to_lowercase())
+        .filter(|name| !name.ends_with(".lock"))
         .collect();
     names.sort();
     names.dedup();

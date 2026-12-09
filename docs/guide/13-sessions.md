@@ -102,6 +102,14 @@ reads as missing), and a later save can revert to the previous whole snapshot. O
 platforms no directory sync is attempted. Callers who need the stronger guarantee should
 inject a transactional `SessionStore`.
 
+**Locking across processes.** A save also holds an operating-system file lock on the hidden
+`.s-<name>.lock` next to the snapshot (never deleted) while it checks the revision and
+renames. Another process, or another store value on the same directory, waits for it and then
+gets `StaleRevision` if it saved from an older revision. This is what lets `Session::answer`
+promise that a paused call runs at most once even when two processes try to answer it. The
+lock needs a file system with advisory locks (a local disk is fine); where it is missing, a
+save fails with an I/O error rather than going unprotected. It is why tati needs Rust 1.89.
+
 **File names.** The file is `<dir>/s-<name>.json`, where `<name>` is the id with every
 uppercase letter written as `~` plus its lowercase form. Ids that differ only by case stay
 distinct on case-insensitive volumes, and the `s-` prefix keeps Windows device names such as
