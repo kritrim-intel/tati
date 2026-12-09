@@ -9,6 +9,15 @@ license = "MIT"
 keywords = ["ai", "agent", "llm", "local-first", "workflow"]
 categories = ["asynchronous", "development-tools"]
 
+[features]
+default = []
+# Sandbox and ready-made tools. See docs/guide/19-sandbox.md.
+tools = ["tokio/process", "tokio/io-util"]
+
+[[example]]
+name = "sandbox"
+required-features = ["tools"]
+
 [dependencies]
 async-trait = "0.1.92"
 futures-core = "0.3.34"

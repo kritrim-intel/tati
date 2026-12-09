@@ -504,6 +504,16 @@ let response = agent.run("task", &mut ctx).await?;
   bound its own validation errors; `DelegateTool::call` caps every result. Cancellation and usage
   come from `AgentTool`. Guide: `docs/guide/16-delegation.md`.
 
+### Sandbox (feature `tools`)
+
+`Sandbox` (`execute`, `read_file`, `write_file`, `list_files`) is what shell and file tools run
+through. It sits beside the tool layer and depends on none of it. Unlike Strands there is no
+default and no separate code-execution method: a program with arguments and standard input
+covers both. `LocalSandbox` is the host: no isolation, a short environment allow-list so secrets
+are not passed to model-written commands, and a process group per program, killed through
+`/bin/sh` because the crate has no `unsafe` and no `libc` dependency. Guide:
+`docs/guide/19-sandbox.md`.
+
 ### Workflow (Milestone 3.6)
 
 Sequential only. `Step` is an object-safe async trait over `serde_json::Value`
@@ -623,7 +633,7 @@ Approved dependency set (in `Cargo.toml`):
 
 | Crate | Purpose |
 | --- | --- |
-| `tokio` | async runtime (`rt-multi-thread`, `macros`, `sync`, `time`; dev-only `net`, `io-util` for the test stub server) |
+| `tokio` | async runtime (`rt-multi-thread`, `macros`, `sync`, `time`; dev-only `net`, `io-util` for the test stub server; `process` and `io-util` with the `tools` feature) |
 | `reqwest` | HTTP client (`json`, `rustls`, no default features) |
 | `serde`, `serde_json` | serialization and JSON |
 | `thiserror` | structured errors |

@@ -17,6 +17,8 @@ pub mod message;
 pub mod model;
 pub mod output;
 pub mod runtime;
+#[cfg(feature = "tools")]
+pub mod sandbox;
 pub mod session;
 pub mod testing;
 pub mod tool;

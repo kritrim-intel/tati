@@ -52,6 +52,14 @@ observation; see [hooks](docs/guide/12-hooks.md)), agents as tools (`Agent::as_t
 `AgentStep`; see [workflow](docs/guide/17-workflow.md)). Runs can pause for approval or input and resume, also after a
 restart (see [approval and interrupts](docs/guide/18-interrupts.md)). Config comes later.
 
+## Features
+
+The default build has no optional parts.
+
+| Feature | Adds |
+| --- | --- |
+| `tools` | The [sandbox](docs/guide/19-sandbox.md) shell and file tools run through. |
+
 ## License
 
 MIT. Free to use, modify and distribute. See [LICENSE](LICENSE).
