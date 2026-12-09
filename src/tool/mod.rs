@@ -5,6 +5,7 @@
 //! failures all come back as an error [`ToolOutput`] the model can read and retry.
 
 mod annotations;
+mod deferred;
 mod function;
 mod interrupt;
 mod schema;
@@ -27,6 +28,8 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 pub use annotations::ToolAnnotations;
+pub use deferred::{DEFERRED_STATE_KEY, LOAD_TOOLS};
+pub(crate) use deferred::{listing as deferred_listing, load_tools, loaded as loaded_tools};
 pub use function::FunctionTool;
 pub(crate) use interrupt::{CallLink, Raised};
 pub(crate) use schema::{normalize_output_schema, schema_for_output};

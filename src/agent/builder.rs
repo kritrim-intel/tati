@@ -126,6 +126,26 @@ impl AgentBuilder {
         self
     }
 
+    /// Add a tool the model sees by name and one line first. It loads the full schema with
+    /// `load_tools` when it needs the tool. This saves the schema tokens of tools a run never
+    /// uses; see the deferred loading guide.
+    pub fn deferred_tool(mut self, tool: impl Tool + 'static) -> Self {
+        if let Err(e) = self.tools.add_deferred(tool) {
+            self.tool_error.get_or_insert(e);
+        }
+        self
+    }
+
+    /// Add a group of tools, all deferred (see [`deferred_tool`](Self::deferred_tool)).
+    pub fn deferred_tools(mut self, source: &impl ToolSource) -> Self {
+        for tool in source.tools() {
+            if let Err(e) = self.tools.add_deferred_shared(tool) {
+                self.tool_error.get_or_insert(e);
+            }
+        }
+        self
+    }
+
     /// Add a group of tools (see [`ToolSource`]).
     pub fn tools(mut self, source: &impl ToolSource) -> Self {
         for tool in source.tools() {
@@ -272,7 +292,13 @@ impl AgentBuilder {
         if let Some(e) = self.tool_error {
             return Err(e.into());
         }
-        if let Some(unknown) = self.stop_at_tools.iter().find(|n| !self.tools.contains(n)) {
+        // The tool that loads the deferred ones exists exactly when there are some.
+        let mut tools = self.tools;
+        let deferred = tools.deferred_names();
+        if !deferred.is_empty() {
+            tools.add(crate::tool::load_tools(deferred))?;
+        }
+        if let Some(unknown) = self.stop_at_tools.iter().find(|n| !tools.contains(n)) {
             return Err(AgentBuildError::UnknownStopTool(unknown.clone()));
         }
         Ok(Agent {
@@ -281,7 +307,7 @@ impl AgentBuilder {
                 agent_name: self.name,
                 instructions: self.instructions,
                 model: self.model,
-                tools: LiveTools::new(self.tools),
+                tools: LiveTools::new(tools),
                 max_iterations: self.max_iterations,
                 finalize_on_exhaustion: self.finalize_on_exhaustion,
                 stop_at_tools: self.stop_at_tools.into_iter().collect::<HashSet<_>>(),

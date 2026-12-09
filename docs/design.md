@@ -562,6 +562,19 @@ converted on a blocking thread. Model-set headers are dropped on a cross-origin 
 text never carries the address, which can hold a token in its query. Guide:
 `docs/guide/1-tools/05-web-tools.md`.
 
+### Deferred tool loading (core)
+
+Tools added with `AgentBuilder::deferred_tool` are offered by name and first description line,
+in the instructions, until the model calls `load_tools`. `ToolSet` entries carry a `deferred`
+flag; the executor offers `specs_loaded(loaded)` and appends the "Not loaded" list when it builds
+a request, so token budgeting counts exactly what is sent. The loaded set is `ToolState`
+(`Context::state["deferred_tools"]`), which is already saved with sessions and pauses, so
+nothing new has to be persisted and a resumed run offers the same tools. `load_tools` is created
+by `build()` over the names deferred at that time; tools added later through `LiveTools` are not
+deferred. A call to an unloaded tool is not run: it is loaded and the error carries the schema,
+because a small model that names a tool from the list should get one more try, not a dead end.
+No feature or crate: it is a flag and a small tool. Guide: `docs/guide/4-agents/07-deferred-loading.md`.
+
 ### Direct tool calls
 
 `Agent::call_tool` is a run whose only step is one tool batch holding the application's call, so

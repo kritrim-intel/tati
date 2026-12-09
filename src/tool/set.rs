@@ -62,6 +62,8 @@ fn is_portable_name(name: &str) -> bool {
 struct Entry {
     tool: Arc<dyn Tool>,
     spec: ToolSpec,
+    /// Offered to the model by name only, until it loads the tool.
+    deferred: bool,
 }
 
 /// Tools addressable by name, in insertion order.
@@ -93,6 +95,25 @@ impl ToolSet {
 
     /// Add an already shared tool.
     pub fn add_shared(&mut self, tool: Arc<dyn Tool>) -> Result<&mut Self, ToolSetError> {
+        self.add_entry(tool, false)
+    }
+
+    /// Add a tool the model sees by name only, until it calls `load_tools` for it. See
+    /// [`AgentBuilder::deferred_tool`](crate::agent::AgentBuilder::deferred_tool).
+    pub fn add_deferred(&mut self, tool: impl Tool + 'static) -> Result<&mut Self, ToolSetError> {
+        self.add_entry(Arc::new(tool), true)
+    }
+
+    /// Add an already shared tool as deferred.
+    pub fn add_deferred_shared(&mut self, tool: Arc<dyn Tool>) -> Result<&mut Self, ToolSetError> {
+        self.add_entry(tool, true)
+    }
+
+    fn add_entry(
+        &mut self,
+        tool: Arc<dyn Tool>,
+        deferred: bool,
+    ) -> Result<&mut Self, ToolSetError> {
         let name = tool.name().to_owned();
         if name.trim().is_empty() {
             return Err(ToolSetError::EmptyName);
@@ -112,7 +133,14 @@ impl ToolSet {
         if let Err(reason) = super::validate::full::compile(&spec.parameters) {
             return Err(ToolSetError::InvalidSchema { name, reason });
         }
-        self.insert(name, Entry { tool, spec });
+        self.insert(
+            name,
+            Entry {
+                tool,
+                spec,
+                deferred,
+            },
+        );
         Ok(self)
     }
 
@@ -227,6 +255,37 @@ impl ToolSet {
         self.entries.iter().map(|e| e.spec.clone()).collect()
     }
 
+    /// Names of the deferred tools, in insertion order.
+    pub fn deferred_names(&self) -> Vec<String> {
+        self.entries
+            .iter()
+            .filter(|e| e.deferred)
+            .map(|e| e.spec.name.clone())
+            .collect()
+    }
+
+    /// The specs to offer when the tools named in `loaded` are the deferred ones already
+    /// loaded: every tool that is not deferred, and those that are loaded.
+    pub fn specs_loaded(&self, loaded: &std::collections::HashSet<String>) -> Vec<ToolSpec> {
+        self.entries
+            .iter()
+            .filter(|e| !e.deferred || loaded.contains(&e.spec.name))
+            .map(|e| e.spec.clone())
+            .collect()
+    }
+
+    /// `(name, description)` of the deferred tools not in `loaded`.
+    pub(crate) fn unloaded(
+        &self,
+        loaded: &std::collections::HashSet<String>,
+    ) -> Vec<(String, String)> {
+        self.entries
+            .iter()
+            .filter(|e| e.deferred && !loaded.contains(&e.spec.name))
+            .map(|e| (e.spec.name.clone(), e.spec.description.clone()))
+            .collect()
+    }
+
     /// The approval policy of the tool `name` [resolves](ToolSet::resolve) to, or `None` if
     /// there is none.
     pub fn approval(&self, name: &str) -> Option<Approval> {
@@ -298,6 +357,16 @@ impl ToolSet {
                 return output;
             }
         };
+        // A deferred tool the model never loaded is not run on a guess: it is loaded now, and
+        // the model gets its schema to call again with the right arguments.
+        if entry.deferred && !super::deferred::is_loaded(ctx, &entry.spec.name) {
+            super::deferred::mark_loaded(ctx, [entry.spec.name.as_str()]);
+            return ToolOutput::error(format!(
+                "Error: `{}` was not loaded, so it did not run. It is loaded now. Call it again \
+                 with arguments of this schema: {}",
+                entry.spec.name, entry.spec.parameters
+            ));
+        }
         match entry.tool.call(args, ctx).await {
             Ok(output) => output,
             Err(e) => e.into_output(),

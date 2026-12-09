@@ -33,7 +33,7 @@ use crate::model::{
 use crate::tool::LiveTools;
 use crate::tool::{
     Approval, CallLink, Claim, Limits, Raised, Reservation, ToolContext, ToolOutput, ToolSet,
-    ToolState, TreeLink, UsageSink,
+    ToolState, TreeLink, UsageSink, deferred_listing, loaded_tools,
 };
 
 /// Events buffered between the loop and its consumer. A slow consumer slows the loop.
@@ -879,10 +879,16 @@ impl Run {
         } else {
             format!("{}\n\n{extra}", self.config.instructions)
         };
+        // Deferred tools the model has not loaded are named in the instructions, not offered.
+        let loaded = loaded_tools(&self.ctx.state);
+        let unloaded = self.tools.unloaded(&loaded);
+        if !finalizing && !unloaded.is_empty() {
+            instructions = join_block(instructions, Some(deferred_listing(&unloaded)));
+        }
         let tools = if finalizing {
             Vec::new()
         } else {
-            self.tools.specs()
+            self.tools.specs_loaded(&loaded)
         };
         let mut trimmed = None;
         let mut tokens = 0;
