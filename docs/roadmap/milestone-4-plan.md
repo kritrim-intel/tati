@@ -30,8 +30,10 @@ qualification critical path. M4.4 splits in two. M4.5 last.
   separately. The context test skips without `TATI_CTX`; make it part of the documented run.
 - Predefine pass thresholds, record seeds, failure classes and redacted transcripts. The eval
   harness collapses errors to `false`; keep the error class.
-- Status: 4B on llama-server (`qwen3.5-4b`, Q4_K_M, 32768 per slot) passes the opt-in live
-  suite (chat, constrained output). 9B and the other cells are not run yet.
+- Status: measured, not passed. All four cells ran; none qualifies, see
+  [qualification.md](../qualification.md). Open: the token estimate exceeds the budget (every
+  cell), 9B two tools on Ollama and 9B delegation on llama-server are below threshold, and
+  Ollama truncates oversized requests silently.
 
 ### M4.2 Sampling, thinking and streamed tool calls
 

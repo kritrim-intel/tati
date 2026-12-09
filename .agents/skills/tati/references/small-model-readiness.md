@@ -8,6 +8,7 @@ structured-output reliability.
 - Target models and the 32k floor
 - Bounded integer schemas
 - Sampling and thinking
+- Known limits at 32k
 - The evaluation harness
 
 ## Target models and the 32k floor
@@ -40,10 +41,17 @@ any call. `top_k` and `min_p` work
 on llama-server only. A set typed field owns its wire key: the same key in `extra` is
 `ModelError::InvalidRequest`. No model-specific defaults are bundled.
 
+## Known limits at 32k
+
+Measured on Qwen3.5: the character-based token estimate undercounts digit-heavy text, so a
+trimmed request can exceed the window less the reserve. Ollama truncates an oversized request
+without an error; `llama-server` returns `ContextOverflow`. A 9B reply can arrive with empty
+content and the answer in `reasoning`, so check for empty text.
+
 ## The evaluation harness
 
 `cargo run --release --example small_model_eval` with `TATI_MODEL`, `TATI_EVAL_RUNS` (default 5),
-`TATI_BACKEND`, `TATI_BASE_URL`. It prints a success-rate table for tasks (native tool call,
-two-tool sequence, bounded verdict) across native/PromptJson and with/without
-`ToolRepairPolicy`. Unset `TATI_MODEL` runs offline with `MockModel`. Run `ollama stop <model>`
+`TATI_BACKEND`, `TATI_BASE_URL`, `TATI_EVAL_CONFIG`, `TATI_THINKING`, `TATI_EVAL_OUT`. It prints a
+success-rate table for tasks (native tool call, two-tool sequence, bounded verdict, delegation)
+across native/PromptJson and with/without `ToolRepairPolicy`, then each failure's class. Unset `TATI_MODEL` runs offline with `MockModel`. Run `ollama stop <model>`
 when done.

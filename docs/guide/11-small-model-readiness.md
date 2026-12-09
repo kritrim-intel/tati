@@ -90,11 +90,16 @@ TATI_MODEL=qwen3.5:9b TATI_EVAL_RUNS=5 cargo run --release --example small_model
 cargo run --example small_model_eval       # offline, scripted MockModels
 ```
 
-- Tasks: one native `add` call, a two-tool sequence (`add` then `multiply`), and a structured
-  verdict with an integer bounded to 1..=10.
+- Tasks: one native `add` call, a two-tool sequence (`add` then `multiply`), a structured
+  verdict with an integer bounded to 1..=10, and a delegation to two specialists.
 - Configurations: native tool calls and `ToolCallMode::PromptJson`, each with and without
   `ToolRepairPolicy`.
-- Environment: `TATI_MODEL`, `TATI_EVAL_RUNS` (default 5), `TATI_BACKEND`, `TATI_BASE_URL`.
+- Environment: `TATI_MODEL`, `TATI_EVAL_RUNS` (default 5), `TATI_BACKEND`, `TATI_BASE_URL`,
+  `TATI_EVAL_CONFIG` (run one configuration, e.g. `"native, repair"`), `TATI_THINKING`
+  (`on`/`off`) and `TATI_EVAL_OUT` (append one JSON line per run, with the transcript).
+- Live runs share one sampling profile and use the run index as the seed. Each failure is
+  listed with its class.
+- The gate and the measured results are in [the 32k qualification](../qualification.md).
 - A transport failure or timeout counts as a failed run.
 - Unload the model afterwards with `ollama stop <model>`.
 

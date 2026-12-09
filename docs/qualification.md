@@ -1,0 +1,103 @@
+# 32k qualification (M4.1)
+
+## Gate
+
+Set before the first run.
+
+- Cells: Qwen3.5 4B and 9B, each on Ollama and on `llama-server`.
+- Configuration under test: native tool calls with `ToolRepairPolicy::new(2)`.
+- Tasks: tool call, two tools, verdict, delegation.
+- 20 runs per task, seeds 0 to 19. A task passes with 18 or more.
+- A cell qualifies when all four tasks pass, a near-limit request is answered within the
+  window less the 4,096 reserve, and the overflow behavior is known.
+
+Other configurations (no repair, `PromptJson`) are reported when run but do not gate.
+
+## Result
+
+**No cell qualifies yet.** Every cell fails the near-limit check, and two also fail a task.
+
+| Cell | Tool call | Two tools | Verdict | Delegation | Near limit | Overflow |
+|---|---|---|---|---|---|---|
+| 4B, Ollama | 19 | 20 | 20 | 20 | fail | silent truncation |
+| 9B, Ollama | 19 | **9** | 20 | 20 | fail | silent truncation |
+| 4B, `llama-server` | 20 | 20 | 20 | 20 | fail | `ContextOverflow` |
+| 9B, `llama-server` | 20 | 18 | 20 | **13** | fail | `ContextOverflow` |
+
+## Pins
+
+- GPU: RTX 4060 Laptop, 8188 MiB, driver 595.112.07. Every model ran fully on the GPU.
+- Ollama 0.40.16 with `OLLAMA_CONTEXT_LENGTH=32768`, `OLLAMA_KV_CACHE_TYPE=q8_0`,
+  `OLLAMA_FLASH_ATTENTION=1`. Models `qwen3.5:4b` (`d8b0f5e9760c`, Q4_K_M, 3.8 GB) and
+  `qwen3.5:9b` (`6488c96fa5fa`, Q4_K_M, 6.1 GB).
+- llama.cpp `b12993-0570c9701`, started with:
+
+  ```bash
+  llama-server -m "$GGUF" --alias qwen3.5-4b -c 32768 -np 1 --jinja -ngl 99 --fit off \
+    --flash-attn on --cache-type-k q8_0 --cache-type-v q8_0 --host 127.0.0.1 --port 8080
+  ```
+
+  `/props` reported one slot of 32,768 tokens for both models.
+
+| Model file | SHA-256 | Chat template SHA-256 (first 16) | GPU memory |
+|---|---|---|---|
+| `Qwen3.5-4B-Q4_K_M.gguf` | `217002fa8008ef4fc6d548353a3aebef055a96e6ff8e0e2c0953ef8254a89c14` | `a4aee8afcf2e0711` | 3839 MiB |
+| `Qwen3.5-9B-UD-Q4_K_XL.gguf` (unsloth) | `6f5d30666c2d8ae16a306e616d95341dcf3cc46810df84d7e6f5a7d1e4c1b293` | `7f0e529032c25183` | 6095 MiB |
+
+The 9B quantization and template differ between the backends, so the two 9B cells compare two
+setups, not two servers.
+
+Sampling: temperature 1.0, top-p 0.95, top-k 20 (ignored by Ollama, whose model default is also
+20), presence penalty 1.5, `max_tokens` 4096, seed = run index, thinking at the server default
+(on).
+
+## Task failures
+
+- **9B, Ollama, two tools (11 of 20 failed).** Seven runs repeated a call that had already
+  succeeded, three ended with an empty reply and one hit the iteration limit.
+- **9B, `llama-server`, two tools (2 failed).** Both ended with an empty reply.
+- **9B, `llama-server`, delegation (7 failed).** In six, a specialist returned no text. In one, a
+  specialist hit its iteration limit; the lead still answered correctly. The harness labels
+  all seven `missed specialist`.
+- **Tool call, Ollama (one run each on 4B and 9B).** The model called `add` twice.
+
+In all five empty two-tools replies, `content` was empty and the correct answer was in
+`reasoning`. Tati reports such a run as a normal end of turn, and `DelegateTool` returns
+`(agent ... returned no text)` as a successful result. Specialist transcripts are not recorded,
+so whether the empty specialist replies have the same cause is not verified.
+
+## Context
+
+`tests/live_context.rs` sends far more history than fits.
+
+- **Near limit** (default `ContextPolicy`, one tool, 4,096 reserve; budget 28,672):
+  `llama-server` counted 29,923 input tokens for both models. The `CharTokenEstimator`
+  (characters / 4) undercounts this digit-heavy text. Ollama reported 32,580 for both models;
+  why its count differs from `llama-server`'s is not explained.
+- **Overflow** (no policy): `llama-server` rejects the request (177,518 tokens) and tati
+  returns `ModelError::ContextOverflow`. Ollama answers normally with about 32.6k input tokens,
+  so it truncates silently and tati's overflow recovery cannot trigger.
+
+## Opt-in live tests
+
+On `llama-server`, 4B passed every live test except near limit. 9B also failed
+`live_llama_server_constrained_output`: with no `max_tokens` and thinking on, the reply was
+truncated after about 14 minutes. Delegation passed 3 of 3 for both.
+
+On Ollama, 4B and 9B passed every live test except near limit. In the delegation test 4B
+reached both specialists in 3 of 3 runs and 9B in 2 of 3; both gave the correct answer in 3 of 3.
+
+## Reproduce
+
+```bash
+TATI_BACKEND=llama-server TATI_MODEL=qwen3.5-4b TATI_EVAL_RUNS=20 \
+  TATI_EVAL_CONFIG="native, repair" TATI_EVAL_OUT=qualification-runs/4b.jsonl \
+  cargo run --release --example small_model_eval
+TATI_LIVE_LLAMA_SERVER_MODEL=qwen3.5-4b TATI_CTX=32768 TATI_LIVE_RUNS=3 \
+  cargo test --no-fail-fast live_ -- --nocapture --test-threads=1
+```
+
+For Ollama use `TATI_BACKEND=ollama`, `TATI_MODEL=qwen3.5:4b` and
+`TATI_LIVE_OLLAMA_MODEL=qwen3.5:4b`. `TATI_CTX` enables the context-window test, which skips
+without it. Transcripts contain only the synthetic task data; `qualification-runs/` is not
+committed.

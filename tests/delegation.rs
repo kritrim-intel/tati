@@ -1332,7 +1332,8 @@ async fn validation_errors_dispatched_without_repair_respect_the_result_cap() {
 
 // ------------------------------------------------------------------ live (opt-in)
 //
-// Set `TATI_LIVE_OLLAMA_MODEL` (and optionally `TATI_LIVE_OLLAMA_URL`, `TATI_LIVE_RUNS`) to run.
+// Set `TATI_LIVE_OLLAMA_MODEL` or `TATI_LIVE_LLAMA_SERVER_MODEL` (each with an optional `_URL`,
+// and `TATI_LIVE_RUNS`) to run.
 // Each specialist owns a private fact only its tool can return, so a correct final answer
 // proves the lead really delegated to both. Assertions check structure and the shared budget,
 // and the tally is printed because small models do not delegate every time.
@@ -1362,12 +1363,12 @@ impl Tool for Fact {
     }
 }
 
-#[tokio::test]
-async fn live_ollama_delegation_reaches_both_specialists() {
-    let Some(model) = std::env::var("TATI_LIVE_OLLAMA_MODEL")
-        .ok()
-        .filter(|m| !m.is_empty())
-    else {
+async fn live_delegation(
+    model_var: &str,
+    url_var: &str,
+    preset: fn(&str) -> tati::model::OpenAiCompatBuilder,
+) {
+    let Some(model) = std::env::var(model_var).ok().filter(|m| !m.is_empty()) else {
         return;
     };
     let runs: usize = std::env::var("TATI_LIVE_RUNS")
@@ -1377,8 +1378,8 @@ async fn live_ollama_delegation_reaches_both_specialists() {
     let mut delegated_both = 0;
     let mut answered = 0;
     for _ in 0..runs {
-        let mut builder = tati::model::OpenAiCompatClient::ollama(&model);
-        if let Ok(url) = std::env::var("TATI_LIVE_OLLAMA_URL")
+        let mut builder = preset(&model);
+        if let Ok(url) = std::env::var(url_var)
             && !url.is_empty()
         {
             builder = builder.base_url(url);
@@ -1442,4 +1443,24 @@ async fn live_ollama_delegation_reaches_both_specialists() {
         "{model}: delegated to both {delegated_both}/{runs}, correct answer {answered}/{runs}"
     );
     assert!(delegated_both > 0, "no run reached both specialists");
+}
+
+#[tokio::test]
+async fn live_ollama_delegation_reaches_both_specialists() {
+    live_delegation(
+        "TATI_LIVE_OLLAMA_MODEL",
+        "TATI_LIVE_OLLAMA_URL",
+        tati::model::OpenAiCompatClient::ollama,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn live_llama_server_delegation_reaches_both_specialists() {
+    live_delegation(
+        "TATI_LIVE_LLAMA_SERVER_MODEL",
+        "TATI_LIVE_LLAMA_SERVER_URL",
+        tati::model::OpenAiCompatClient::llama_server,
+    )
+    .await;
 }
