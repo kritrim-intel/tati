@@ -68,8 +68,13 @@ fn normalize(schema: &Value, keep_explicit: bool) -> Value {
             }
         }
     }
-    let mut stack = Vec::new();
-    let mut out = walk(schema, &defs, &mut stack, keep_explicit);
+    let mut walker = Walker {
+        defs: &defs,
+        stack: Vec::new(),
+        nodes: 0,
+        keep: keep_explicit,
+    };
+    let mut out = walker.walk(schema);
     if let Some(obj) = out.as_object_mut() {
         obj.remove("$defs");
         obj.remove("definitions");
@@ -78,81 +83,96 @@ fn normalize(schema: &Value, keep_explicit: bool) -> Value {
     out
 }
 
-fn walk(schema: &Value, defs: &Map<String, Value>, stack: &mut Vec<String>, keep: bool) -> Value {
-    let Some(obj) = schema.as_object() else {
-        return schema.clone();
-    };
+/// Most schema nodes one normalization visits, and the deepest chain of `$ref`s it follows. A
+/// schema from another program can make inlining grow exponentially (each definition naming
+/// the next one twice) or nest very deep; past either bound a subschema becomes `{}`.
+const MAX_NODES: usize = 20_000;
+const MAX_REF_DEPTH: usize = 48;
 
-    let mut merged = Map::new();
-    let mut pushed = false;
-    if let Some(reference) = obj.get("$ref").and_then(Value::as_str) {
-        let name = reference
-            .strip_prefix("#/$defs/")
-            .or_else(|| reference.strip_prefix("#/definitions/"));
-        let target = name.and_then(|n| defs.get(n).map(|t| (n, t)));
-        match target {
-            Some((n, t)) if !stack.iter().any(|s| s == n) => {
-                stack.push(n.to_owned());
-                pushed = true;
-                if let Some(t) = t.as_object() {
-                    merged.extend(t.clone());
-                }
-            }
-            // Recursive or unresolvable: anything goes.
-            _ => return Value::Object(Map::new()),
-        }
-    }
-    // Siblings of a `$ref` (a description, say) override the target's keywords.
-    for (k, v) in obj {
-        if k != "$ref" {
-            merged.insert(k.clone(), v.clone());
-        }
-    }
+struct Walker<'a> {
+    defs: &'a Map<String, Value>,
+    stack: Vec<String>,
+    nodes: usize,
+    keep: bool,
+}
 
-    let mut out = Map::new();
-    for (key, value) in &merged {
-        let key = key.as_str();
-        let new = if matches!(key, "$schema" | "$defs" | "definitions") {
-            continue;
-        } else if SCHEMA_MAPS.contains(&key) {
-            match value.as_object() {
-                Some(map) => Value::Object(
-                    map.iter()
-                        .map(|(k, v)| (k.clone(), walk(v, defs, stack, keep)))
-                        .collect(),
-                ),
-                None => value.clone(),
-            }
-        } else if SCHEMA_VALUES.contains(&key) {
-            walk(value, defs, stack, keep)
-        } else if SCHEMA_LISTS.contains(&key) {
-            match value.as_array() {
-                Some(list) => {
-                    Value::Array(list.iter().map(|v| walk(v, defs, stack, keep)).collect())
-                }
-                None => value.clone(),
-            }
-        } else {
-            value.clone()
+impl Walker<'_> {
+    fn walk(&mut self, schema: &Value) -> Value {
+        let Some(obj) = schema.as_object() else {
+            return schema.clone();
         };
-        out.insert(key.to_owned(), new);
-    }
+        self.nodes += 1;
+        if self.nodes > MAX_NODES || self.stack.len() > MAX_REF_DEPTH {
+            return Value::Object(Map::new());
+        }
 
-    let explicit = match out.get("additionalProperties") {
-        Some(Value::Object(_)) => true,
-        Some(Value::Bool(_)) => keep,
-        _ => false,
-    };
-    if is_object_schema(&out) && !explicit {
-        out.insert("additionalProperties".into(), Value::Bool(false));
+        let mut merged = Map::new();
+        let mut pushed = false;
+        if let Some(reference) = obj.get("$ref").and_then(Value::as_str) {
+            let name = reference
+                .strip_prefix("#/$defs/")
+                .or_else(|| reference.strip_prefix("#/definitions/"));
+            let target = name.and_then(|n| self.defs.get(n).map(|t| (n, t)));
+            match target {
+                Some((n, t)) if !self.stack.iter().any(|s| s == n) => {
+                    self.stack.push(n.to_owned());
+                    pushed = true;
+                    if let Some(t) = t.as_object() {
+                        merged.extend(t.clone());
+                    }
+                }
+                // Recursive or unresolvable: anything goes.
+                _ => return Value::Object(Map::new()),
+            }
+        }
+        // Siblings of a `$ref` (a description, say) override the target's keywords.
+        for (k, v) in obj {
+            if k != "$ref" {
+                merged.insert(k.clone(), v.clone());
+            }
+        }
+
+        let mut out = Map::new();
+        for (key, value) in &merged {
+            let key = key.as_str();
+            let new = if matches!(key, "$schema" | "$defs" | "definitions") {
+                continue;
+            } else if SCHEMA_MAPS.contains(&key) {
+                match value.as_object() {
+                    Some(map) => {
+                        Value::Object(map.iter().map(|(k, v)| (k.clone(), self.walk(v))).collect())
+                    }
+                    None => value.clone(),
+                }
+            } else if SCHEMA_VALUES.contains(&key) {
+                self.walk(value)
+            } else if SCHEMA_LISTS.contains(&key) {
+                match value.as_array() {
+                    Some(list) => Value::Array(list.iter().map(|v| self.walk(v)).collect()),
+                    None => value.clone(),
+                }
+            } else {
+                value.clone()
+            };
+            out.insert(key.to_owned(), new);
+        }
+
+        let explicit = match out.get("additionalProperties") {
+            Some(Value::Object(_)) => true,
+            Some(Value::Bool(_)) => self.keep,
+            _ => false,
+        };
+        if is_object_schema(&out) && !explicit {
+            out.insert("additionalProperties".into(), Value::Bool(false));
+        }
+        if self.keep {
+            bound_sized_integer(&mut out);
+        }
+        if pushed {
+            self.stack.pop();
+        }
+        Value::Object(out)
     }
-    if keep {
-        bound_sized_integer(&mut out);
-    }
-    if pushed {
-        stack.pop();
-    }
-    Value::Object(out)
 }
 
 /// Add `minimum`/`maximum` to an integer schema whose `format` names a sized integer type
@@ -205,6 +225,44 @@ fn is_object_schema(schema: &Map<String, Value>) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_exponentially_expanding_schema_is_cut_off_instead_of_filling_memory() {
+        // Each definition names the next one twice: 2^40 nodes if inlined in full.
+        let mut defs = Map::new();
+        for i in 0..40 {
+            defs.insert(
+                format!("d{i}"),
+                json!({"type": "object", "properties": {
+                    "a": {"$ref": format!("#/$defs/d{}", i + 1)},
+                    "b": {"$ref": format!("#/$defs/d{}", i + 1)}}}),
+            );
+        }
+        defs.insert("d40".into(), json!({"type": "string"}));
+        let schema = json!({"$ref": "#/$defs/d0", "$defs": defs});
+
+        let started = std::time::Instant::now();
+        let out = normalize_schema(&schema);
+
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        assert!(serde_json::to_string(&out).unwrap().len() < 4_000_000);
+    }
+
+    #[test]
+    fn a_long_chain_of_references_stops_at_the_depth_limit() {
+        let mut defs = Map::new();
+        for i in 0..200 {
+            defs.insert(
+                format!("d{i}"),
+                json!({"type": "object", "properties": {"n": {"$ref": format!("#/$defs/d{}", i + 1)}}}),
+            );
+        }
+        let schema = json!({"$ref": "#/$defs/d0", "$defs": defs});
+
+        let out = normalize_schema(&schema);
+
+        assert!(serde_json::to_string(&out).unwrap().len() < 100_000);
+    }
+
     use super::*;
     use serde::Deserialize;
     use serde_json::json;

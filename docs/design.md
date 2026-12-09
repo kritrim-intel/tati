@@ -532,6 +532,28 @@ runs the tool alone (no hooks, interrupts become errors); that would let a direc
 safety check. The pause record carries a `direct` flag so a resumed direct call also ends
 without a model call. Guide: `docs/guide/21-direct-tool-calls.md`.
 
+### MCP client
+
+`tati::mcp` (feature `mcp`, library `rmcp` without default features) is a client only. An
+`McpClient` is a `ToolSource`; each remote tool is a `Tool` whose schema is the server's,
+normalized like any other, so argument checks, hooks and approval apply unchanged. The code
+reads rmcp's types as JSON, not by field, so a change in their layout cannot break the mapping.
+Schema normalization is bounded (nodes and `$ref` depth) because a server controls the schema.
+
+Choices: a started program gets the sandbox's short environment list plus its own settings, and
+`${NAME}` is expanded from the environment only at connect time, so `McpConfig` never holds a
+secret and refuses a literal one under a secret-looking name. Server tool names are cleaned to
+the 64-character provider rule and a clash is skipped and reported, never an error that hides
+the rest. Progress goes through a bounded per-call subscription that also keeps reports that arrive
+before the call subscribes (rmcp handles notifications on separate tasks, so ordering with the
+reply is best effort); cancel, timeout and a dropped call send `notifications/cancelled`, and
+every wait on a server has a deadline. A watcher remembers which tools it installed in a
+`LiveTools`, so a refused swap never removes anything else. Elicitation is a
+callback, not an interrupt: the server is waiting on a live request, which a pause cannot hold.
+Not supported: OAuth, sampling, roots, subscriptions. Tests run against a server written by hand
+in `tests/mcp_server`, over a duplex stream, a real child process and a local HTTP socket.
+Guide: `docs/guide/22-mcp.md`.
+
 ### Workflow (Milestone 3.6)
 
 Sequential only. `Step` is an object-safe async trait over `serde_json::Value`
@@ -660,6 +682,7 @@ Approved dependency set (in `Cargo.toml`):
 | `tokio-util` | `CancellationToken` for cancelling runs |
 | `futures-core` | the `Stream` trait for streaming responses and agent events |
 | `base64` | encodes the images and documents `read` returns (feature `tools` only) |
+| `rmcp` | MCP client transports and handshake (feature `mcp` only, no default features: `client`, child-process stdio, streamable HTTP over `reqwest`, elicitation). Everything it returns goes through `serde_json::Value`, so tati does not depend on its type layout. It brings `tokio-stream` into the `mcp` build only; tati's own streams stay hand-written (decision 0) |
 | `jsonschema` | full JSON Schema validation (feature `jsonschema` only, no default features). A feature and not core because it adds about 40 crates; the built-in checks cover what small models get wrong |
 
 Resolved:
