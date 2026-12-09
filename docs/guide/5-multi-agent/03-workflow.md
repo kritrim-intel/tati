@@ -4,7 +4,7 @@ A workflow runs a fixed list of steps in order. Each step takes a JSON value and
 JSON value; the output of one is the input of the next. A step is a plain async function or an
 agent. The result names how every step ended, so a failure leaves you with the earlier
 outputs. Companion program: `cargo run --example workflow`
-([`examples/workflow.rs`](../../examples/workflow.rs)); it uses a scripted `MockModel` unless
+([`examples/workflow.rs`](../../../examples/workflow.rs)); it uses a scripted `MockModel` unless
 `TATI_MODEL` names a local model.
 
 Workflows are sequential only: no branches, loops, graphs or checkpoints. A workflow imports

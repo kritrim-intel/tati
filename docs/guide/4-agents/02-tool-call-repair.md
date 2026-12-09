@@ -5,7 +5,7 @@ invalid JSON, the call names a tool that does not exist, or the arguments break 
 schema. Without repair the run either ends with an error or feeds an error result back
 after other calls in the same reply already ran. `ToolRepairPolicy` gives such a reply a
 bounded, safe second chance. Companion program: `cargo run --example tool_repair`
-([`examples/tool_repair.rs`](../../examples/tool_repair.rs)); it uses a scripted `MockModel`
+([`examples/tool_repair.rs`](../../../examples/tool_repair.rs)); it uses a scripted `MockModel`
 unless `TATI_MODEL` names a local model.
 
 ## Turning it on

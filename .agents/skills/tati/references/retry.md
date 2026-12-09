@@ -32,4 +32,4 @@ let limit = ConcurrencyLimit::new(1);
 let model = Retry::builder(Arc::new(client)).limit(limit.clone()).build()?;
 ```
 
-Guide: `docs/guide/06-retry.md`; example: `examples/retry.rs`.
+Guide: `docs/guide/2-models/03-retry.md`; example: `examples/retry.rs`.

@@ -2,7 +2,7 @@
 
 A run can stop in the middle of a tool batch to ask the caller something, and carry on later,
 in the same process or another one. Companion program: `cargo run --example interrupts`
-([`examples/interrupts.rs`](../../examples/interrupts.rs)).
+([`examples/interrupts.rs`](../../../examples/interrupts.rs)).
 
 ## What can ask
 
@@ -55,7 +55,7 @@ doing anything that must not happen twice.
 
 In `context.pause`, outside the history: the reply and its calls join the history only when
 every call has a result, so the history is always valid. The record is versioned and plain data
-(`Context` implements `serde`), and [sessions](13-sessions.md) save it. Resume with
+(`Context` implements `serde`), and [sessions](../3-context/02-sessions.md) save it. Resume with
 `Session::answer(&agent, answers)`. The agent is not part of the record: build it the same way
 again.
 
@@ -88,7 +88,7 @@ The child's history and its own pause are kept in the root's record; on resume t
 on where it stopped rather than starting its task again. Turns already used still count against
 the child's iteration limit and the delegation budget.
 
-A [workflow](17-workflow.md) step cannot pause: it fails as incomplete.
+A [workflow](../5-multi-agent/03-workflow.md) step cannot pause: it fails as incomplete.
 
 ## Limits
 

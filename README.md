@@ -27,31 +27,22 @@ Tati targets small local models: **Qwen3.5 4B and 9B** on Ollama or llama.cpp, w
 **32k minimum context window**. Context management is opt-in: the floor applies to agents that
 configure a policy, and `.context_policy(ContextPolicy::default())` is the small-model setup
 (`ContextBudget` refuses a smaller window). See
-[small-model readiness](docs/guide/11-small-model-readiness.md) and the live baseline
+[small-model readiness](docs/guide/6-quality/02-small-model-readiness.md) and the live baseline
 `examples/small_model_eval.rs`.
 
 ## Status
 
-Milestone 1 is in progress. Done: the core types (`message`, `error`, `ChatModel` and its
-stream events), the OpenAI-compatible client (Ollama / llama.cpp, with tool choice for providers that enforce it), the tool module (typed closure tools, portable
-names, JSON, image and document results, progress reports, conversation state, stop requests, near-miss tool names, tool groups and live changes, tool annotations and output schemas, concurrent or sequential execution),
-`testing::MockModel`, and the agent: builder, tool loop, events, `run`, `run_stream` and
-cancellation, a retry wrapper with endpoint concurrency limits, constrained output (JSON-schema
-`OutputConstraint`, typed decoding, per-server `ModelCapabilities`) and a prompt tool protocol
-(`ToolCallMode::PromptJson`) for models without native tool calling, and bounded tool-call
-repair (`ToolRepairPolicy`), and context budgeting with overflow recovery
-(`ContextPolicy`), and small-model readiness (32k floor, bounded integer schemas, eval harness), and runtime hooks
-(`Hook`: ordered run, model-call and tool-call events, tool denial, changed calls and results, bounded tool retry, retry and overflow
-observation; see [hooks](docs/guide/12-hooks.md)), agents as tools (`Agent::as_tool`; see
-[agent as a tool](docs/guide/15-agent-as-tool.md)), bounded delegation (`DelegateTool`: one
-`delegate` tool over named specialists with a depth and turn budget per run tree; see
-[delegation](docs/guide/16-delegation.md)), versioned local sessions
-(`Session`, `SessionStore`, `FileSessionStore`: atomic snapshots resumed by id; see
-[sessions](docs/guide/13-sessions.md)), and bounded memory recall (`Memory`, `InMemoryStore`,
-`AgentBuilder::recall`; see [memory](docs/guide/14-memory.md)), and sequential workflows (`Workflow`, `Step`,
-`AgentStep`; see [workflow](docs/guide/17-workflow.md)). Runs can pause for approval or input and resume, also after a
-restart (see [approval and interrupts](docs/guide/18-interrupts.md)). Your code can also
-[call a tool itself](docs/guide/21-direct-tool-calls.md). Config comes later.
+Milestone 1 is in progress. Shipped: core types, the OpenAI-compatible client for Ollama and
+llama.cpp, tools, the agent loop, retry, constrained output, context management, hooks,
+approval and resume, sessions, memory, agents as tools, delegation, workflows, and optional
+sandboxed tools and an MCP client. Configuration comes later. The guides cover each topic.
+
+## Documentation
+
+Start with the [guide index](docs/guide/README.md): [your first agent](docs/guide/0-start/01-first-agent.md),
+then topics grouped by layer (tools, models, context, agents, multi-agent, quality) and a
+[security overview](docs/guide/security/01-overview.md). [`docs/design.md`](docs/design.md)
+records the decisions and dependencies; `examples/` has a runnable program per topic.
 
 ## Features
 
@@ -59,9 +50,9 @@ The default build has no optional parts.
 
 | Feature | Adds |
 | --- | --- |
-| `jsonschema` | Tool arguments are checked against [every JSON Schema keyword](docs/guide/03-tools.md#every-keyword), `pattern` and `format` included. |
-| `mcp` | An [MCP client](docs/guide/22-mcp.md): use the tools, prompts and resources of Model Context Protocol servers over stdio or streamable HTTP, configured with an `mcp.json` file. |
-| `tools` | [Ready-made tools](docs/guide/20-ready-made-tools.md) for files and code (`read`, `write`, `edit`, `shell`, `python_repl`, `bash`) and the [sandbox](docs/guide/19-sandbox.md) they run through. |
+| `jsonschema` | Tool arguments are checked against [every JSON Schema keyword](docs/guide/1-tools/01-tools.md#every-keyword), `pattern` and `format` included. |
+| `mcp` | An [MCP client](docs/guide/1-tools/04-mcp.md): use the tools, prompts and resources of Model Context Protocol servers over stdio or streamable HTTP, configured with an `mcp.json` file. |
+| `tools` | [Ready-made tools](docs/guide/1-tools/03-ready-made-tools.md) for files and code (`read`, `write`, `edit`, `shell`, `python_repl`, `bash`) and the [sandbox](docs/guide/1-tools/02-sandbox.md) they run through. |
 
 ## License
 

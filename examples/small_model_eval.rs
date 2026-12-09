@@ -12,7 +12,7 @@
 //! - `TATI_EVAL_OUT`: append one JSON line per run (outcome and transcript) to this file
 //!
 //! Every live run uses one pinned sampling profile (see `profile`) and the run index as its
-//! seed. The qualification gate is in `docs/qualification.md`.
+//! seed. The qualification gate is in `docs/guide/6-quality/03-qualification.md`.
 //!
 //! Configurations: native tool calls and `ToolCallMode::PromptJson`, each with and without
 //! `ToolRepairPolicy`. Tasks: one native tool call (`add`), a two-tool sequence (`add` then

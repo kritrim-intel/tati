@@ -1,7 +1,7 @@
 # Ready-made tools: files and code
 
 Needs the `tools` cargo feature. They live in `tati::vended_tools` and work through a
-[sandbox](19-sandbox.md) you pass in.
+[sandbox](02-sandbox.md) you pass in.
 
 | Tool | Arguments | What the model gets |
 | --- | --- | --- |
@@ -24,7 +24,7 @@ let agent = Agent::builder("coder", model)
 ## Safety
 
 With `LocalSandbox` these tools act on your machine with your user's rights. Give an agent only
-the tools its job needs, and put [`Approval::Always`](18-interrupts.md) on those that change
+the tools its job needs, and put [`Approval::Always`](../4-agents/04-interrupts.md) on those that change
 things. The annotations (`read_only`, `destructive`) are labels for your code, not protection.
 
 ## Bounds

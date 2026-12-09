@@ -17,8 +17,9 @@ OpenAI-compatible client.
 3. For tasks spanning modules, read the smallest set of references. Follow further links only
    when needed.
 4. Check the crate's public API when versions differ. In a tati checkout, `docs/design.md` is
-   the design reference, `docs/guide/` holds the internals guides and `AGENTS.md` holds the
-   repository rules.
+   the design reference, `docs/guide/` holds the internals guides (indexed in
+   `docs/guide/README.md`, grouped tools, models, context, agents, multi-agent, quality) and
+   `AGENTS.md` holds the repository rules.
 
 ## Core rules
 

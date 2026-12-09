@@ -3,7 +3,7 @@
 A hook watches a run from inside and can steer it in a few narrow ways: it can refuse, change or
 retry a tool call, replace a tool's result, and add a short piece of text to the next request.
 Everything else is observation: logging, tracing, your own recording. Companion program:
-`cargo run --example hooks` ([`examples/hooks.rs`](../../examples/hooks.rs)); it uses a
+`cargo run --example hooks` ([`examples/hooks.rs`](../../../examples/hooks.rs)); it uses a
 scripted `MockModel` unless `TATI_MODEL` names a local model.
 
 ## Registering a hook
@@ -48,7 +48,7 @@ behaves exactly as before.
 | `turn` | model-call iteration, from 1 (0 before the first) |
 | `attempt` | request attempt within the turn; above 1 only after a context overflow was recovered; 0 outside a model call. For tool events: retries so far, 0 the first time |
 | `position` | index of the tool call in the model's batch; set for tool events only |
-| `parent` | for a delegated child run (`Agent::as_tool`), the parent run's tool call; `None` otherwise (see [agent as a tool](15-agent-as-tool.md)) |
+| `parent` | for a delegated child run (`Agent::as_tool`), the parent run's tool call; `None` otherwise (see [agent as a tool](../5-multi-agent/01-agent-as-a-tool.md)) |
 
 A provider's tool call id can repeat across turns, so use `run_id`, `turn` and `position` to
 tell calls apart.
@@ -120,7 +120,7 @@ The `ToolResult` event is sent after the after-call hooks, once, with the final 
 ## Pausing
 
 `HookOutcome::Interrupt { name, reason }` from `BeforeToolCall` pauses the run to ask the caller
-about the call; see [approval and interrupts](18-interrupts.md).
+about the call; see [approval and interrupts](04-interrupts.md).
 
 ## Cancellation and dropping
 

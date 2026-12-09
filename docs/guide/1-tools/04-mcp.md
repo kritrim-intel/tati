@@ -23,13 +23,13 @@ let agent = Agent::builder("helper", model)
 ```
 
 `connect` starts the program (or reaches the address for `ServerConfig::http(url)`), does the
-handshake and lists the tools. The client is a [`ToolSource`](03-tools.md): add it where tools
+handshake and lists the tools. The client is a [`ToolSource`](01-tools.md): add it where tools
 go. The tools are the ones the server listed at that moment; see "Follow the server" below to
 keep up with changes. The connection lives as long as the client or one of its tools does, and
 `client.close().await` ends it and stops the program.
 
 Each tool looks like any other to the model and the agent: arguments are checked against the
-server's schema first, [hooks](12-hooks.md) and [approval](18-interrupts.md) apply, and the
+server's schema first, [hooks](../4-agents/03-hooks.md) and [approval](../4-agents/04-interrupts.md) apply, and the
 result goes back as text, with images and structured data as blocks.
 
 ## `mcp.json`
@@ -73,7 +73,7 @@ values. Put a token in a header, not in the URL: an address can appear in a conn
 
 A program you start gets a small environment: `PATH`, `HOME` and a few similar variables of
 this process (a few more on Windows), plus the settings of its entry. Your other variables, API
-keys included, do not reach it. The list is much like the [sandbox](19-sandbox.md)'s, and it
+keys included, do not reach it. The list is much like the [sandbox](02-sandbox.md)'s, and it
 controls only what the program inherits, not what it can read: a program you start can read
 files your user can read. It is killed when the client is dropped.
 
@@ -116,7 +116,7 @@ was, nothing of yours is removed, and the next change tries again. Dropping the 
   with `McpOptions::on_elicit`; without it the question is declined and the server is told the
   client cannot ask. The handler gets the message and a JSON Schema for the answer and returns
   `Accept(value)`, `Decline` or `Cancel`. It runs while the tool call waits, so it should answer
-  in reasonable time; it is not the same as a [pause](18-interrupts.md), which survives a restart.
+  in reasonable time; it is not the same as a [pause](../4-agents/04-interrupts.md), which survives a restart.
 - **Time and cancel.** One call may take 120 seconds, handing the request over included, unless
   `ServerConfig::timeout` says otherwise. On a timeout, when the run is cancelled, or when the
   call is dropped, the server is told to stop. Listing tools, prompts and resources is limited by

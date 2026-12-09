@@ -4,7 +4,7 @@ A small local model rarely returns clean JSON when you ask nicely. Constrained o
 the server to enforce a JSON schema while it generates, and tati then validates and decodes
 the finished text into your own type. This guide explains the public API and what each piece
 guarantees. Run the companion program with `cargo run --example constrained_output`
-([`examples/constrained_output.rs`](../../examples/constrained_output.rs)); it uses a scripted
+([`examples/constrained_output.rs`](../../../examples/constrained_output.rs)); it uses a scripted
 `MockModel` unless `TATI_MODEL` names a local model.
 
 ## The pieces

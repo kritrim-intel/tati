@@ -1,7 +1,7 @@
 //! Use the tools of an MCP server from an agent.
 //!
 //! Run with `cargo run --example mcp_client --features mcp -- mcp.json "your question"`, or
-//! `-- --help`. The file is in `mcp.json` format (see docs/guide/22-mcp.md); every server in it
+//! `-- --help`. The file is in `mcp.json` format (see docs/guide/1-tools/04-mcp.md); every server in it
 //! that is not disabled is connected. Set `TATI_MODEL` (and optionally `TATI_URL`) to use an
 //! Ollama model; without it a scripted model answers, so the example runs with no model.
 

@@ -99,10 +99,10 @@ cargo run --example small_model_eval       # offline, scripted MockModels
   (`on`/`off`) and `TATI_EVAL_OUT` (append one JSON line per run, with the transcript).
 - Live runs share one sampling profile and use the run index as the seed. Each failure is
   listed with its class.
-- The gate and the measured results are in [the 32k qualification](../qualification.md).
+- The gate and the measured results are in [the 32k qualification](03-qualification.md).
 - A transport failure or timeout counts as a failed run.
 - Unload the model afterwards with `ollama stop <model>`.
 
-Related: [context management](10-context-management.md),
-[constrained output](07-constrained-output.md), [prompt tools](08-prompt-tool-protocol.md),
-[tool-call repair](09-tool-call-repair.md).
+Related: [context management](../3-context/01-context-management.md),
+[constrained output](../2-models/04-constrained-output.md), [prompt tools](../2-models/05-prompt-tool-protocol.md),
+[tool-call repair](../4-agents/02-tool-call-repair.md).

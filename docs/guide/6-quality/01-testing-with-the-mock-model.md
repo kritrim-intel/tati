@@ -5,7 +5,7 @@ to `chat` or `chat_stream` consumes the next one and records the request. It is 
 helper for users who test their own agents and tools, and for fast loop tests inside tati. It
 is not the library's own test seam: the HTTP client is tested against a stub server.
 Run the companion program with `cargo run --example mock_model`
-([`examples/mock_model.rs`](../../examples/mock_model.rs)).
+([`examples/mock_model.rs`](../../../examples/mock_model.rs)).
 
 ## Public API
 

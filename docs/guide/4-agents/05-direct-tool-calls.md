@@ -14,9 +14,9 @@ must always happen. If the model never needs to see the result, call your functi
 
 ## It goes the way a model's call goes
 
-- The name is [resolved](03-tools.md) and the arguments are checked.
-- [Hooks](12-hooks.md) run before and after, and can deny, change or retry the call.
-- A tool with `Approval::Always`, or one that asks a question, [pauses](18-interrupts.md).
+- The name is [resolved](../1-tools/01-tools.md) and the arguments are checked.
+- [Hooks](03-hooks.md) run before and after, and can deny, change or retry the call.
+- A tool with `Approval::Always`, or one that asks a question, [pauses](04-interrupts.md).
   Answer with `resume` or `Session::answer`; that also ends without a model call.
 - A failure is an error result in the history, not an `Err`. The exception: an unknown name,
   or arguments that are not an object, gives the error result and records nothing, so a typo

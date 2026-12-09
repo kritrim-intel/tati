@@ -1,0 +1,28 @@
+# Choosing features
+
+The default build of tati has no optional parts and few dependencies. Turn a feature on only
+when you need it.
+
+| Feature | Turn it on to | Adds | Read |
+| --- | --- | --- | --- |
+| *(none)* | Build agents, tools, sessions, memory, workflows and use Ollama or llama-server | The core | everything else |
+| `tools` | Give a model file and shell tools, or run commands through a sandbox | `base64`, tokio process support | [Sandbox](../1-tools/02-sandbox.md), [Ready-made tools](../1-tools/03-ready-made-tools.md) |
+| `mcp` | Use the tools, prompts and resources of MCP servers | `rmcp` (and `tokio-stream` with it) | [MCP](../1-tools/04-mcp.md) |
+| `jsonschema` | Check tool arguments against every JSON Schema keyword, `pattern` and `format` included | `jsonschema` and its dependencies (a sizeable tree) | [Tools](../1-tools/01-tools.md#every-keyword) |
+
+```bash
+cargo add tati --features tools,mcp
+```
+
+Features add to each other without conflict, and `--all-features` builds all of them.
+
+## What you can do without any feature
+
+Everything in the [guide index](../README.md) that is not marked with a feature: the agent loop,
+hooks, approval and pause, sessions and memory, delegation, workflows, constrained output,
+retry, context management and the mock model for tests.
+
+## When a feature is off
+
+Using a type from a feature that is not enabled is a compile error that names the missing
+module. Optional parts never change what the default build does.

@@ -4,7 +4,7 @@ Small local models fail in ways hosted ones rarely do: the server is still loadi
 it is overloaded, or another agent is already using the GPU. `Retry` wraps any `ChatModel`
 and retries these transient failures with capped exponential backoff.
 `ConcurrencyLimit` caps how many calls reach one endpoint at once. Run the companion program
-with `cargo run --example retry` ([`examples/retry.rs`](../../examples/retry.rs)).
+with `cargo run --example retry` ([`examples/retry.rs`](../../../examples/retry.rs)).
 
 ## Public API
 

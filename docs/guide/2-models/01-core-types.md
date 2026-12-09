@@ -4,7 +4,7 @@ Every other part of tati is built on three small modules: `message` (what a conv
 is), `error` (what can go wrong when talking to a model) and `model` (the async trait a
 backend implements). This guide explains how they work and why they look the way they do.
 Run the companion program with `cargo run --example core_types`
-([`examples/core_types.rs`](../../examples/core_types.rs)).
+([`examples/core_types.rs`](../../../examples/core_types.rs)).
 
 ## Messages
 

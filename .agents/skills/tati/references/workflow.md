@@ -65,4 +65,4 @@ cancelled runs fail or cancel the step.
 
 - Sequential only: no graph, branch or checkpoint layer.
 - Orchestration of agents belongs in delegation, not in a workflow.
-- Guide: `docs/guide/17-workflow.md`; example: `examples/workflow.rs`.
+- Guide: `docs/guide/5-multi-agent/03-workflow.md`; example: `examples/workflow.rs`.

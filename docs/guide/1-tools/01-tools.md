@@ -2,7 +2,7 @@
 
 A tool is a named capability the model can call: a name, a description and a JSON Schema for
 its arguments. This guide explains how tati describes, validates and runs tools. Run the
-companion program with `cargo run --example tools` ([`examples/tools.rs`](../../examples/tools.rs)).
+companion program with `cargo run --example tools` ([`examples/tools.rs`](../../../examples/tools.rs)).
 
 ## The Tool trait
 
@@ -19,7 +19,7 @@ pub trait Tool: Send + Sync {
 ```
 
 `Tool` is object-safe (`Box<dyn Tool>`, `Arc<dyn Tool>`). `spec()` returns the
-[`ToolSpec`](01-core-types.md) that goes into a `ChatRequest`; tati reuses that type rather than
+[`ToolSpec`](../2-models/01-core-types.md) that goes into a `ChatRequest`; tati reuses that type rather than
 defining another.
 
 `ToolContext` carries the `call_id` of the model's request, a `CancellationToken`, the name of
@@ -27,7 +27,7 @@ the running agent (`agent_name()`) and the run's `Context::metadata` (`metadata(
 when the tool batch starts). Outside an agent run the name is empty and the metadata is empty.
 `approval()` is the hook for human-in-the-loop: an `Approval::Always` call pauses the run until it
 is approved or rejected, and a tool can ask its own questions with `ctx.interrupt`
-([approval and interrupts](18-interrupts.md)).
+([approval and interrupts](../4-agents/04-interrupts.md)).
 
 ## A tool from a closure
 
@@ -88,12 +88,12 @@ not encode: you pass base64 text.
 in its place. The run carries on, and the bytes stay in the history for a `ChatModel` that can
 read them. Return the text of a document if the model should see it.
 
-Under a [context budget](10-context-management.md) blocks count toward the per-result limit. The
+Under a [context budget](../3-context/01-context-management.md) blocks count toward the per-result limit. The
 text is served first, then each block in order: a long text, JSON or text document keeps its head,
 and an image or binary document that does not fit is replaced by a note. An image is estimated at
 1024 tokens. As with all trimming, only the request is changed, not the history.
 
-A [delegated agent](15-agent-as-tool.md) hands back text: if it stopped at a tool, the text-like
+A [delegated agent](../5-multi-agent/01-agent-as-a-tool.md) hands back text: if it stopped at a tool, the text-like
 blocks are included and images are dropped.
 
 ## Progress
@@ -111,7 +111,7 @@ async fn call(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolE
 ```
 
 The data is any JSON value. A run emits it as `AgentEvent::ToolProgress { call_id, tool_name,
-data }`; see [`examples/agent.rs`](../../examples/agent.rs). It is for the person or program
+data }`; see [`examples/agent.rs`](../../../examples/agent.rs). It is for the person or program
 watching: the model never sees it, it is not stored in history and hooks do not fire for it.
 
 - One call's reports arrive in order and before its `ToolResult`. Reports of concurrent calls
@@ -143,8 +143,8 @@ ctx.state().update("edits", |n| Some(json!(n.and_then(|n| n.as_u64()).unwrap_or(
 ```
 
 The values live in `Context::state`: they carry over to later turns and runs that use the same
-context, and a [session](13-sessions.md) saves them. The model never sees them. See
-[`examples/sessions.rs`](../../examples/sessions.rs).
+context, and a [session](../3-context/02-sessions.md) saves them. The model never sees them. See
+[`examples/sessions.rs`](../../../examples/sessions.rs).
 
 - Calls of one batch share one store, so a write is visible to the others at once. Use `update`
   to read and write in one step; `get` then `set` can lose a write under concurrent execution.
@@ -208,7 +208,7 @@ A tool type overrides `Tool::output_schema` and `Tool::annotations` instead.
   name, description and parameters.
 - Results are not checked against the output schema.
 - Annotations are the tool's own claim, so they are **not a security boundary**. To stop a call
-  use [approval or a hook](18-interrupts.md).
+  use [approval or a hook](../4-agents/04-interrupts.md).
 
 ## Schemas
 

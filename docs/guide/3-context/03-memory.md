@@ -4,7 +4,7 @@ Memory lets an agent start a run with relevant stored facts next to the task, wi
 bloating the conversation. You write facts explicitly; at the start of a run the agent
 recalls the ones that match the task, within a token cap that sits inside the context
 budget. Companion program: `cargo run --example memory`
-([`examples/memory.rs`](../../examples/memory.rs)); it uses a scripted `MockModel` unless
+([`examples/memory.rs`](../../../examples/memory.rs)); it uses a scripted `MockModel` unless
 `TATI_MODEL` names a local model.
 
 ## The pieces

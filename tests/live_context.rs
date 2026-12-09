@@ -1,5 +1,5 @@
 //! Opt-in live checks of the 32k window, part of the qualification run
-//! (`docs/qualification.md`). Set `TATI_LIVE_LLAMA_SERVER_MODEL` or `TATI_LIVE_OLLAMA_MODEL`
+//! (`docs/guide/6-quality/03-qualification.md`). Set `TATI_LIVE_LLAMA_SERVER_MODEL` or `TATI_LIVE_OLLAMA_MODEL`
 //! (each with an optional `_URL`); the server must serve a 32,768 token window.
 
 use std::sync::Arc;

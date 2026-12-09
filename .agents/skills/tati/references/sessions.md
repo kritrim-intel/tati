@@ -58,4 +58,4 @@ atomic replace, stale rejection, the distinct errors.
 - Only an `EndTurn` run is committed; other outcomes (error, cancel, limits) and `Err` runs
   keep the prior context and save nothing, so a retry adds one user message.
 - Two handles on one id: the second save is `StaleRevision`; reload and retry.
-- Guide: `docs/guide/13-sessions.md`; example: `examples/sessions.rs`.
+- Guide: `docs/guide/3-context/02-sessions.md`; example: `examples/sessions.rs`.

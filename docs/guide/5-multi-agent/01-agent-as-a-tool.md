@@ -3,7 +3,7 @@
 A specialist agent can be handed to another agent as an ordinary tool. The parent decides when
 to ask, the specialist runs a full agent loop of its own, and the parent gets back a short text
 answer. Companion program: `cargo run --example agent_as_tool`
-([`examples/agent_as_tool.rs`](../../examples/agent_as_tool.rs)); it uses scripted `MockModel`s
+([`examples/agent_as_tool.rs`](../../../examples/agent_as_tool.rs)); it uses scripted `MockModel`s
 unless `TATI_MODEL` names a local model.
 
 ## Public API

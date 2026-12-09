@@ -2,12 +2,12 @@
 
 A session lets a conversation outlive the process: save it at the end of a run, resume it by
 id after a restart. Companion program: `cargo run --example sessions`
-([`examples/sessions.rs`](../../examples/sessions.rs)); it uses a scripted `MockModel` unless
+([`examples/sessions.rs`](../../../examples/sessions.rs)); it uses a scripted `MockModel` unless
 `TATI_MODEL` names a local model.
 
 ## What is stored
 
-A snapshot is the run [`Context`](05-agent-loop.md) as of a completed run: the canonical
+A snapshot is the run [`Context`](../4-agents/01-agent-loop.md) as of a completed run: the canonical
 messages (including whole tool-call and tool-result exchanges), the cumulative `Usage` and
 the free-form `metadata` and the tools' `state`. It does **not** hold the agent: model, instructions, tools, hooks
 and context policy are code, so you build the agent again and hand it to the session. A
@@ -130,7 +130,7 @@ on its blocking pool; no extra crate is needed.
 ## Resuming a long conversation
 
 Canonical history is stored whole. When the agent has a
-[`ContextPolicy`](10-context-management.md), every request is reprojected from the resumed
+[`ContextPolicy`](01-context-management.md), every request is reprojected from the resumed
 history: old messages are dropped to fit the window, and a tool call is always dropped or
 kept together with its results, so the model never sees an orphan result. Nothing about the
 snapshot changes; only the request view is trimmed.

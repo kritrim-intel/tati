@@ -120,7 +120,7 @@ pub struct ToolCall { pub id: String, pub name: String, pub arguments: serde_jso
 pub struct Usage { pub input_tokens: u64, pub output_tokens: u64, pub cached_tokens: u64 }
 ```
 
-Implemented as designed; serde uses a lowercase `role` tag. See `docs/guide/01-core-types.md`.
+Implemented as designed; serde uses a lowercase `role` tag. See `docs/guide/2-models/01-core-types.md`.
 
 `source` and `timestamp` are dropped from the first cut; add them if tracing needs them.
 Only tool results carry more than text: `ContentBlock` is text, JSON, image or document. User and assistant
@@ -176,7 +176,7 @@ Differences from agentbyte:
   Deserialize)]`), which also deserializes the arguments. A tool may still return a
   hand-written JSON Schema. One `normalize_schema` function (no `$schema`, `$ref`s inlined,
   `additionalProperties: false`) runs over every schema. Implemented; see
-  `docs/guide/03-tools.md`.
+  `docs/guide/1-tools/01-tools.md`.
 - **`ToolError`** converts from any `std::error::Error`; the model sees `Error: <message>`.
   `ToolContext` also carries the agent name and `Context::metadata` (story 31).
 - **Names.** `ToolSet::resolve` follows Strands: exact, `_` for a registered `-`, then case;
@@ -257,7 +257,7 @@ converts `Message` to and from the wire format in one place (`model/openai_wire.
 Implemented: `OpenAiCompatClient` with `ollama`/`llama_server` presets, API key (explicit or
 from an environment variable), one timeout (whole call, and idle gap for streams), SSE
 streaming with fragment merging by index, and `ToolCallMode` (`Native`, and `PromptJson` for
-models without native tool calling, Milestone 2). See `docs/guide/02-model-client.md`.
+models without native tool calling, Milestone 2). See `docs/guide/2-models/02-model-client.md`.
 
 **Prompt tool protocol** (`model/prompt_tools.rs`, implemented, Milestone 2): with
 `ToolCallMode::PromptJson` the client sends no `tools` field. `project` appends a small
@@ -269,7 +269,7 @@ the envelope is complete, decodes, and replays canonical events. Calls get posit
 (`call_0`, ...). Prose without an envelope is a plain answer; a malformed envelope is
 `ModelError::InvalidToolCall` and dispatches nothing (repairable, see below); a
 `MaxTokens` cut-off keeps `MaxTokens` and makes no call. The agent loop never dispatches any reply that finished with `MaxTokens` (even with parsed calls): the run ends `MaxTokens` with the partial text kept and its calls dropped from history. A tool-offering request with a `response_format` is rejected (`InvalidRequest`). Tool-free turns (no tools offered)
-get no protocol and are not decoded. See `docs/guide/08-prompt-tool-protocol.md`.
+get no protocol and are not decoded. See `docs/guide/2-models/05-prompt-tool-protocol.md`.
 
 **Tool-call repair (M2.4, implemented).** `runtime::ToolRepairPolicy` (default off;
 `AgentBuilder::tool_repair`) gives a malformed *completed* reply a bounded corrective model
@@ -282,7 +282,7 @@ rejected reply stays in history as an assistant message without tool calls plus 
 user message, so no call is left without a result; `AgentEvent::ToolRepair` announces it.
 Repairs are per run and spend the run's iterations; an exhausted budget ends the run with
 `FinishReason::Error` and `InvalidToolCall`. `MaxTokens` replies are never repaired. See
-`docs/guide/09-tool-call-repair.md`.
+`docs/guide/4-agents/02-tool-call-repair.md`.
 
 **Context management (M2.5, implemented).** `runtime::ContextPolicy` (default off;
 `AgentBuilder::context_policy`) = `ContextBudget` (effective window, minimum and default
@@ -297,7 +297,7 @@ payload over the budget fails before any request with `ModelError::ContextBudget
 required, available }`; on `ModelError::ContextOverflow` the same call is retried with a
 smaller projection only if it shrank, up to `max_overflow_retries`; both end with
 `FinishReason::ContextWindowExceeded`. `AgentEvent::ContextTrimmed` reports trims. Hand-written;
-`rust-anything` is not required. See `docs/guide/10-context-management.md`.
+`rust-anything` is not required. See `docs/guide/3-context/01-context-management.md`.
 
 **Small-model readiness (M2.7, implemented).** Tati targets Qwen3.5 4B and 9B served by
 Ollama or llama.cpp, with a 32k context floor. The floor applies to agents that configure a
@@ -308,7 +308,7 @@ the budget is made with `ContextBudget::below_floor` (tests). `OutputConstraint`
 `minimum`/`maximum` to integer types whose schemars `format` is `uint8`..`uint64` or
 `int8`..`int64` (the true bounds, 64-bit included), unless the schema already bounds them or composes
 it with `allOf`/`anyOf`/`oneOf`/`not`, so a grammar cannot emit an endless number. The live
-baseline is `examples/small_model_eval.rs`. See `docs/guide/11-small-model-readiness.md`.
+baseline is `examples/small_model_eval.rs`. See `docs/guide/6-quality/02-small-model-readiness.md`.
 
 **Constrained output (M2.2).** `output::OutputConstraint` (JSON schema first, or
 `json_object`) maps onto `ChatRequest::response_format`; `AgentBuilder::output` applies it
@@ -319,7 +319,7 @@ is declared per client on the builder; a request that needs an undeclared capabi
 with `ModelError::InvalidRequest` before any network call. Precedence: typed fields own
 their wire keys, and an `extra` key colliding with one is an `InvalidRequest` error, never a
 silent overwrite. The module sits above `tool` (it reuses `validate_args`). See
-`docs/guide/07-constrained-output.md`.
+`docs/guide/2-models/04-constrained-output.md`.
 
 **Errors** are a `thiserror` enum from the start, covering the cases agentbyte only
 documents: `RateLimit { retry_after, message }`, `ContextOverflow`, `Auth`, `InvalidRequest`,
@@ -340,7 +340,7 @@ deadline, and retries a stream only before its first content event. Time (`Clock
 randomness (`JitterSource`) are injected; `testing::ManualClock` makes backoff
 deterministic. `ConcurrencyLimit` (a shared semaphore) gates attempts per endpoint; the
 permit is held per attempt or open stream, never during backoff. Cancellation is the
-agent loop dropping the model future. See `docs/guide/06-retry.md`.
+agent loop dropping the model future. See `docs/guide/2-models/03-retry.md`.
 
 **Local-model caveats to design for:** local models differ in native tool-call support and
 in structured-output support. Keep a seam in `OpenAiCompatClient` for a prompt-based JSON
@@ -397,7 +397,7 @@ let response = agent.run("task", &mut ctx).await?;
   until the turn completed.
 - **Implemented as** `agent::{Agent, AgentBuilder, AgentBuildError}` and
   `runtime::{Context, AgentEvent, AgentResponse, AgentStream, CancelPolicy}`; the loop is
-  `runtime/executor.rs`. Guide: `docs/guide/05-agent-loop.md`.
+  `runtime/executor.rs`. Guide: `docs/guide/4-agents/01-agent-loop.md`.
 - **Hooks (M3.1).** `Hook` (async, object-safe) is registered with `AgentBuilder::hook` and runs
   in registration order inside the executor, so `run` and `run_stream` fire the same events.
   `HookEvent { run_id, agent, turn, attempt, position, kind }`; kinds: run start/end,
@@ -416,7 +416,7 @@ let response = agent.run("task", &mut ctx).await?;
   through wrappers and spawns. `ChatModel::wire_request` exposes the client's on-the-wire view
   (PromptJson), which hooks see and the context budget counts.
   Added request text joins the system prompt before budget validation and is capped at
-  `MAX_CONTRIBUTION_CHARS`. Guide: `docs/guide/12-hooks.md`.
+  `MAX_CONTRIBUTION_CHARS`. Guide: `docs/guide/4-agents/03-hooks.md`.
 - **Sessions (M3.2).** `session::{SessionStore, Session, FileSessionStore, SessionId,
   SessionSnapshot, SessionError}`. `SessionStore` is an injected, object-safe async trait
   (`load(id)`, `save(id, &Context, expected_revision) -> revision`). A snapshot is the
@@ -429,7 +429,7 @@ let response = agent.run("task", &mut ctx).await?;
   `StaleRevision` when the revision is not the stored one (0 means create). `NotFound`,
   `Corrupt` and `UnsupportedVersion` are distinct; an unreadable file is never overwritten.
   Resumed history is reprojected by `ContextPolicy` as usual. `Error::Session` wraps the
-  errors. Guide: `docs/guide/13-sessions.md`.
+  errors. Guide: `docs/guide/3-context/02-sessions.md`.
 - **Tool sources and live changes.** `ToolSource` is a trait (Strands uses an enum of tool, list
   and MCP client) so tool packs and, later, MCP sit behind one seam. `LiveTools` swaps an
   immutable `ToolSet` snapshot; a run takes one per model call and uses it for that reply's batch.
@@ -446,7 +446,7 @@ let response = agent.run("task", &mut ctx).await?;
   attempt and the delegation limits. `Session::answer` claims the pause with a revision-checked
   save before dispatch (at most once within one store; `FileSessionStore` does not lock across
   processes); `Agent::resume` on a copied `Context` is at least once.
-  Guide: `docs/guide/18-interrupts.md`.
+  Guide: `docs/guide/4-agents/04-interrupts.md`.
 - **Memory (M3.3).** `Memory` is an injected async, object-safe trait: `write(scope, text)`
   and `recall(scope, query, limit)`, with `MemoryScope`, `MemoryEntry` and `MemoryError`.
   `InMemoryStore` is the scoped in-process implementation; ranking is deterministic term
@@ -460,7 +460,7 @@ let response = agent.run("task", &mut ctx).await?;
   protected content (the adapter's wire view is re-checked; recall is raced against
   cancellation). Entries are single JSON-string records. `InMemoryStore` is bounded (entry size,
   entries per scope, oldest evicted). A failing store emits `AgentEvent::MemoryFailed` and the run continues. Guide:
-  `docs/guide/14-memory.md`.
+  `docs/guide/3-context/03-memory.md`.
 - **`Agent::as_tool` (M3.4).** `AgentTool` (in `agent/as_tool.rs`) wraps an agent's `LoopConfig`
   as a `Tool` with one required `task` string. Each call spawns a child run on a fresh
   `Context` and returns its final text capped at `max_result_chars` (default 4,000) with a
@@ -479,7 +479,7 @@ let response = agent.run("task", &mut ctx).await?;
   admission code: `Retry`
   holds a `ConcurrencyLimit` permit only for the request and its stream, so the parent has
   released it before tools run and a shared one-permit endpoint cannot deadlock. Guide:
-  `docs/guide/15-agent-as-tool.md`.
+  `docs/guide/5-multi-agent/01-agent-as-a-tool.md`.
 - **`DelegateTool` (M3.5).** `agent/delegate.rs` builds one `delegate` tool over a named roster
   of `AgentTool`s (`DelegateTool::builder(budget).specialist(role, description, &agent)`). The
   schema is hand-written: `role` is an `enum` of the roster, `task` a string, both required;
@@ -503,7 +503,7 @@ let response = agent.run("task", &mut ctx).await?;
   live grandchildren's grants to the nearest live ancestor. The specialist runs on a cloned
   `LoopConfig` whose `max_iterations` is the grant. `Tool::result_cap` lets `ToolSet::execute`
   bound its own validation errors; `DelegateTool::call` caps every result. Cancellation and usage
-  come from `AgentTool`. Guide: `docs/guide/16-delegation.md`.
+  come from `AgentTool`. Guide: `docs/guide/5-multi-agent/02-delegation.md`.
 
 ### Sandbox (feature `tools`)
 
@@ -513,7 +513,7 @@ default and no separate code-execution method: a program with arguments and stan
 covers both. `LocalSandbox` is the host: no isolation, a short environment allow-list so secrets
 are not passed to model-written commands, and a process group per program, killed through
 `/bin/sh` because the crate has no `unsafe` and no `libc` dependency. Guide:
-`docs/guide/19-sandbox.md`.
+`docs/guide/1-tools/02-sandbox.md`.
 
 ### Ready-made tools (feature `tools`)
 
@@ -522,7 +522,7 @@ are not passed to model-written commands, and a process group per program, kille
 far below Strands' (2,000 lines and 1 MiB). Paths may be relative, resolved by the sandbox;
 confinement is the sandbox's job, not a path check in each tool. `bash` keeps a host process and
 therefore takes a `LocalSandbox`. `base64` is used only here. Guide:
-`docs/guide/20-ready-made-tools.md`.
+`docs/guide/1-tools/03-ready-made-tools.md`.
 
 ### Direct tool calls
 
@@ -530,7 +530,7 @@ therefore takes a `LocalSandbox`. `base64` is used only here. Guide:
 name lookup, validation, hooks, approval and pause behave exactly as for a model's call. Strands
 runs the tool alone (no hooks, interrupts become errors); that would let a direct call skip a
 safety check. The pause record carries a `direct` flag so a resumed direct call also ends
-without a model call. Guide: `docs/guide/21-direct-tool-calls.md`.
+without a model call. Guide: `docs/guide/4-agents/05-direct-tool-calls.md`.
 
 ### MCP client
 
@@ -552,7 +552,7 @@ every wait on a server has a deadline. A watcher remembers which tools it instal
 callback, not an interrupt: the server is waiting on a live request, which a pause cannot hold.
 Not supported: OAuth, sampling, roots, subscriptions. Tests run against a server written by hand
 in `tests/mcp_server`, over a duplex stream, a real child process and a local HTTP socket.
-Guide: `docs/guide/22-mcp.md`.
+Guide: `docs/guide/1-tools/04-mcp.md`.
 
 ### Workflow (Milestone 3.6)
 
@@ -570,7 +570,7 @@ checkpoints. Schemas are used as written (open objects stay open, `false` reject
 unenforceable ones (`$ref`, `pattern`, ...) fail `build()`. Step panics become `Failed`
 outcomes, observer panics are ignored, cancellation also races an agent run so a hung hook
 cannot block it. Migration: the draft synchronous `Step`/`Workflow::new/then/run(&str)` is
-replaced (crate unreleased, no shim). Guide: `docs/guide/17-workflow.md`.
+replaced (crate unreleased, no shim). Guide: `docs/guide/5-multi-agent/03-workflow.md`.
 
 ### Out of scope for the first version
 
@@ -647,7 +647,7 @@ agentbyte side is recorded in agentbyte's `docs/gaps/`.
   `MaxTokens` and drops tool calls, `stream_usage(false)` omits `stream_options`, dropped
   streams abort stalled requests, and `ToolSet::add` rejects blank names and empty
   descriptions. Guide:
-  `docs/guide/04-testing-mock-model.md`.
+  `docs/guide/6-quality/01-testing-with-the-mock-model.md`.
 
 ### Educational docs
 

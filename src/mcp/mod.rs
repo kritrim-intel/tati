@@ -1,6 +1,6 @@
 //! MCP client: use the tools, prompts and resources of Model Context Protocol servers.
 //!
-//! See `docs/guide/22-mcp.md`.
+//! See `docs/guide/1-tools/04-mcp.md`.
 
 mod client;
 mod config;

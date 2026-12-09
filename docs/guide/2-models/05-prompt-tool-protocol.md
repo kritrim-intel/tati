@@ -3,7 +3,7 @@
 Some local models have a chat template with no tool support: send them a `tools` field and
 the server errors, or the model ignores it. `ToolCallMode::PromptJson` makes tools work
 anyway by moving them into the prompt. Companion program:
-`cargo run --example prompt_tools` ([`examples/prompt_tools.rs`](../../examples/prompt_tools.rs)).
+`cargo run --example prompt_tools` ([`examples/prompt_tools.rs`](../../../examples/prompt_tools.rs)).
 
 ## Turning it on
 
@@ -78,7 +78,7 @@ Rules:
   a JSON string) and/or a string `answer`. Anything else is `ModelError::InvalidToolCall`, so
   **nothing is dispatched**: the run ends with `FinishReason::Error`, unless the agent has a
   `ToolRepairPolicy`, which gives the model a bounded corrective turn (see
-  [09-tool-call-repair.md](09-tool-call-repair.md)).
+  [../4-agents/02-tool-call-repair.md](../4-agents/02-tool-call-repair.md)).
 - If the token limit cut the reply off (`MaxTokens`), whatever is wrong with the envelope
   (even a complete outer object with a cut-off inner argument string), the raw text is kept,
   no call is made and `MaxTokens` stands, matching native truncation behavior.

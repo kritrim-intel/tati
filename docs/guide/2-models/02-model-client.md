@@ -4,7 +4,7 @@ Ollama and llama.cpp's `llama-server` both speak the OpenAI chat completions API
 has exactly one client for them: `OpenAiCompatClient`. This guide explains how it is built,
 how it turns tati's types into HTTP and back, and how streaming works. Run the companion
 program with `TATI_MODEL=<model> cargo run --example openai_client`
-([`examples/openai_client.rs`](../../examples/openai_client.rs)).
+([`examples/openai_client.rs`](../../../examples/openai_client.rs)).
 
 ## Building a client
 
@@ -37,20 +37,20 @@ provider-specific type. The builder methods are `base_url`, `api_key`, `api_key_
 - **`tool_call_mode`.** `ToolCallMode::Native` (default: tools go in the `tools` field and
   replies carry native `tool_calls`) or `ToolCallMode::PromptJson` for models whose template
   has no tool support: tools move into the prompt and calls are decoded from a JSON envelope.
-  See [08-prompt-tool-protocol.md](08-prompt-tool-protocol.md).
+  See [05-prompt-tool-protocol.md](05-prompt-tool-protocol.md).
 - **`default_options`.** Sampling and thinking defaults for every request this client sends
   (`temperature`, `top_p`, `top_k`, `min_p`, penalties, `seed`, `max_tokens`, `stop`,
   `thinking`). A field set on a request's own `GenerationOptions` wins; unset fields use the
   client's. Agents set no sampling of their own, so give a specialist that needs different
   settings its own client. Hooks see the merged options in `BeforeModelCall`, so a recorder
-  captures what was really sent. See [11-small-model-readiness.md](11-small-model-readiness.md).
+  captures what was really sent. See [../6-quality/02-small-model-readiness.md](../6-quality/02-small-model-readiness.md).
 - **Example.** `examples/client_config.rs` configures a client once and uses it directly, with
   no agent: defaults, a per-request override, the merged request, and streaming.
 - **`dialect`.** How generation options are spelled and which settings are refused. The presets set
   `OllamaDialect` and `LlamaServerDialect`; `builder` uses `GenericDialect`. For another
   OpenAI-compatible provider implement the `Dialect` trait (`sampling`, `thinking`,
   `tool_choice`, `reasoning`) and pass it in. A provider with a different wire format implements `ChatModel` instead. See the
-  [provider plan](../roadmap/providers-plan.md).
+  [provider plan](../../roadmap/providers-plan.md).
 
 ## Tool choice
 
@@ -96,7 +96,7 @@ Request: `model`, `stream`, `messages`, `tools` (as `{"type":"function","functio
 `temperature`, `top_p`, `max_tokens`, `stop`, `seed`, `response_format`, then every key of
 `ChatRequest::extra` merged in (so you can pass `keep_alive` or `chat_template_kwargs`
 without waiting for the library; a key that collides with a typed field is an
-`InvalidRequest` error, see [constrained output](07-constrained-output.md)). Messages convert like this:
+`InvalidRequest` error, see [constrained output](04-constrained-output.md)). Messages convert like this:
 
 | tati | wire |
 | --- | --- |

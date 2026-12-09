@@ -11,11 +11,11 @@ categories = ["asynchronous", "development-tools"]
 
 [features]
 default = []
-# Check every JSON Schema keyword in tool arguments. See docs/guide/03-tools.md.
+# Check every JSON Schema keyword in tool arguments. See docs/guide/1-tools/01-tools.md.
 jsonschema = ["dep:jsonschema"]
-# Sandbox and ready-made tools. See docs/guide/19-sandbox.md and 20-ready-made-tools.md.
+# Sandbox and ready-made tools. See docs/guide/1-tools/02-sandbox.md and docs/guide/1-tools/03-ready-made-tools.md.
 tools = ["dep:base64", "tokio/process", "tokio/io-util"]
-# MCP client: stdio and streamable HTTP servers. See docs/guide/22-mcp.md.
+# MCP client: stdio and streamable HTTP servers. See docs/guide/1-tools/04-mcp.md.
 mcp = ["dep:rmcp"]
 
 [[test]]

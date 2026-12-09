@@ -3,7 +3,7 @@
 An `Agent` weaves a model, instructions and tools into a loop: call the model, run the tools
 it asks for, feed the results back, repeat until it answers. This guide explains the public
 API and what happens inside a run. Run the companion program with
-`cargo run --example agent` ([`examples/agent.rs`](../../examples/agent.rs)); it uses a scripted
+`cargo run --example agent` ([`examples/agent.rs`](../../../examples/agent.rs)); it uses a scripted
 `MockModel` unless `TATI_MODEL` names a local Ollama model.
 
 ## Empty replies
@@ -13,7 +13,7 @@ sometimes leave the answer in their reasoning and send nothing else (seen with Q
 agent drops the reply, emits `AgentEvent::EmptyReply` and asks again, with thinking off when the
 reply held reasoning. The retry uses an iteration. `empty_reply_retries(n)` sets how often
 (default 1); when they run out the run ends with `FinishReason::Error` and
-`ModelError::EmptyReply`, and a [delegated agent](15-agent-as-tool.md) reports an error result.
+`ModelError::EmptyReply`, and a [delegated agent](../5-multi-agent/01-agent-as-a-tool.md) reports an error result.
 
 ## Build, then run
 
@@ -37,7 +37,7 @@ All continuity lives in the `Context` you pass in and get back (`tati::runtime::
 | `messages` | conversation so far, without the system prompt (the loop prepends it on each call) |
 | `usage` | tokens summed over every model call made with this context |
 | `metadata` | free-form `serde_json` map for you; the loop never reads it |
-| `state` | what tools keep for the conversation ([guide 03](03-tools.md)) |
+| `state` | what tools keep for the conversation ([guide 03](../1-tools/01-tools.md)) |
 
 ### Builder options
 
@@ -52,7 +52,7 @@ All continuity lives in the `Context` you pass in and get back (`tati::runtime::
 | `tool_execution(ToolExecution)` | `Concurrent` | `Sequential` runs one call at a time, in order |
 | `cancel_policy(CancelPolicy)` | `Immediate` | see Cancellation |
 | `cancel_message(text)` | none | closing assistant message added when cancelled |
-| `tool_repair(policy)` | off | bounded corrective turns for malformed tool calls ([guide 09](09-tool-call-repair.md)) |
+| `tool_repair(policy)` | off | bounded corrective turns for malformed tool calls ([guide 09](02-tool-call-repair.md)) |
 
 `build()` returns `AgentBuildError` (`EmptyName`, `EmptyInstructions`, `ZeroIterations`,
 `Tool(ToolSetError)`, `UnknownStopTool(name)`), which converts into `tati::Error::Agent`.
@@ -88,7 +88,7 @@ place: each call then starts only after the previous result and its hooks are do
 the model made them, and a failed call does not stop the later ones. `ToolSet::execute` which never fails: unknown tools, invalid arguments and tool errors become
 `Error: ...` outputs the model sees. A tool that **panics** also becomes an error output and
 does not disturb its siblings. A tool whose `approval()` is `Approval::Always` pauses the run
-until the caller answers ([approval and interrupts](18-interrupts.md)).
+until the caller answers ([approval and interrupts](04-interrupts.md)).
 
 `ToolResult` events arrive in completion order. The history always holds results in **call
 order**, exactly one per call id, so a slow first tool never reorders the transcript.
@@ -170,5 +170,5 @@ flight. The loop also stops when its event receiver closes.
 ## Testing agents
 
 Test against the stub HTTP server (`tests/agent.rs`) for wire behavior, or script a
-`MockModel` for loop logic (see [testing](04-testing-mock-model.md)). Live runs are opt-in
+`MockModel` for loop logic (see [testing](../6-quality/01-testing-with-the-mock-model.md)). Live runs are opt-in
 with `TATI_LIVE_OLLAMA_MODEL` / `TATI_LIVE_LLAMA_SERVER_MODEL`.

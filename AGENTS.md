@@ -124,9 +124,12 @@ Approved set: `tokio`, `reqwest`, `serde`, `serde_json`, `thiserror`, `async-tra
 
 ## Educational Docs
 
-- Every feature ships with a guide in `docs/guide/<NN>-<topic>.md` that explains the
+- Every feature ships with a guide in `docs/guide/<N>-<group>/<NN>-<topic>.md` that explains the
   internals to library users: concept, public API, how it works and why, and a link to a
-  runnable file in `examples/`.
+  runnable file in `examples/`. Groups are numbered by dependency (1 tools, 2 models,
+  3 context, 4 agents, 5 multi-agent, 6 quality); a group builds only on lower numbers, and
+  guides inside a group are numbered from 01. `0-start/` holds onboarding and `security/` the
+  cross-cutting security page. Add the guide to `docs/guide/README.md` in the same change.
 - Write or update the guide in the same change as the code. Examples use public APIs only and
   read endpoints from environment variables.
 

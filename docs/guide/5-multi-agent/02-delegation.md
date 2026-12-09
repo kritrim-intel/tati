@@ -3,10 +3,10 @@
 A lead agent can divide work among a short, named list of specialists through **one** tool,
 `delegate`, while the whole run tree stays under a depth limit and a model-turn limit. The lead
 keeps the final answer. Companion program: `cargo run --example delegation`
-([`examples/delegation.rs`](../../examples/delegation.rs)); it uses scripted `MockModel`s unless
+([`examples/delegation.rs`](../../../examples/delegation.rs)); it uses scripted `MockModel`s unless
 `TATI_MODEL` names a local model.
 
-It is built on [agent as a tool](15-agent-as-tool.md): each specialist is an `AgentTool`, so a
+It is built on [agent as a tool](01-agent-as-a-tool.md): each specialist is an `AgentTool`, so a
 call runs on a fresh context, returns a capped final text, turns failure into an error result,
 and reports usage once. Read that guide first.
 

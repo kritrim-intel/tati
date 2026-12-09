@@ -3,7 +3,7 @@
 A local model runs with a limited context window and a long run outgrows it. Without help the server answers with a context-overflow error and the run
 ends. `ContextPolicy` keeps each *request* inside the window while the conversation history
 you keep stays complete. Companion program: `cargo run --example context_management`
-([`examples/context_management.rs`](../../examples/context_management.rs)); it uses a
+([`examples/context_management.rs`](../../../examples/context_management.rs)); it uses a
 scripted `MockModel` unless `TATI_MODEL` names a local model.
 
 ## Turning it on
@@ -34,7 +34,7 @@ required to build or change this module.
   themselves are counted from the request, so do not add them again.
 
 The window must be at least 32,768 tokens (`ContextBudget::MIN_CONTEXT_WINDOW`; see
-[small-model readiness](11-small-model-readiness.md)). `ContextBudget::default()` is
+[small-model readiness](../6-quality/02-small-model-readiness.md)). `ContextBudget::default()` is
 exactly that floor with a 4,096-token reserve and 256 tokens of overhead.
 
 `available()` is the window minus both. `build()` refuses a budget with nothing available

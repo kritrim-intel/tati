@@ -31,7 +31,7 @@ qualification critical path. M4.4 splits in two. M4.5 last.
 - Predefine pass thresholds, record seeds, failure classes and redacted transcripts. The eval
   harness collapses errors to `false`; keep the error class.
 - Status: measured, not passed. All four cells ran; none qualifies, see
-  [qualification.md](../qualification.md). Open: the token estimate exceeds the budget (every
+  [../guide/6-quality/03-qualification.md](../guide/6-quality/03-qualification.md). Open: the token estimate exceeds the budget (every
   cell), 9B two tools on Ollama and 9B delegation on llama-server are below threshold, and
   Ollama truncates oversized requests silently.
 
@@ -62,7 +62,7 @@ qualification critical path. M4.4 splits in two. M4.5 last.
 ### M4.4 Tool approval (done)
 
 Built as parity ticket P6 (issue #34), covering both halves below. See
-[approval and interrupts](../guide/18-interrupts.md).
+[approval and interrupts](../guide/4-agents/04-interrupts.md).
 
 Split in two.
 
