@@ -119,7 +119,7 @@ impl SubagentToolBuilder {
             max_result_chars: self.max_result_chars,
         };
         // Building once now means a bad pool fails here, not in the middle of a run.
-        tool.child(&None, &[]).map_err(SubagentBuildError::Pool)?;
+        tool.child(&None, None).map_err(SubagentBuildError::Pool)?;
         Ok(tool)
     }
 }
@@ -164,8 +164,8 @@ impl SubagentTool {
     }
 
     /// The child agent for one call: `extra` instructions and the pooled tools named in
-    /// `tools` (all when empty).
-    fn child(&self, extra: &Option<String>, tools: &[String]) -> Result<Agent, String> {
+    /// `tools` (all when omitted, none when the list is empty).
+    fn child(&self, extra: &Option<String>, tools: Option<&[String]>) -> Result<Agent, String> {
         let mut text = self.instructions.clone();
         if let Some(extra) = extra.as_deref().map(str::trim).filter(|e| !e.is_empty()) {
             if !text.is_empty() {
@@ -177,7 +177,7 @@ impl SubagentTool {
             .instructions(text)
             .max_iterations(self.max_iterations);
         for tool in &self.pool {
-            if tools.is_empty() || tools.iter().any(|t| t == tool.name()) {
+            if tools.is_none_or(|names| names.iter().any(|t| t == tool.name())) {
                 builder = builder.tool_shared(tool.clone());
             }
         }
@@ -199,9 +199,10 @@ impl SubagentTool {
                 "`instructions` has {extra} characters; the limit is {MAX_INSTRUCTION_CHARS}"
             ));
         }
-        let wanted = args.tools.clone().unwrap_or_default();
+        let wanted = args.tools.clone();
         if let Some(unknown) = wanted
             .iter()
+            .flatten()
             .find(|name| !self.pool.iter().any(|t| t.name() == name.as_str()))
         {
             return Err(format!(
@@ -209,7 +210,7 @@ impl SubagentTool {
                 self.pool_names().join(", ")
             ));
         }
-        let agent = self.child(&args.instructions, &wanted)?;
+        let agent = self.child(&args.instructions, wanted.as_deref())?;
         Ok((args, agent))
     }
 

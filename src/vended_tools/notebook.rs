@@ -102,10 +102,16 @@ fn run(args: Args, ctx: &ToolContext, max_bytes: usize) -> Result<ToolOutput, To
     let mut outcome: Result<String, String> = Err("unreachable".into());
     ctx.state().update(NOTEBOOK_STATE_KEY, |current| {
         let mut books = current
+            .as_ref()
             .and_then(|v| v.as_object().cloned())
             .unwrap_or_default();
         outcome = change(&mut books, &name, &args, max_bytes);
-        Some(Value::Object(books))
+        // A change that failed leaves what was stored exactly as it was.
+        if outcome.is_err() {
+            current
+        } else {
+            Some(Value::Object(books))
+        }
     });
     outcome.map(ToolOutput::new).map_err(ToolError::msg)
 }
@@ -189,13 +195,17 @@ fn change(
         }
         Action::Insert => {
             let body = current.ok_or_else(missing)?;
-            let lines: Vec<&str> = body.lines().collect();
-            let after = line_after(args.after_line, lines.len())?;
-            let mut out = lines[..after].to_vec();
+            let after = line_after(args.after_line, body.lines().count())?;
             let added = text(&args.text, "text")?;
-            out.push(&added);
-            out.extend(&lines[after..]);
-            out.join("\n")
+            // Cut at the end of line `after`, so the lines around it keep their endings.
+            let at: usize = body.split_inclusive('\n').take(after).map(str::len).sum();
+            let (head, tail) = body.split_at(at);
+            let lead = if head.is_empty() || head.ends_with('\n') {
+                ""
+            } else {
+                "\n"
+            };
+            format!("{head}{lead}{added}\n{tail}")
         }
         Action::Clear => {
             books.remove(name).ok_or_else(missing)?;

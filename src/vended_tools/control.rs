@@ -37,7 +37,11 @@ impl Sleep {
     /// Allow waits up to `max` (a zero `max` is treated as one second).
     #[must_use]
     pub fn max(mut self, max: Duration) -> Self {
-        self.max = max.max(Duration::from_secs(1));
+        self.max = if max.is_zero() {
+            Duration::from_secs(1)
+        } else {
+            max
+        };
         self
     }
 }
@@ -141,8 +145,7 @@ impl Tool for Stop {
             "properties": {
                 "message": {
                     "type": ["string", "null"],
-                    "maxLength": self.max_chars,
-                    "description": "The final answer for the user.",
+                    "description": "The final answer for the user. A longer one is cut.",
                 }
             },
             "additionalProperties": false

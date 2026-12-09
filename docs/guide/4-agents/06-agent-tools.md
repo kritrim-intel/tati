@@ -108,7 +108,7 @@ let router = mcp_router(allowlist, McpOptions::new()).max_connections(2);
   [MCP client](../1-tools/04-mcp.md) gives them.
 - Arguments are checked against the tool's schema before the call, and a tool that needs
   approval (`McpOptions::approval(Approval::Always)`) asks the same question an agent would,
-  named `approve_<server>_<tool>`.
+  named `approve_<server>_<tool>#<n>` (`<n>` numbers the connection, so a reconnect asks again).
 - Prefer adding a server's tools to the agent directly when you know you need them: the router
   costs extra model turns (connect, list, describe, call). It suits many optional servers.
 

@@ -26,4 +26,4 @@ Agent::builder("lead", model)
 - `mcp_router(McpConfig, McpOptions).max_connections(n)`: actions `list_servers`, `connect`,
   `list_tools`, `describe_tool`, `call_tool`, `disconnect`. Only servers in the allowlist can be
   named; connections close on `disconnect` and on drop; approval of a target tool is asked as
-  `approve_<server>_<tool>`.
+  `approve_<server>_<tool>#<n>` (`<n>` numbers the connection, so a reconnect asks again).

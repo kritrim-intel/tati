@@ -230,15 +230,27 @@ async fn approval() {
     // Not answered: the call waits and runs nothing.
     assert!(call(&tools, &plain, args.clone()).await.1);
     // Approved, and refused with a reason.
-    let yes = ToolContext::default().with_answer("approve_alpha_echo", true);
+    let yes = ToolContext::default().with_answer("approve_alpha_echo#0", true);
     assert_eq!(
         call(&tools, &yes, args.clone()).await,
         ("hi".to_owned(), false)
     );
     let no = ToolContext::default().with_answer(
-        "approve_alpha_echo",
+        "approve_alpha_echo#0",
         json!({"approved": false, "reason": "no thanks"}),
     );
-    let (text, error) = call(&tools, &no, args).await;
+    let (text, error) = call(&tools, &no, args.clone()).await;
     assert!(error && text.contains("no thanks"), "{text}");
+
+    // After a reconnect the old answer no longer counts: the question is asked again.
+    for action in ["disconnect", "connect"] {
+        call(&tools, &plain, json!({"action": action, "server": "alpha"})).await;
+    }
+    let (_, waiting) = call(&tools, &yes, args.clone()).await;
+    assert!(
+        waiting,
+        "an answer for the old connection approved the new one"
+    );
+    let renewed = ToolContext::default().with_answer("approve_alpha_echo#1", true);
+    assert_eq!(call(&tools, &renewed, args).await, ("hi".to_owned(), false));
 }

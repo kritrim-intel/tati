@@ -136,8 +136,9 @@ async fn stop_without_a_message_still_gives_a_final_answer_and_cuts_a_long_one()
         "{}",
         output.content.len()
     );
-    let (_, rejected) = run_tool(stop().max_chars(100), json!({"message": "x".repeat(101)})).await;
-    assert!(rejected);
+    let (text, rejected) =
+        run_tool(stop().max_chars(100), json!({"message": "x".repeat(101)})).await;
+    assert!(!rejected, "a long message ends the run, cut: {text}");
 }
 
 // ---------------------------------------------------------------------- handoff_to_user
@@ -590,4 +591,79 @@ async fn a_subagent_that_asks_the_user_pauses_the_parent_and_resumes() {
 
     assert_eq!(done.text(), "done");
     assert_eq!(results(&done.context.messages)[0].1, "picked blue");
+}
+
+#[tokio::test]
+async fn an_empty_tool_list_grants_nothing_and_leaving_it_out_grants_all() {
+    for (args, expected) in [
+        (json!({"task": "t", "tools": []}), vec![]),
+        (json!({"task": "t"}), vec!["alpha", "beta"]),
+    ] {
+        let child_model = Arc::new(MockModel::from_texts(["ok"]));
+        let tool = SubagentTool::builder(DelegateBudget::new(2, 10), child_model.clone())
+            .tool(Marker("alpha"))
+            .tool(Marker("beta"))
+            .build()
+            .unwrap();
+        let model = Arc::new(MockModel::new([subagent_call(args), Turn::text("final")]));
+        parent(model, tool).run("go", Context::new()).await.unwrap();
+        let seen = &child_model.requests()[0];
+        let names: Vec<&str> = seen.tools.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, expected);
+    }
+}
+
+#[tokio::test]
+async fn a_short_sleep_cap_is_kept() {
+    let tool = sleep().max(Duration::from_millis(100));
+    assert_eq!(tool.parameters()["properties"]["seconds"]["maximum"], 0.1);
+    let (_, error) = run_tool(tool, json!({"seconds": 0.9})).await;
+    assert!(error);
+}
+
+#[tokio::test]
+async fn a_failed_notebook_change_leaves_the_state_as_it_was() {
+    let ctx = ToolContext::default();
+    let tool = notebook();
+    assert!(
+        tool.call(
+            json!({"action": "append", "name": "nope", "text": "x"}),
+            &ctx
+        )
+        .await
+        .is_err()
+    );
+    assert!(ctx.state().snapshot().is_empty());
+
+    ctx.state().set(NOTEBOOK_STATE_KEY, json!("not an object"));
+    assert!(
+        tool.call(
+            json!({"action": "append", "name": "nope", "text": "x"}),
+            &ctx
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(
+        ctx.state().get(NOTEBOOK_STATE_KEY),
+        Some(json!("not an object"))
+    );
+}
+
+#[tokio::test]
+async fn inserting_keeps_the_line_endings_of_the_other_lines() {
+    let ctx = ToolContext::default();
+    ctx.state()
+        .set(NOTEBOOK_STATE_KEY, json!({"n": "alpha\r\nbeta\r\n"}));
+    notebook()
+        .call(
+            json!({"action": "insert", "name": "n", "after_line": 1, "text": "new"}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        ctx.state().get(NOTEBOOK_STATE_KEY),
+        Some(json!({"n": "alpha\r\nnew\nbeta\r\n"}))
+    );
 }

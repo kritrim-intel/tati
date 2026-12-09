@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -48,7 +49,9 @@ pub struct McpRouter {
     servers: BTreeMap<String, ServerConfig>,
     options: McpOptions,
     max_connections: usize,
-    open: Mutex<HashMap<String, McpClient>>,
+    /// Connected servers, each with the number of its connection: a reconnect gets a new one.
+    open: Mutex<HashMap<String, (u64, McpClient)>>,
+    generation: AtomicU64,
 }
 
 /// Make an `mcp_router` over the servers of `allowlist` (disabled ones left out). Servers
@@ -63,6 +66,7 @@ pub fn mcp_router(allowlist: McpConfig, options: McpOptions) -> McpRouter {
         options,
         max_connections: DEFAULT_MAX_CONNECTIONS,
         open: Mutex::new(HashMap::new()),
+        generation: AtomicU64::new(0),
     }
 }
 
@@ -81,7 +85,7 @@ impl McpRouter {
         ))
     }
 
-    async fn connected(&self, server: &str) -> Result<McpClient, ToolError> {
+    async fn connected(&self, server: &str) -> Result<(u64, McpClient), ToolError> {
         self.open
             .lock()
             .await
@@ -90,7 +94,16 @@ impl McpRouter {
             .ok_or_else(|| ToolError::msg(format!("`{server}` is not connected; connect first")))
     }
 
-    async fn connect(&self, server: &str) -> Result<ToolOutput, ToolError> {
+    async fn connect(&self, server: &str, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
+        // A cancelled run neither waits for the lock nor leaves a connection behind: dropping
+        // the unfinished connection stops the program.
+        tokio::select! {
+            () = ctx.cancellation.cancelled() => Err(ToolError::msg("cancelled")),
+            result = self.connect_inner(server) => result,
+        }
+    }
+
+    async fn connect_inner(&self, server: &str) -> Result<ToolOutput, ToolError> {
         let config = self
             .servers
             .get(server)
@@ -108,29 +121,33 @@ impl McpRouter {
         }
         let client = McpClient::connect(server, config, self.options.clone()).await?;
         let count = client.tools().len();
-        open.insert(server.to_owned(), client);
+        let generation = self.generation.fetch_add(1, Ordering::Relaxed);
+        open.insert(server.to_owned(), (generation, client));
         Ok(ToolOutput::new(format!(
             "Connected to `{server}`: {count} tools. Use list_tools to see them."
         )))
     }
 
     async fn disconnect(&self, server: &str) -> Result<ToolOutput, ToolError> {
-        let client = self.open.lock().await.remove(server);
-        match client {
-            Some(client) => {
+        // The lock stays held until the server is closed, so the slot is not free before then.
+        let mut open = self.open.lock().await;
+        match open.get(server).cloned() {
+            Some((_, client)) => {
                 client.close().await;
+                open.remove(server);
                 Ok(ToolOutput::new(format!("Disconnected from `{server}`.")))
             }
             None => Ok(ToolOutput::new(format!("`{server}` was not connected."))),
         }
     }
 
-    async fn find(&self, server: &str, name: &str) -> Result<Arc<dyn Tool>, ToolError> {
-        let client = self.connected(server).await?;
+    async fn find(&self, server: &str, name: &str) -> Result<(u64, Arc<dyn Tool>), ToolError> {
+        let (generation, client) = self.connected(server).await?;
         client
             .tools()
             .into_iter()
             .find(|tool| tool.name() == name)
+            .map(|tool| (generation, tool))
             .ok_or_else(|| {
                 ToolError::msg(format!(
                     "`{server}` has no tool `{name}`; use list_tools to see its tools"
@@ -145,7 +162,7 @@ impl McpRouter {
         arguments: Option<Map<String, Value>>,
         ctx: &ToolContext,
     ) -> Result<ToolOutput, ToolError> {
-        let tool = self.find(server, name).await?;
+        let (generation, tool) = self.find(server, name).await?;
         let arguments = Value::Object(arguments.unwrap_or_default());
         // The agent checks a tool's own arguments before a call; here the router does.
         tool.check_args(&arguments).map_err(ToolError::msg)?;
@@ -153,7 +170,9 @@ impl McpRouter {
             .map_err(|e| ToolError::msg(format!("invalid arguments for `{name}`: {e}")))?;
         if tool.approval() == Approval::Always {
             let answer = ctx.interrupt(
-                format!("approve_{server}_{name}"),
+                // The connection number is part of the name: an answer given for one
+                // connection never approves a tool of a later one.
+                format!("approve_{server}_{name}#{generation}"),
                 json!({"server": server, "tool": name, "arguments": arguments}),
             )?;
             if !(answer == json!(true) || answer["approved"] == json!(true)) {
@@ -243,10 +262,10 @@ impl Tool for McpRouter {
         }
         match args.action {
             Action::ListServers => unreachable!("handled above"),
-            Action::Connect => self.connect(server).await,
+            Action::Connect => self.connect(server, ctx).await,
             Action::Disconnect => self.disconnect(server).await,
             Action::ListTools => {
-                let client = self.connected(server).await?;
+                let (_, client) = self.connected(server).await?;
                 let lines: Vec<String> = client
                     .tools()
                     .iter()
@@ -259,7 +278,7 @@ impl Tool for McpRouter {
                 }))
             }
             Action::DescribeTool => {
-                let tool = self.find(server, need(&args.tool, "tool")?).await?;
+                let (_, tool) = self.find(server, need(&args.tool, "tool")?).await?;
                 Ok(ToolOutput::new(format!(
                     "{}\n\n{}\n\nArguments (JSON Schema):\n{}",
                     tool.name(),
