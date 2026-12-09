@@ -23,9 +23,18 @@ name = "mcp_stdio"
 harness = false
 required-features = ["mcp"]
 
+[[test]]
+name = "mcp_router"
+harness = false
+required-features = ["tools", "mcp"]
+
 [[example]]
 name = "mcp_client"
 required-features = ["mcp"]
+
+[[example]]
+name = "agent_tools"
+required-features = ["tools"]
 
 [[example]]
 name = "coding_tools"

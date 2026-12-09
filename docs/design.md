@@ -524,6 +524,29 @@ confinement is the sandbox's job, not a path check in each tool. `bash` keeps a 
 therefore takes a `LocalSandbox`. `base64` is used only here. Guide:
 `docs/guide/1-tools/03-ready-made-tools.md`.
 
+### Agent tools (feature `tools`)
+
+`sleep`, `stop`, `handoff_to_user`, `notebook`, `SubagentTool` and `mcp_router` in
+`tati::vended_tools`, written by hand after the behaviour of the Strands tools of the same names.
+They need no sandbox. `stop` is `ToolContext::stop_run` with a bounded message, so the existing
+"end after the batch" rule applies; `handoff_to_user` is `ToolContext::interrupt`, so it pauses
+and resumes like any question, also from inside a subagent. `notebook` keeps its notes in
+`ToolState`, which is already part of `Context` and sessions, and updates them inside
+`ToolState::update` so concurrent writes are not lost. Notebooks default to 64 KiB, not 1 MiB.
+
+`SubagentTool` reuses `AgentTool` and the run-tree reservation `DelegateTool` uses, so depth and
+turns are bounded the same way and a subagent's pause reaches the parent. The child agent is
+built per call from the model's `task`, `instructions` and tool names, drawn only from a pool
+the application gave; on resume the same arguments rebuild the same child. It lives in
+`agent/` (it needs `AgentTool` internals) and is re-exported from `vended_tools`.
+
+`mcp_router` holds `McpClient`s itself: the model names a server of the allowlist and nothing
+else, so it can never choose a command or address. The connection limit is enforced under the
+lock that also connects. Calls go through the target `McpTool` directly, which skips the agent's
+own argument and approval checks, so the router repeats both. Strands' version is per-agent
+state with garbage collection; here the router owns its connections and drops them with it.
+Guide: `docs/guide/4-agents/06-agent-tools.md`.
+
 ### Direct tool calls
 
 `Agent::call_tool` is a run whose only step is one tool batch holding the application's call, so

@@ -44,7 +44,7 @@ impl DelegateBudget {
         self.max_turns
     }
 
-    fn limits(&self) -> Limits {
+    pub(super) fn limits(&self) -> Limits {
         Limits {
             max_depth: self.max_depth,
             max_turns: self.max_turns,

@@ -8,14 +8,26 @@
 
 #[cfg(unix)]
 mod bash;
+mod control;
 mod files;
+#[cfg(feature = "mcp")]
+mod mcp_router;
+mod notebook;
 mod run;
 
 use std::time::Duration;
 
+pub use crate::agent::{SubagentBuildError, SubagentTool, SubagentToolBuilder};
 #[cfg(unix)]
 pub use bash::bash;
+pub use control::{
+    DEFAULT_MAX_SLEEP, DEFAULT_MAX_STOP_CHARS, DEFAULT_STOP_MESSAGE, HANDOFF_QUESTION, Sleep, Stop,
+    handoff_to_user, sleep, stop,
+};
 pub use files::{edit, read, write};
+#[cfg(feature = "mcp")]
+pub use mcp_router::{DEFAULT_MAX_CONNECTIONS, McpRouter, mcp_router};
+pub use notebook::{DEFAULT_NOTEBOOK_BYTES, NOTEBOOK_STATE_KEY, notebook, notebook_with};
 pub use run::{python_repl, shell};
 
 /// How much a tool may take in, give back and wait.

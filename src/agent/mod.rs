@@ -7,6 +7,8 @@
 mod as_tool;
 mod builder;
 mod delegate;
+#[cfg(feature = "tools")]
+mod subagent;
 
 use std::sync::Arc;
 
@@ -15,6 +17,8 @@ use tokio_util::sync::CancellationToken;
 pub use as_tool::{AgentTool, DEFAULT_MAX_RESULT_CHARS};
 pub use builder::{AgentBuildError, AgentBuilder};
 pub use delegate::{DelegateBudget, DelegateBuildError, DelegateTool, DelegateToolBuilder};
+#[cfg(feature = "tools")]
+pub use subagent::{SubagentBuildError, SubagentTool, SubagentToolBuilder};
 
 pub use crate::runtime::{
     AgentEvent, AgentResponse, AgentStream, CancelPolicy, CharTokenEstimator, Context,

@@ -59,6 +59,7 @@ it is listed as planned, with no link.
 | sandbox | Feature `tools`. `Sandbox`, `LocalSandbox`, `ExecRequest`, `ExecResult`: run programs and keep files for shell and file tools; no default sandbox, no isolation on the host. | [references/sandbox.md](references/sandbox.md) |
 | ready-made-tools | Feature `tools`. `read`, `write`, `edit`, `shell`, `python_repl`, `bash` and `Limits` in `tati::vended_tools`, working through a sandbox you pass in. | [references/ready-made-tools.md](references/ready-made-tools.md) |
 | mcp | Feature `mcp`: `McpClient`, `McpConfig` (`mcp.json`), prefixes and filters, list-changed, progress, elicitation, prompts and resources. | [references/mcp.md](references/mcp.md) |
+| agent-tools | Feature `tools` (`mcp_router` also `mcp`). `sleep`, `stop`, `handoff_to_user`, `notebook`, `SubagentTool` (model-chosen instructions and tools within the run-tree budget) and `mcp_router` (allowlisted MCP servers at runtime). | [references/agent-tools.md](references/agent-tools.md) |
 | direct-calls | `Agent::call_tool`: your code runs a tool with no model call, through the same checks, hooks and approval, and records it in the history. | [references/direct-calls.md](references/direct-calls.md) |
 | config | Later milestone. | planned |
 | workflow | `Step`, `function_step`, `AgentStep`, `Workflow`, `StepSchemas`, `WorkflowOutcome`: sequential JSON steps with validated handoffs, named per-step outcomes, cancellation and tagged events. Status: shipped (Milestone 3.6). | [references/workflow.md](references/workflow.md) |

@@ -57,6 +57,7 @@ One agent: the loop that joins tools, a model and context.
 | [Hooks](4-agents/03-hooks.md) | Observe and deny at run, model and tool events |
 | [Approval and interrupts](4-agents/04-interrupts.md) | Pause for a human, resume after a restart |
 | [Direct tool calls](4-agents/05-direct-tool-calls.md) | Your code calls a tool the model then sees |
+| [Agent tools](4-agents/06-agent-tools.md) | `sleep`, `stop`, `handoff_to_user`, `notebook`, `subagent`, `mcp_router` |
 
 ## 5. Multi-agent
 

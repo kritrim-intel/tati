@@ -688,7 +688,7 @@ impl Handler {
 async fn start<F, E>(
     handshake: F,
     options: &McpOptions,
-    fail: &dyn Fn(String) -> McpError,
+    fail: &(dyn Fn(String) -> McpError + Sync),
 ) -> Result<RunningService<RoleClient, Handler>, McpError>
 where
     F: Future<Output = Result<RunningService<RoleClient, Handler>, E>>,

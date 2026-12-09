@@ -52,7 +52,7 @@ The default build has no optional parts.
 | --- | --- |
 | `jsonschema` | Tool arguments are checked against [every JSON Schema keyword](docs/guide/1-tools/01-tools.md#every-keyword), `pattern` and `format` included. |
 | `mcp` | An [MCP client](docs/guide/1-tools/04-mcp.md): use the tools, prompts and resources of Model Context Protocol servers over stdio or streamable HTTP, configured with an `mcp.json` file. |
-| `tools` | [Ready-made tools](docs/guide/1-tools/03-ready-made-tools.md) for files and code (`read`, `write`, `edit`, `shell`, `python_repl`, `bash`) and the [sandbox](docs/guide/1-tools/02-sandbox.md) they run through. |
+| `tools` | [Ready-made tools](docs/guide/1-tools/03-ready-made-tools.md) for files and code (`read`, `write`, `edit`, `shell`, `python_repl`, `bash`) and the [sandbox](docs/guide/1-tools/02-sandbox.md) they run through, plus [agent tools](docs/guide/4-agents/06-agent-tools.md) (`sleep`, `stop`, `handoff_to_user`, `notebook`, `subagent`, and `mcp_router` with `mcp`). |
 
 ## License
 

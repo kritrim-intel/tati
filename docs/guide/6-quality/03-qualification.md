@@ -15,14 +15,15 @@ Other configurations (no repair, `PromptJson`) are reported when run but do not 
 
 ## Result
 
-**No cell qualifies yet.** Every cell fails the near-limit check, and two also fail a task.
+**Both 4B cells qualify. Both 9B cells do not.** The task runs below were made before the
+token-estimate fix (`2a8b1ea`) and were not repeated; the near-limit check was re-run after it.
 
 | Cell | Tool call | Two tools | Verdict | Delegation | Near limit | Overflow |
 |---|---|---|---|---|---|---|
-| 4B, Ollama | 19 | 20 | 20 | 20 | fail | silent truncation |
-| 9B, Ollama | 19 | **9** | 20 | 20 | fail | silent truncation |
-| 4B, `llama-server` | 20 | 20 | 20 | 20 | fail | `ContextOverflow` |
-| 9B, `llama-server` | 20 | 18 | 20 | **13** | fail | `ContextOverflow` |
+| 4B, Ollama | 19 | 20 | 20 | 20 | pass | silent truncation |
+| 9B, Ollama | 19 | **9** | 20 | 20 | pass | silent truncation |
+| 4B, `llama-server` | 20 | 20 | 20 | 20 | pass | `ContextOverflow` |
+| 9B, `llama-server` | 20 | 18 | 20 | **13** | pass | `ContextOverflow` |
 
 ## Pins
 
@@ -70,10 +71,11 @@ so whether the empty specialist replies have the same cause is not verified.
 
 `tests/live_context.rs` sends far more history than fits.
 
-- **Near limit** (default `ContextPolicy`, one tool, 4,096 reserve; budget 28,672):
-  `llama-server` counted 29,923 input tokens for both models. The `CharTokenEstimator`
-  (characters / 4) undercounts this digit-heavy text. Ollama reported 32,580 for both models;
-  why its count differs from `llama-server`'s is not explained.
+- **Near limit** (default `ContextPolicy`, one tool, 4,096 reserve; budget 28,672). First run,
+  with the old character-based estimate: `llama-server` counted 29,923 input tokens and Ollama
+  32,580, both over budget. Ollama's higher number is the oversized request it then truncated
+  to the window. After the estimate fix, `llama-server` counted 28,443 and Ollama 28,436 for
+  both models, inside the budget.
 - **Overflow** (no policy): `llama-server` rejects the request (177,518 tokens) and tati
   returns `ModelError::ContextOverflow`. Ollama answers normally with about 32.6k input tokens,
   so it truncates silently and tati's overflow recovery cannot trigger.
