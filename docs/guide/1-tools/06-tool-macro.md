@@ -56,19 +56,20 @@ id, the cancellation token, `ctx.interrupt(..)`, the shared state). It is not in
 
 ## What a function may return
 
-`Result<T, E>` where `E` is any `std::error::Error` or `ToolError`, or a plain `T`. `T` can be a
+`Result<T, E>` where `E` is a `ToolError` or a `std::error::Error + Send + Sync + 'static` (map any other error with `ToolError::msg`), or a plain `T`. `T` can be a
 `ToolOutput`, a string, a number, a `bool`, a `serde_json::Value` or `()` (shown as `Done.`). An
 `Err` becomes an error result the model reads. A question raised with `ctx.interrupt(..)?`
 pauses the run as it does in any tool.
 
 ## Options
 
-`#[tool(name = "..", description = "..", approval = "always", crate = "..")]`
+`#[tool(name = "..", description = "..", approval = "always", struct_name = "..", crate = "..")]`
 
 - `name`: when the function name is not the name you want (`fail-now`, say).
 - `description`: instead of the doc comment.
 - `approval = "always"`: a person approves every call; see [Approval and
   interrupts](../4-agents/04-interrupts.md).
+- `struct_name`: the generated struct's name, when the function name gives no usable `PascalCase` one or collides. Giving an option twice, or `#[serde(alias = ..)]` on a parameter, is a compile error.
 - `crate`: the path to tati, for a crate that re-exports it. Default `::tati`.
 
 ## Mistakes are compile errors

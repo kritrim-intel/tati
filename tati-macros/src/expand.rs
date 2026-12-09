@@ -16,11 +16,20 @@ struct Options {
     description: Option<String>,
     always_approve: bool,
     krate: Option<syn::Path>,
+    struct_name: Option<syn::LitStr>,
 }
 
 fn options(attr: TokenStream) -> Result<Options> {
     let mut options = Options::default();
+    let mut seen: Vec<String> = Vec::new();
     let parser = syn::meta::parser(|meta| {
+        if let Some(key) = meta.path.get_ident() {
+            let key = key.to_string();
+            if seen.contains(&key) {
+                return Err(meta.error(format!("`{key}` is given twice")));
+            }
+            seen.push(key);
+        }
         let text = |meta: &syn::meta::ParseNestedMeta<'_>| -> Result<syn::LitStr> {
             meta.value()?.parse::<syn::LitStr>()
         };
@@ -42,15 +51,44 @@ fn options(attr: TokenStream) -> Result<Options> {
             }
         } else if meta.path.is_ident("crate") {
             options.krate = Some(text(&meta)?.parse()?);
+        } else if meta.path.is_ident("struct_name") {
+            options.struct_name = Some(text(&meta)?);
         } else {
-            return Err(
-                meta.error("unknown option; use `name`, `description`, `approval` or `crate`")
-            );
+            return Err(meta.error(
+                "unknown option; use `name`, `description`, `approval`, `struct_name` or `crate`",
+            ));
         }
         Ok(())
     });
     syn::parse::Parser::parse2(parser, attr)?;
     Ok(options)
+}
+
+/// `#[serde(alias = ..)]` is refused: the schema lists only the main name, and the arguments are
+/// validated against the schema before they are deserialized, so an alias could never be used.
+fn refuse_alias(attr: &Attribute) -> Result<()> {
+    if !attr.path().is_ident("serde") {
+        return Ok(());
+    }
+    let mut found = None;
+    // Other contents of the attribute are serde's to judge; ignore what does not parse.
+    let _ = attr.parse_nested_meta(|meta| {
+        if meta.path.is_ident("alias") {
+            found = Some(meta.path.span());
+        }
+        if meta.input.peek(syn::Token![=]) {
+            meta.value()?.parse::<Expr>()?;
+        }
+        Ok(())
+    });
+    match found {
+        Some(span) => Err(Error::new(
+            span,
+            "`#[serde(alias = ..)]` is not supported on a tool parameter: the model sees one \
+             name in the schema; use `rename`",
+        )),
+        None => Ok(()),
+    }
 }
 
 /// A parameter of the function.
@@ -103,6 +141,7 @@ fn param(arg: &mut FnArg) -> Result<Param> {
             || attr.path().is_ident("serde")
             || attr.path().is_ident("schemars")
         {
+            refuse_alias(&attr)?;
             field_attrs.push(attr);
         } else {
             return Err(Error::new(
@@ -239,27 +278,54 @@ pub fn tool(attr: TokenStream, item: TokenStream) -> Result<TokenStream> {
     let serde_path = format!("{}", quote!(#private::serde)).replace(' ', "");
     let schemars_path = format!("{}", quote!(#private::schemars)).replace(' ', "");
 
-    let struct_name = format_ident!(
-        "{}",
-        pascal_case(ident.to_string().trim_start_matches("r#")),
-        span = ident.span()
-    );
+    let struct_name = match &options.struct_name {
+        Some(lit) => syn::parse_str::<Ident>(&lit.value())
+            .map_err(|_| Error::new(lit.span(), "`struct_name` must be a valid Rust identifier"))?,
+        None => {
+            let derived = pascal_case(ident.to_string().trim_start_matches("r#"));
+            syn::parse_str::<Ident>(&derived)
+                .map(|id| Ident::new(&id.to_string(), ident.span()))
+                .map_err(|_| {
+                    Error::new(
+                        ident.span(),
+                        format!(
+                            "cannot derive a struct name from `{ident}`: set \
+                             `#[tool(struct_name = \"..\")]`"
+                        ),
+                    )
+                })?
+        }
+    };
+    if struct_name == ident {
+        return Err(Error::new(
+            ident.span(),
+            "the tool struct would have the same name as the function: rename one, or set \
+             `#[tool(struct_name = \"..\")]`",
+        ));
+    }
     let vis: Visibility = function.vis.clone();
     let fields = params.iter().filter(|p| !p.context).map(|p| {
         let (attrs, ident, ty) = (&p.field_attrs, &p.ident, &p.ty);
         quote!(#(#attrs)* #ident: #ty,)
     });
-    let names: Vec<&Ident> = params
-        .iter()
-        .filter(|p| !p.context)
-        .map(|p| &p.ident)
+    // Fresh locals, so a parameter named like the function (or `__ctx`) cannot shadow either.
+    let locals: Vec<Ident> = (0..params.len())
+        .map(|i| format_ident!("__arg{i}"))
         .collect();
-    let arguments = params.iter().map(|p| {
+    let bindings: Vec<TokenStream> = params
+        .iter()
+        .zip(&locals)
+        .filter(|(p, _)| !p.context)
+        .map(|(p, local)| {
+            let field = &p.ident;
+            quote!(#field: #local)
+        })
+        .collect();
+    let arguments = params.iter().zip(&locals).map(|(p, local)| {
         if p.context {
             quote!(__ctx)
         } else {
-            let ident = &p.ident;
-            quote!(#ident)
+            quote!(#local)
         }
     });
     let approval = options.always_approve.then(|| {
@@ -312,7 +378,7 @@ pub fn tool(attr: TokenStream, item: TokenStream) -> Result<TokenStream> {
                     __args: #private::serde_json::Value,
                     __ctx: &#krate::tool::ToolContext,
                 ) -> ::std::result::Result<#krate::tool::ToolOutput, #krate::tool::ToolError> {
-                    let __Args { #(#names),* } = #private::serde_json::from_value(__args)?;
+                    let __Args { #(#bindings),* } = #private::serde_json::from_value(__args)?;
                     #private::IntoToolResult::into_tool_result(#call)
                 }
             }
@@ -487,6 +553,78 @@ mod tests {
                 async fn f(#[tool(context)] a: i64) {}
             ),
             "`&ToolContext`",
+        );
+    }
+
+    #[test]
+    fn repeated_options_are_refused() {
+        says(
+            quote!(approval = "always", approval = "never"),
+            quote!(
+                /// A.
+                async fn f() {}
+            ),
+            "`approval` is given twice",
+        );
+    }
+
+    #[test]
+    fn a_serde_alias_is_refused() {
+        says(
+            quote!(),
+            quote!(
+                /// A.
+                async fn f(#[serde(alias = "old")] a: String) {}
+            ),
+            "alias",
+        );
+        assert!(
+            error(
+                quote!(),
+                quote!(
+                    /// A.
+                    async fn f(#[serde(rename = "b", default)] a: String) {}
+                )
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn struct_names_that_cannot_work_are_refused() {
+        says(
+            quote!(),
+            quote!(
+                /// A.
+                async fn _123() {}
+            ),
+            "cannot derive a struct name",
+        );
+        says(
+            quote!(),
+            quote!(
+                /// A.
+                async fn Lookup() {}
+            ),
+            "same name as the function",
+        );
+        says(
+            quote!(struct_name = "not valid"),
+            quote!(
+                /// A.
+                async fn f() {}
+            ),
+            "valid Rust identifier",
+        );
+        assert!(
+            error(
+                quote!(struct_name = "Mine"),
+                quote!(
+                    /// A.
+                    async fn _123() {}
+                )
+            )
+            .is_none()
         );
     }
 

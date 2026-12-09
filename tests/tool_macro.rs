@@ -179,3 +179,47 @@ async fn a_macro_tool_runs_inside_an_agent() {
     let names: Vec<&str> = seen.tools.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(names, ["add", "get_weather"]);
 }
+
+/// Repeat what was said.
+#[tool]
+async fn echo(
+    /// The text.
+    echo: String,
+) -> String {
+    echo
+}
+
+/// Needs the context and has a parameter named like the injected one.
+#[tool]
+async fn shadow(
+    #[tool(context)] ctx: &ToolContext,
+    /// Any text.
+    __ctx: String,
+) -> String {
+    let _ = ctx;
+    __ctx
+}
+
+/// A name no derived struct name can come from.
+#[tool(struct_name = "Hidden")]
+async fn _123() -> &'static str {
+    "ok"
+}
+
+#[tokio::test]
+async fn a_parameter_may_share_the_functions_name_or_the_context_name() {
+    assert_eq!(
+        run(Echo, json!({"echo": "hi"})).await,
+        ToolOutput::new("hi")
+    );
+    assert_eq!(
+        run(Shadow, json!({"__ctx": "x"})).await,
+        ToolOutput::new("x")
+    );
+}
+
+#[tokio::test]
+async fn the_struct_name_can_be_set() {
+    assert_eq!(run(Hidden, json!({})).await, ToolOutput::new("ok"));
+    assert_eq!(Hidden.name(), "_123");
+}

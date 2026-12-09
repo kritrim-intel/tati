@@ -25,10 +25,13 @@ use proc_macro::TokenStream;
 ///   owned and implement `serde::Deserialize` and `schemars::JsonSchema`.
 /// - **Context.** One parameter marked `#[tool(context)]`, of type `&ToolContext`, receives the
 ///   call's context. It is not part of the schema.
-/// - **Result.** `Result<T, E>` with `E` any `std::error::Error` (or `ToolError`), or a plain
-///   `T`. `T` is a `ToolOutput`, a string, a number, a `bool`, a `serde_json::Value` or `()`.
+/// - **Result.** `Result<T, E>` with `E` a `ToolError` or a `std::error::Error + Send + Sync +
+///   'static` (map any other error with `ToolError::msg`), or a plain `T`. `T` is a `ToolOutput`, a string, a number, a `bool`, a `serde_json::Value` or `()`.
 ///   An `Err` becomes an error result the model sees; a question from `ctx.interrupt(..)?`
 ///   pauses the run as in any tool.
+/// - **Struct name.** `#[tool(struct_name = "..")]` sets it, for a function name that gives no
+///   usable `PascalCase` name (`_1`) or two that give the same one (`foo_bar`, `foo__bar`).
+///   Giving an option twice, or `#[serde(alias = ..)]` on a parameter, is a compile error.
 /// - **Approval.** `#[tool(approval = "always")]` asks a person before every call.
 /// - **Paths.** The code names `::tati`. A crate that renames or re-exports tati sets
 ///   `#[tool(crate = "path::to::tati")]`.

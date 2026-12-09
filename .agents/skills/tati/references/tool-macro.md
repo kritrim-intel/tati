@@ -21,7 +21,7 @@ Agent::builder("a", model).tool(GetWeather).build()?;
 
 - Parameters: owned types with `Deserialize` + `JsonSchema`; `#[serde(..)]`/`#[schemars(..)]` on a
   parameter apply to its property. Arguments are schema-checked before the call.
-- Returns: `Result<T, E>` (`E`: `std::error::Error` or `ToolError`) or `T`; `T` is `ToolOutput`, a
+- Returns: `Result<T, E>` (`E`: `ToolError`, or `std::error::Error + Send + Sync + 'static`; else `ToolError::msg`) or `T`; `T` is `ToolOutput`, a
   string, number, bool, `serde_json::Value` or `()`. `ctx.interrupt(..)?` pauses as usual.
 - Compile errors, pointing at the function: no description, not `async`, generic, `self`, pattern
   parameter, unknown option, bad name, two `#[tool(context)]`.
