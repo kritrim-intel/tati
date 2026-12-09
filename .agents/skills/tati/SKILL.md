@@ -56,6 +56,7 @@ it is listed as planned, with no link.
 | delegation | `DelegateTool`, `DelegateBudget`, `DelegateBuildError`: one `delegate` tool over a named roster of specialist agents, role enum in the schema, depth and model-turn budget per root run tree (lead turns included), reserved atomically and refunded by RAII, paired errors, inherited cancellation, lead owns the answer. Status: shipped (Milestone 3.5). | [references/delegation.md](references/delegation.md) |
 | memory | `Memory`, `InMemoryStore`, `MemoryScope`, `RecallPolicy`, `AgentBuilder::recall`: scoped explicit writes, deterministic bounded recall into the request as delimited data, never in history. Status: shipped (Milestone 3.3). | [references/memory.md](references/memory.md) |
 | sandbox | Feature `tools`. `Sandbox`, `LocalSandbox`, `ExecRequest`, `ExecResult`: run programs and keep files for shell and file tools; no default sandbox, no isolation on the host. | [references/sandbox.md](references/sandbox.md) |
+| ready-made-tools | Feature `tools`. `read`, `write`, `edit`, `shell`, `python_repl`, `bash` and `Limits` in `tati::vended_tools`, working through a sandbox you pass in. | [references/ready-made-tools.md](references/ready-made-tools.md) |
 | config | Later milestone. | planned |
 | workflow | `Step`, `function_step`, `AgentStep`, `Workflow`, `StepSchemas`, `WorkflowOutcome`: sequential JSON steps with validated handoffs, named per-step outcomes, cancellation and tagged events. Status: shipped (Milestone 3.6). | [references/workflow.md](references/workflow.md) |
 

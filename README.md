@@ -58,7 +58,7 @@ The default build has no optional parts.
 
 | Feature | Adds |
 | --- | --- |
-| `tools` | The [sandbox](docs/guide/19-sandbox.md) shell and file tools run through. |
+| `tools` | [Ready-made tools](docs/guide/20-ready-made-tools.md) for files and code (`read`, `write`, `edit`, `shell`, `python_repl`, `bash`) and the [sandbox](docs/guide/19-sandbox.md) they run through. |
 
 ## License
 

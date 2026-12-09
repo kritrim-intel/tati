@@ -22,6 +22,8 @@ pub mod sandbox;
 pub mod session;
 pub mod testing;
 pub mod tool;
+#[cfg(feature = "tools")]
+pub mod vended_tools;
 pub mod workflow;
 
 pub use error::{Error, Result};

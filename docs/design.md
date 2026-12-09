@@ -514,6 +514,15 @@ are not passed to model-written commands, and a process group per program, kille
 `/bin/sh` because the crate has no `unsafe` and no `libc` dependency. Guide:
 `docs/guide/19-sandbox.md`.
 
+### Ready-made tools (feature `tools`)
+
+`tati::vended_tools` holds `read`, `write`, `edit`, `shell`, `python_repl` and `bash`, each a
+`FunctionTool`, so approval and annotations work as for any tool. Defaults are sized for 32k,
+far below Strands' (2,000 lines and 1 MiB). Paths may be relative, resolved by the sandbox;
+confinement is the sandbox's job, not a path check in each tool. `bash` keeps a host process and
+therefore takes a `LocalSandbox`. `base64` is used only here. Guide:
+`docs/guide/20-ready-made-tools.md`.
+
 ### Workflow (Milestone 3.6)
 
 Sequential only. `Step` is an object-safe async trait over `serde_json::Value`
@@ -641,6 +650,7 @@ Approved dependency set (in `Cargo.toml`):
 | `schemars` | derives tool parameter JSON Schema from typed argument structs |
 | `tokio-util` | `CancellationToken` for cancelling runs |
 | `futures-core` | the `Stream` trait for streaming responses and agent events |
+| `base64` | encodes the images and documents `read` returns (feature `tools` only) |
 
 Resolved:
 

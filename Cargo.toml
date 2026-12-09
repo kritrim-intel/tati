@@ -11,8 +11,12 @@ categories = ["asynchronous", "development-tools"]
 
 [features]
 default = []
-# Sandbox and ready-made tools. See docs/guide/19-sandbox.md.
-tools = ["tokio/process", "tokio/io-util"]
+# Sandbox and ready-made tools. See docs/guide/19-sandbox.md and 20-ready-made-tools.md.
+tools = ["dep:base64", "tokio/process", "tokio/io-util"]
+
+[[example]]
+name = "coding_tools"
+required-features = ["tools"]
 
 [[example]]
 name = "sandbox"
@@ -20,6 +24,7 @@ required-features = ["tools"]
 
 [dependencies]
 async-trait = "0.1.92"
+base64 = { version = "0.23.1", optional = true }
 futures-core = "0.3.34"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
 schemars = "1.2.3"

@@ -71,7 +71,7 @@ Tati is one crate. Optional parts are added as cargo features, not as new crates
 ## Dependencies
 
 Approved set: `tokio`, `reqwest`, `serde`, `serde_json`, `thiserror`, `async-trait`,
-`schemars`, `tokio-util`, `futures-core`.
+`schemars`, `tokio-util`, `futures-core`, and `base64` (feature `tools` only).
 
 - Do not add a crate outside this set without asking the user. Keep the set small.
 - Use `cargo add` (and `--features`) to add or change dependencies; never hand-edit

@@ -16,6 +16,8 @@ use tokio_util::sync::CancellationToken;
 
 #[cfg(unix)]
 pub use local::LocalSandbox;
+#[cfg(unix)]
+pub(crate) use local::{Capture, ProcessGroup};
 
 /// A program to run.
 #[derive(Debug, Clone)]
