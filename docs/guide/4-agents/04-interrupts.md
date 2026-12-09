@@ -23,7 +23,7 @@ if paused.finish_reason == FinishReason::Interrupt {
 }
 ```
 
-Each `Interrupt` has an `id`, a `name`, a `reason`, the `call` it is about and the `agent` that
+Each `Interrupt` has an `id`, a `name` (the key of its answer), a `question` (what was asked, by its own name: dispatch on this one, since a question forwarded from a delegated agent keeps its name there but not in `name`), a `reason`, the `call` it is about and the `agent` that
 made that call. An approval is granted by `true` or `{"approved": true}`; anything else rejects
 it, and `{"approved": false, "reason": ".."}` tells the model why.
 

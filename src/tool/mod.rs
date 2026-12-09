@@ -277,6 +277,7 @@ impl ToolContext {
             reason: reason.into(),
             call: None,
             agent: None,
+            shown: None,
         });
         Err(error)
     }

@@ -583,7 +583,10 @@ async fn a_subagent_that_asks_the_user_pauses_the_parent_and_resumes() {
 
     let paused = agent.run("go", Context::new()).await.unwrap();
     assert_eq!(paused.finish_reason, FinishReason::Interrupt);
-    let id = paused.interrupts().next().unwrap().id.clone();
+    let first = paused.interrupts().next().unwrap();
+    // The question keeps its own name, so an app tells a handoff from a subagent too.
+    assert_eq!(first.question, HANDOFF_QUESTION);
+    let id = first.id.clone();
     let done = agent
         .resume(paused.context, [(id, json!("blue"))])
         .await

@@ -761,6 +761,7 @@ impl Run {
                         calls: states,
                         task_index: self.task_index,
                         iterations: self.iterations,
+                        limit: Some(self.config.max_iterations),
                         repairs: self.repairs,
                         tool_retries: self.tool_retries,
                         tree_turns: self.link.used(),
@@ -1591,6 +1592,7 @@ impl Run {
                     reason,
                     call: None,
                     agent: None,
+                    shown: None,
                 }),
                 HookOutcome::DenyTool(denied) => {
                     denial = Some(denied);
@@ -1650,6 +1652,7 @@ impl Run {
         let id = format!("{history}{round}:{}:{}", call.id, raised.name);
         Interrupt {
             id,
+            question: raised.shown.unwrap_or_else(|| raised.name.clone()),
             name: raised.name,
             reason: raised.reason,
             call: raised.call.unwrap_or_else(|| ran.clone()),
@@ -1809,6 +1812,7 @@ fn gate(
                 reason: json!({"tool": plan.call.name, "arguments": plan.call.arguments}),
                 call: None,
                 agent: None,
+                shown: None,
             }),
             Some(Value::Bool(true)) => {}
             Some(answer) if answer["approved"] == true => {}

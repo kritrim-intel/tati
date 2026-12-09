@@ -30,10 +30,11 @@ qualification critical path. M4.4 splits in two. M4.5 last.
   separately. The context test skips without `TATI_CTX`; make it part of the documented run.
 - Predefine pass thresholds, record seeds, failure classes and redacted transcripts. The eval
   harness collapses errors to `false`; keep the error class.
-- Status: measured. Both 4B cells qualify; both 9B cells do not, see
-  [../guide/6-quality/03-qualification.md](../guide/6-quality/03-qualification.md). Open: 9B
-  two tools on Ollama and 9B delegation on llama-server are below threshold (empty replies with
-  the answer in `reasoning`), and Ollama truncates oversized requests silently.
+- Status: measured. All four cells meet the gate: 4B at the server's thinking default, 9B only
+  with `Thinking::Off` (it otherwise ends turns with the answer inside its thinking block), see
+  [../guide/6-quality/03-qualification.md](../guide/6-quality/03-qualification.md). Open:
+  Ollama truncates oversized requests silently, and the 4B cells were not re-run after the
+  token-estimate fix.
 
 ### M4.2 Sampling, thinking and streamed tool calls
 

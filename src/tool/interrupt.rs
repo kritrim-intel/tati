@@ -16,6 +16,8 @@ pub(crate) struct Raised {
     pub call: Option<ToolCall>,
     /// The agent that call belongs to, when delegated.
     pub agent: Option<String>,
+    /// The name to show, when it is not `name`: a delegated agent's own question name.
+    pub shown: Option<String>,
 }
 
 #[derive(Debug, Default)]

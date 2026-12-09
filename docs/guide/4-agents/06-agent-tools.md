@@ -106,7 +106,9 @@ let router = mcp_router(allowlist, McpOptions::new()).max_connections(2);
   At most four servers (`max_connections`) are connected at once.
 - Each server's own `include` and `exclude` decide which tools exist; names are the ones the
   [MCP client](../1-tools/04-mcp.md) gives them.
-- Arguments are checked against the tool's schema before the call, and a tool that needs
+- Arguments are checked against the tool's schema before the call. The check uses the schema
+  as the client normalizes it, so a recursive part of a schema is checked loosely (the server
+  still checks its own), and a tool that needs
   approval (`McpOptions::approval(Approval::Always)`) asks the same question an agent would,
   named `approve_<server>_<tool>#<n>` (`<n>` numbers the connection, so a reconnect asks again).
 - Prefer adding a server's tools to the agent directly when you know you need them: the router

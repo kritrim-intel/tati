@@ -27,6 +27,11 @@ pub struct Interrupt {
     /// What is asked, as named by whoever raised it. `approval` is the built-in question of a
     /// tool that always needs approval.
     pub name: String,
+    /// What is asked, by the name the code that asked gave it. It equals `name` except for a
+    /// question forwarded from a delegated agent, whose `name` is the child's question id.
+    /// Dispatch on this one: `handoff_to_user` or `approval` match here at any depth.
+    #[serde(default)]
+    pub question: String,
     /// Details for whoever answers.
     pub reason: Value,
     /// The tool call the question is about, as it would run.
@@ -74,6 +79,10 @@ pub struct Pause {
     pub(crate) calls: Vec<PausedCall>,
     pub(crate) task_index: usize,
     pub(crate) iterations: usize,
+    /// The iteration limit the run had when it paused, so a resumed delegated child asks its
+    /// tree for what its first grant left, not for its configured limit.
+    #[serde(default)]
+    pub(crate) limit: Option<usize>,
     pub(crate) repairs: usize,
     pub(crate) tool_retries: usize,
     /// Turns the run's delegation tree had used.

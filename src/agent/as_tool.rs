@@ -195,9 +195,17 @@ impl AgentTool {
     /// The turns to ask the delegation tree for. A resumed child always gets at least one, so
     /// the calls it was waiting on can still run.
     pub(super) fn turns_wanted(&self, ctx: &ToolContext) -> usize {
-        self.max_iterations()
-            .saturating_sub(Self::turns_before(ctx))
-            .max(1)
+        // A resumed child asks for what its first grant left, not its configured limit.
+        let limit =
+            Self::limit_before(ctx).map_or(self.max_iterations(), |l| l.min(self.max_iterations()));
+        limit.saturating_sub(Self::turns_before(ctx)).max(1)
+    }
+
+    /// The iteration limit the child had when it paused, if this call is resuming.
+    fn limit_before(ctx: &ToolContext) -> Option<usize> {
+        let call = ctx.call_link().lock();
+        let saved = call.saved.as_ref()?;
+        saved["pause"]["limit"].as_u64().map(|l| l as usize)
     }
 
     /// This tool limited to `granted` more turns.
@@ -245,6 +253,7 @@ impl AgentTool {
                 reason: interrupt.reason.clone(),
                 call: Some(interrupt.call.clone()),
                 agent: Some(interrupt.agent.clone()),
+                shown: Some(interrupt.name.clone()),
             }));
         ToolOutput::error(format!("Error: agent `{}` is paused", self.agent()))
     }

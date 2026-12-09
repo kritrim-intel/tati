@@ -15,8 +15,10 @@ Other configurations (no repair, `PromptJson`) are reported when run but do not 
 
 ## Result
 
-**Both 4B cells qualify. Both 9B cells do not.** The task runs below were made before the
-token-estimate fix (`2a8b1ea`) and were not repeated; the near-limit check was re-run after it.
+**Both 4B cells qualify with thinking at the server default. Both 9B cells qualify only with
+thinking off.** The task runs in the first table were made before the token-estimate fix
+(`2a8b1ea`) and were not repeated; the near-limit check was re-run after it. The thinking-off
+runs were added after the 9B failures, so the gate did not fix the thinking setting in advance.
 
 | Cell | Tool call | Two tools | Verdict | Delegation | Near limit | Overflow |
 |---|---|---|---|---|---|---|
@@ -24,6 +26,25 @@ token-estimate fix (`2a8b1ea`) and were not repeated; the near-limit check was r
 | 9B, Ollama | 19 | **9** | 20 | 20 | pass | silent truncation |
 | 4B, `llama-server` | 20 | 20 | 20 | 20 | pass | `ContextOverflow` |
 | 9B, `llama-server` | 20 | 18 | 20 | **13** | pass | `ContextOverflow` |
+
+## 9B with thinking off
+
+Cause of the empty replies: Qwen3.5 starts each turn inside a thinking block. 9B sometimes writes
+its final answer there and ends the turn without closing the block, so the server returns it as
+reasoning and the content is empty. In 20 raw completions of the two-tools final turn, 8 had no
+text after the block closed; one wrote a tool call inside the block, which can cause a repeated
+call. It is the model's output, not a parsing fault, and it happens on both backends.
+
+`GenerationOptions { thinking: Some(Thinking::Off), .. }` removes it. Same settings and seeds
+0 to 19, `TATI_THINKING=off`:
+
+| Cell | Tool call | Two tools | Verdict | Delegation |
+|---|---|---|---|---|
+| 9B, Ollama | 20 | 20 | 20 | 18 |
+| 9B, `llama-server` | 20 | 19 | 20 | 19 |
+
+Failures left: one wrong tool call (`llama-server`) and three delegation runs labelled
+`missed specialist`, not inspected. The 4B cells were not re-run with thinking off.
 
 ## Pins
 

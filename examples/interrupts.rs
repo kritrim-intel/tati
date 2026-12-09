@@ -50,8 +50,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     while response.context.pause.is_some() {
         let mut answers = Vec::new();
         for interrupt in response.interrupts() {
-            println!("asked `{}`: {}", interrupt.name, interrupt.reason);
-            let answer = match interrupt.name.as_str() {
+            println!("asked `{}`: {}", interrupt.question, interrupt.reason);
+            let answer = match interrupt.question.as_str() {
                 "approval" => json!(true),
                 _ => json!("it is old"),
             };
