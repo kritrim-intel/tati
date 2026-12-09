@@ -75,8 +75,8 @@ Ok(ToolOutput::new("chart of March sales")
 | --- | --- | --- |
 | text, JSON | appended to the `tool` message | appended to the result text |
 | document with text | appended, headed `[document <name>]` | the same |
-| image (base64 or URL) | a user message after the batch of results | refused |
-| binary document | refused | refused |
+| image (base64 or URL) | a user message after the batch of results | a note |
+| binary document | a note | a note |
 
 The blocks are stored as they are in the history and in sessions; the table is only about what
 goes on the wire. A `tool` message of the OpenAI-compatible API holds text only, which is why
@@ -84,10 +84,9 @@ images travel in a user message, labelled with the call they came from. They nee
 vision. A URL works only if the server fetches it, so prefer base64 for local servers. Tati does
 not encode: you pass base64 text.
 
-"Refused" means the request fails with `ModelError::InvalidRequest`, naming the call, before
-anything is sent. The result stays in the history, so **every later request with that history
-fails too**. Return the text of a document rather than its bytes unless your `ChatModel` accepts
-them.
+"A note" means the model reads `[document `report.pdf` not shown: this model cannot read it]`
+in its place. The run carries on, and the bytes stay in the history for a `ChatModel` that can
+read them. Return the text of a document if the model should see it.
 
 Under a [context budget](10-context-management.md) blocks count toward the per-result limit. The
 text is served first, then each block in order: a long text, JSON or text document keeps its head,

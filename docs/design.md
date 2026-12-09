@@ -148,8 +148,8 @@ pub struct ToolOutput { pub content: String, pub is_error: bool, pub blocks: Vec
 Differences from agentbyte:
 
 - **Result content.** The OpenAI-compatible client puts text-like blocks in the `tool` message, sends images
-  in a user message after the batch, and rejects binary documents (and, in prompt-JSON mode, images) with
-  `InvalidRequest`. Context trimming counts and shortens blocks under the same per-result limit.
+  in a user message after the batch, and replaces binary documents (and, in prompt-JSON mode, images)
+  with a note: refusing the request would refuse every later one, since the result stays in history. Context trimming counts and shortens blocks under the same per-result limit.
 - **A failed tool call is data, not a Rust error.** The model must see "the tool failed:
   ..." and can retry, so a tool returns `ToolOutput { is_error: true, .. }`. `Err` is for
   framework faults (unknown tool, malformed arguments) and the agent turns those into an

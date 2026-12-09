@@ -169,10 +169,24 @@ impl ContentBlock {
 }
 
 /// A tool result's leading text followed by every block that can be written as text, one
-/// per line. Images and binary documents are left out.
-pub(crate) fn result_text(content: &str, blocks: &[ContentBlock]) -> String {
+/// per line, and a note for each block `noted` picks out of those that cannot.
+pub(crate) fn result_text(
+    content: &str,
+    blocks: &[ContentBlock],
+    noted: impl Fn(&ContentBlock) -> bool,
+) -> String {
     let mut text = content.to_owned();
-    for part in blocks.iter().filter_map(ContentBlock::as_text) {
+    // The model is told what it is missing. Refusing the request instead would refuse every
+    // later one too, since the result stays in the history.
+    let parts = blocks.iter().filter_map(|block| {
+        block.as_text().or_else(|| {
+            noted(block).then(|| {
+                let label = block.label();
+                Cow::Owned(format!("[{label} not shown: this model cannot read it]"))
+            })
+        })
+    });
+    for part in parts {
         if !text.is_empty() {
             text.push('\n');
         }
@@ -219,9 +233,10 @@ mod tests {
     #[test]
     fn result_text_keeps_order_and_skips_what_is_not_text() {
         assert_eq!(
-            result_text("head", &every_kind()),
+            result_text("head", &every_kind(), |_| false),
             "head\nmore\n{\"n\":1}\n[document a.md]\n# A"
         );
-        assert_eq!(result_text("", &[ContentBlock::text("only")]), "only");
+        let only = [ContentBlock::text("only")];
+        assert_eq!(result_text("", &only, |_| false), "only");
     }
 }

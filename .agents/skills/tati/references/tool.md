@@ -57,8 +57,8 @@ variants directly for an image URL or a binary document. They are kept in histor
 
 - Native tool calling: text, JSON and text documents join the `tool` message; images follow the
   batch in a user message (needs a vision model).
-- Binary documents are refused (`ModelError::InvalidRequest`), as are images in prompt-JSON mode.
-  The result stays in history, so later requests fail too: return text instead.
+- Binary documents, and images in prompt-JSON mode, reach the model as a "not shown" note; they
+  stay in history. Return text if the model should read it.
 - Context trimming applies the per-result limit to text and blocks together.
 
 ## Progress

@@ -57,14 +57,7 @@ pub(super) fn project(request: &ChatRequest) -> Result<ChatRequest, ModelError> 
         } = message
         {
             // These results travel inside a plain user message, which holds text only.
-            if let Some(block) = blocks.iter().find(|b| b.as_text().is_none()) {
-                return Err(ModelError::InvalidRequest(format!(
-                    "the result of tool call {call_id} ({tool_name}) holds an attachment \
-                     ({}) that prompt-JSON mode cannot send",
-                    block.label()
-                )));
-            }
-            let text = result_text(content, blocks);
+            let text = result_text(content, blocks, |_| true);
             pending_results.push(render_result(call_id, tool_name, &text, *is_error));
             continue;
         }

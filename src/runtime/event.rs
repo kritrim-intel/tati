@@ -127,7 +127,7 @@ impl AgentResponse {
     /// text of the message's blocks, as a stop tool returning only JSON leaves it.
     pub fn output_text(&self) -> Cow<'_, str> {
         match &self.message {
-            Some(m) if m.content().is_empty() => Cow::Owned(result_text("", m.blocks())),
+            Some(m) if m.content().is_empty() => Cow::Owned(result_text("", m.blocks(), |_| false)),
             _ => Cow::Borrowed(self.text()),
         }
     }

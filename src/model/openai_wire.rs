@@ -147,40 +147,33 @@ fn tool_content(
     content: &str,
     blocks: &[ContentBlock],
     images: &mut Vec<Value>,
-) -> Result<String, ModelError> {
+) -> String {
     let mut labelled = false;
     for block in blocks {
-        match block {
-            ContentBlock::Image { format, source } => {
-                let url = match source {
-                    ImageSource::Base64(data) => {
-                        format!("data:{};base64,{data}", format.mime_type())
-                    }
-                    ImageSource::Url(url) => url.clone(),
-                };
-                if !labelled {
-                    let label = format!("Images from tool call {call_id} ({tool_name}):");
-                    images.push(json!({"type": "text", "text": label}));
-                    labelled = true;
+        if let ContentBlock::Image { format, source } = block {
+            let url = match source {
+                ImageSource::Base64(data) => {
+                    format!("data:{};base64,{data}", format.mime_type())
                 }
-                images.push(json!({"type": "image_url", "image_url": {"url": url}}));
+                ImageSource::Url(url) => url.clone(),
+            };
+            if !labelled {
+                let label = format!("Images from tool call {call_id} ({tool_name}):");
+                images.push(json!({"type": "text", "text": label}));
+                labelled = true;
             }
-            other if other.as_text().is_none() => {
-                return Err(ModelError::InvalidRequest(format!(
-                    "the result of tool call {call_id} ({tool_name}) holds a binary {}, which \
-                     an OpenAI-compatible server cannot receive; return its text instead",
-                    other.label()
-                )));
-            }
-            _ => {}
+            images.push(json!({"type": "image_url", "image_url": {"url": url}}));
         }
     }
-    let text = result_text(content, blocks);
-    Ok(if text.is_empty() && labelled {
+    // Images travel on their own; a binary document has no way to this server.
+    let text = result_text(content, blocks, |b| {
+        matches!(b, ContentBlock::Document { .. })
+    });
+    if text.is_empty() && labelled {
         "(the result is the attached image)".to_owned()
     } else {
         text
-    })
+    }
 }
 
 fn message_to_wire(message: &Message, images: &mut Vec<Value>) -> Result<Value, ModelError> {
@@ -216,7 +209,7 @@ fn message_to_wire(message: &Message, images: &mut Vec<Value>) -> Result<Value, 
             blocks,
             ..
         } => {
-            let content = tool_content(call_id, tool_name, content, blocks, images)?;
+            let content = tool_content(call_id, tool_name, content, blocks, images);
             json!({"role": "tool", "tool_call_id": call_id, "content": content})
         }
     })

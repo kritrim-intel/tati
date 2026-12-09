@@ -7,7 +7,6 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 use tati::agent::{Agent, Context};
-use tati::error::ModelError;
 use tati::message::{
     ContentBlock, DocumentFormat, DocumentSource, ImageFormat, ImageSource, Message, ToolCall,
 };
@@ -120,8 +119,13 @@ async fn text_goes_in_the_tool_message_and_images_follow_the_batch() {
 }
 
 #[tokio::test]
-async fn a_binary_document_is_refused_before_anything_is_sent() {
-    let stub = StubServer::start(vec![sse_calls(&["pdf"])]).await;
+async fn a_binary_document_becomes_a_note_and_later_requests_still_work() {
+    let stub = StubServer::start(vec![
+        sse_calls(&["pdf"]),
+        sse_text("done"),
+        sse_text("again"),
+    ])
+    .await;
     let agent = Agent::builder("a", client(&stub, ToolCallMode::Native))
         .instructions("Use the tools.")
         .tool(returning(
@@ -131,22 +135,30 @@ async fn a_binary_document_is_refused_before_anything_is_sent() {
         .build()
         .unwrap();
 
-    let response = agent.run("go", Context::new()).await.unwrap();
+    let first = agent.run("go", Context::new()).await.unwrap();
+    assert_eq!(first.text(), "done");
+    let second = agent.run("more", first.context).await.unwrap();
 
-    let Some(ModelError::InvalidRequest(message)) = &response.error else {
-        panic!("unexpected error: {:?}", response.error);
-    };
-    assert!(message.contains("c0 (pdf)"), "{message}");
-    assert!(message.contains("document `b.pdf`"), "{message}");
-    assert_eq!(stub.requests().len(), 1);
+    assert_eq!(second.text(), "again");
+    let sent = stub.requests()[2].body["messages"].to_string();
+    assert!(
+        sent.contains("[document `b.pdf` not shown: this model cannot read it]"),
+        "{sent}"
+    );
+    assert!(!sent.contains("aGk="), "{sent}");
 }
 
 #[tokio::test]
-async fn prompt_json_mode_sends_text_blocks_and_refuses_images() {
+async fn prompt_json_mode_sends_text_blocks_and_notes_images() {
     let envelope = |name: &str| {
         sse_text(&json!({"tool_calls": [{"name": name, "arguments": {}}]}).to_string())
     };
-    let stub = StubServer::start(vec![envelope("data"), envelope("photo")]).await;
+    let stub = StubServer::start(vec![
+        envelope("data"),
+        envelope("photo"),
+        sse_text(&json!({"answer": "done"}).to_string()),
+    ])
+    .await;
     let agent = Agent::builder("a", client(&stub, ToolCallMode::PromptJson))
         .instructions("Use the tools.")
         .tool(returning(
@@ -162,12 +174,13 @@ async fn prompt_json_mode_sends_text_blocks_and_refuses_images() {
 
     let response = agent.run("go", Context::new()).await.unwrap();
 
-    let sent = stub.requests()[1].body["messages"].to_string();
+    assert_eq!(response.text(), "done");
+    let sent = stub.requests()[2].body["messages"].to_string();
     assert!(sent.contains(r#"{\"n\":1}"#), "{sent}");
-    let Some(ModelError::InvalidRequest(message)) = &response.error else {
-        panic!("unexpected error: {:?}", response.error);
-    };
-    assert!(message.contains("(image)"), "{message}");
+    assert!(
+        sent.contains("[image not shown: this model cannot read it]"),
+        "{sent}"
+    );
 }
 
 #[tokio::test]

@@ -126,10 +126,9 @@ impl AgentTool {
         let agent = self.agent();
         // A run that stopped at a tool can end on JSON or document blocks. Their text is
         // kept (and capped with the rest); images do not cross a delegation.
-        let text = response
-            .message
-            .as_ref()
-            .map_or_else(String::new, |m| result_text(m.content(), m.blocks()));
+        let text = response.message.as_ref().map_or_else(String::new, |m| {
+            result_text(m.content(), m.blocks(), |_| false)
+        });
         if let Some(error) = &response.error {
             return ToolOutput::error(format!("Error: agent `{agent}` failed: {error}"));
         }
