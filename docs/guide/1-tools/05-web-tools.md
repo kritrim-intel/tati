@@ -1,0 +1,89 @@
+# Web tools: `web_fetch` and `http_request`
+
+Two tools let a model use the web. `web_fetch` reads a page as markdown, so a small model sees
+headings, lists and links instead of tags. `http_request` sends one HTTP request and returns the
+status, a few headers and the body as text, which suits APIs. Both are behind the `web` cargo
+feature, which also turns on `tools`.
+
+```bash
+cargo add tati --features web
+```
+
+```rust
+use tati::vended_tools::{WebLimits, http_request, web_client, web_fetch};
+
+let client = web_client();
+let limits = WebLimits::new();
+
+Agent::builder("researcher", model)
+    .instructions("Read pages to answer.")
+    .tool(web_fetch(client.clone(), limits.clone()))
+    .tool(http_request(client, limits))
+    .build()?;
+```
+
+Run `cargo run --example web_tools --features web` to see both against a server on this machine.
+
+## The client is yours
+
+Both tools take a `reqwest::Client`, so proxies, TLS roots, default headers and a user agent
+are yours to set. `web_client()` is a ready one: it does not follow redirects itself, because
+the tools follow them one hop at a time and check each hop. If you pass a client that follows
+redirects, its own policy applies and the tools see only the last answer.
+
+## What is bounded
+
+| Limit | Default | `WebLimits` |
+| --- | --- | --- |
+| Bytes of body read | 2 MiB | `response_bytes` |
+| Characters in one result | 16,000 | `output_chars` |
+| Redirects followed | 5 | `redirects` |
+| Time for one request, body included | 30 s | `timeout` |
+
+A longer body is cut and the result says so. `web_fetch` shows a long page in windows: the
+result ends with `use offset N to read on`, and the model passes `offset` for the next part.
+A cancelled run stops the request at once. A response that is not text (an image, a zip) is
+named, not shown.
+
+## Where it may go
+
+- Only `http` and `https` addresses. A redirect to `file://` or anything else is refused.
+- Addresses on this machine or a private network are refused: `localhost`, `127.0.0.0/8`,
+  `10/8`, `172.16/12`, `192.168/16`, `169.254/16` (cloud metadata), `100.64/10`, IPv6 loopback,
+  unique-local and link-local, and names ending in `.local`, `.internal`, `.lan`. This keeps a
+  model from reaching services next to your program. `allow_private(true)` turns it off, for a
+  local server of your own.
+- `allow_hosts(["example.com"])` allows only those hosts and their subdomains. Use it when the
+  model should read a known set of sites.
+- Every redirect hop goes through the same checks. A hop to another origin drops the headers
+  the model set, so a token meant for one server does not reach another.
+
+The check reads the address, not the DNS answer: a public name that resolves to a private
+address gets through. When that matters, use `allow_hosts` or a client with your own resolver.
+
+## `http_request`
+
+Arguments: `url`, `method` (GET by default; HEAD, POST, PUT, PATCH, DELETE), `headers` and
+`body`. The `host`, `content-length`, `transfer-encoding` and `connection` headers are the
+client's and cannot be set. A status such as 404 is a normal result the model reads; a failed
+connection or a timeout is an error result. The tool is annotated as destructive and
+open-world; put `Approval::Always` on it when a person should see each call.
+
+Secrets belong in the client (`default_headers`), not in the model's arguments.
+
+## `web_fetch`
+
+Arguments: `url` and `offset`. HTML becomes markdown with `script`, `style`, `noscript`,
+`svg`, `iframe` and `template` left out; other text (plain, JSON, XML) comes back as it is.
+A status of 400 or more, or a body that is not text, is an error result. Links stay as the page
+wrote them, so a relative link is relative to the address shown at the top of the result.
+The tool is read-only.
+
+## Troubleshooting
+
+- *"is a local or private address"*: call `allow_private(true)` for a local server, or fix the
+  address.
+- *"more than 5 redirects"*: the server loops, or raise `redirects`.
+- *A page comes back nearly empty*: it builds itself with JavaScript. `web_fetch` does not run
+  scripts; use the site's API with `http_request`.
+- *Everything times out*: raise `timeout`, or check the proxy on your client.

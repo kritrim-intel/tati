@@ -14,6 +14,8 @@ mod files;
 mod mcp_router;
 mod notebook;
 mod run;
+#[cfg(feature = "web")]
+mod web;
 
 use std::time::Duration;
 
@@ -29,6 +31,8 @@ pub use files::{edit, read, write};
 pub use mcp_router::{DEFAULT_MAX_CONNECTIONS, McpRouter, mcp_router};
 pub use notebook::{DEFAULT_NOTEBOOK_BYTES, NOTEBOOK_STATE_KEY, notebook, notebook_with};
 pub use run::{python_repl, shell};
+#[cfg(feature = "web")]
+pub use web::{WebLimits, http_request, web_client, web_fetch};
 
 /// How much a tool may take in, give back and wait.
 #[derive(Debug, Clone, Copy)]

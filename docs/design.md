@@ -547,6 +547,21 @@ own argument and approval checks, so the router repeats both. Strands' version i
 state with garbage collection; here the router owns its connections and drops them with it.
 Guide: `docs/guide/4-agents/06-agent-tools.md`.
 
+### Web tools (feature `web`)
+
+`web_fetch` and `http_request` in `tati::vended_tools`, written by hand. `web` implies `tools`
+and adds `htmd` (HTML to markdown; its parser comes with it), so users without web tools do not
+compile an HTML parser. The `reqwest::Client` is injected: `reqwest` is already approved, and
+proxies, TLS and credentials stay the application's. Redirects are followed by the tool, one
+hop at a time, because the limit and the checks must hold for every hop: only `http` and
+`https`, an optional host allowlist, and no loopback, private, link-local or metadata addresses
+unless `allow_private(true)`. The check reads the address, not the DNS answer, so rebinding is
+not covered; the guide says so and points to `allow_hosts`. Bodies are read in chunks up to
+`response_bytes`, the whole request has one deadline and stops on cancellation, and HTML is
+converted on a blocking thread. Model-set headers are dropped on a cross-origin hop and error
+text never carries the address, which can hold a token in its query. Guide:
+`docs/guide/1-tools/05-web-tools.md`.
+
 ### Direct tool calls
 
 `Agent::call_tool` is a run whose only step is one tool batch holding the application's call, so
