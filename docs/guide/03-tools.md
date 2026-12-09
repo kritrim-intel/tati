@@ -282,3 +282,22 @@ turns every problem into an error output the model can act on:
 | `null` arguments | treated as `{}` (some models send it for no-argument tools) |
 
 `execute` does not enforce approval; the agent loop asks `ToolSet::approval(name)` first.
+
+## Every keyword
+
+The built-in checks cover types, required and unknown fields, `enum`, `const`, number and length
+bounds and `anyOf`/`oneOf`/`allOf`. They skip `pattern`, `format`, `multipleOf`, `uniqueItems`
+and the rest. The `jsonschema` cargo feature enforces those too:
+
+```bash
+cargo add tati --features jsonschema
+```
+
+A value that passes the built-in checks is then validated against the whole schema, `format`
+included (formats it does not know, such as `uint32`, are ignored). At most eight problems are
+reported, each naming the field and the rule, never echoing the value. A schema that cannot be
+compiled, for example with a broken `pattern`, makes `ToolSet::add` fail with `InvalidSchema`.
+The same check applies to structured output and workflow step schemas. Nothing is ever fetched
+for a `$ref` to a file or URL.
+
+The feature adds about 40 crates, which is why it is off by default.

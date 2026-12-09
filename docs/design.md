@@ -659,6 +659,7 @@ Approved dependency set (in `Cargo.toml`):
 | `tokio-util` | `CancellationToken` for cancelling runs |
 | `futures-core` | the `Stream` trait for streaming responses and agent events |
 | `base64` | encodes the images and documents `read` returns (feature `tools` only) |
+| `jsonschema` | full JSON Schema validation (feature `jsonschema` only, no default features). A feature and not core because it adds about 40 crates; the built-in checks cover what small models get wrong |
 
 Resolved:
 

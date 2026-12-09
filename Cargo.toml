@@ -11,6 +11,8 @@ categories = ["asynchronous", "development-tools"]
 
 [features]
 default = []
+# Check every JSON Schema keyword in tool arguments. See docs/guide/03-tools.md.
+jsonschema = ["dep:jsonschema"]
 # Sandbox and ready-made tools. See docs/guide/19-sandbox.md and 20-ready-made-tools.md.
 tools = ["dep:base64", "tokio/process", "tokio/io-util"]
 
@@ -26,6 +28,7 @@ required-features = ["tools"]
 async-trait = "0.1.92"
 base64 = { version = "0.23.1", optional = true }
 futures-core = "0.3.34"
+jsonschema = { version = "0.65.0", default-features = false, optional = true }
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
 schemars = "1.2.3"
 serde = { version = "1.0.229", features = ["derive"] }

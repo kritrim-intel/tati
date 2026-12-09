@@ -117,3 +117,6 @@ schema, and annotations are not a security boundary: stop calls with approval or
 - A failed call is data: return `Err(ToolError)` or `ToolOutput::error`, never panic.
 - Names have no version suffixes.
 - Do not build a second `ToolSpec` type; reuse `model::ToolSpec`.
+
+With the `jsonschema` feature every schema keyword is enforced (`pattern`, `format`, ...), and a
+schema that cannot compile fails `ToolSet::add` with `InvalidSchema`.

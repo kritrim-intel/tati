@@ -18,16 +18,59 @@ pub struct ValidationError {
 /// (some branch must match; for `oneOf` exactly one), `minimum`, `maximum`,
 /// `exclusiveMinimum`, `exclusiveMaximum` on numbers, `minLength`/`maxLength` on strings
 /// (counted in characters), `allOf`, and `additionalProperties: false`. Anything else in
-/// the schema is ignored, notably `pattern` and `format` (no regex engine is bundled): this catches what a small local model gets wrong, it is not a
-/// full JSON Schema validator. All problems are reported together so the model can fix them
-/// in one retry.
+/// the schema is ignored, notably `pattern` and `format`: this catches what a small local model
+/// gets wrong. With the `jsonschema` cargo feature, a value that passes is then checked
+/// against the whole schema, `pattern` and `format` included. All problems are reported
+/// together so the model can fix them in one retry.
 pub fn validate_args(schema: &Value, args: &Value) -> Result<(), ValidationError> {
     let mut problems = Vec::new();
     check(schema, args, "", &mut problems);
+    // The checks above word the common mistakes; the full validator only speaks when they
+    // have nothing to say, so one mistake is not reported twice.
+    #[cfg(feature = "jsonschema")]
+    if problems.is_empty() {
+        full::check(schema, args, &mut problems);
+    }
     if problems.is_empty() {
         Ok(())
     } else {
         Err(ValidationError { problems })
+    }
+}
+
+/// The whole of JSON Schema, from the `jsonschema` crate. It is built without its default
+/// features, so a `$ref` to a file or a URL is never fetched.
+#[cfg(feature = "jsonschema")]
+pub(super) mod full {
+    use jsonschema::Validator;
+    use serde_json::Value;
+
+    /// Enough to fix a call with, without flooding a small context.
+    const MAX_PROBLEMS: usize = 8;
+
+    /// The validator for `schema`, or why it is not a schema that can be checked.
+    pub(crate) fn compile(schema: &Value) -> Result<Validator, String> {
+        jsonschema::options()
+            .should_validate_formats(true)
+            .build(schema)
+            .map_err(|error| error.masked().to_string())
+    }
+
+    pub(super) fn check(schema: &Value, value: &Value, out: &mut Vec<String>) {
+        let validator = match compile(schema) {
+            Ok(validator) => validator,
+            Err(error) => return out.push(format!("the schema cannot be checked: {error}")),
+        };
+        for error in validator.iter_errors(value).take(MAX_PROBLEMS) {
+            // Masked: the message names the rule, not the value, which may be huge.
+            let message = crate::tool::cap_chars(&error.masked().to_string(), 200);
+            let path = error.instance_path().to_string();
+            out.push(if path.is_empty() {
+                message
+            } else {
+                format!("{path}: {message}")
+            });
+        }
     }
 }
 
@@ -364,6 +407,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(feature = "jsonschema"))]
     #[test]
     fn pattern_is_not_enforced() {
         let schema = json!({"type": "string", "pattern": "^[0-9]+$"});

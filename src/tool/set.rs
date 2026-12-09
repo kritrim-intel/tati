@@ -36,6 +36,15 @@ pub enum ToolSetError {
     /// A tool has an empty description; models rely on it to choose the tool.
     #[error("tool `{0}` has an empty description")]
     EmptyDescription(String),
+    /// With the `jsonschema` feature: a tool's parameter schema is not one that can be
+    /// checked, for example because it has a bad `pattern` or refers to another document.
+    #[error("tool `{name}` has a parameter schema that cannot be checked: {reason}")]
+    InvalidSchema {
+        /// The tool.
+        name: String,
+        /// What is wrong with the schema.
+        reason: String,
+    },
 }
 
 /// Longest tool name hosted providers accept.
@@ -98,6 +107,11 @@ impl ToolSet {
         let mut spec = tool.spec();
         // Dispatch goes by the registered name, so that is the one the model is told.
         spec.name.clone_from(&name);
+        // Better refused here than on every call a model makes.
+        #[cfg(feature = "jsonschema")]
+        if let Err(reason) = super::validate::full::compile(&spec.parameters) {
+            return Err(ToolSetError::InvalidSchema { name, reason });
+        }
         self.insert(name, Entry { tool, spec });
         Ok(self)
     }
