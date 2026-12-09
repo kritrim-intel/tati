@@ -575,6 +575,26 @@ deferred. A call to an unloaded tool is not run: it is loaded and the error carr
 because a small model that names a tool from the list should get one more try, not a dead end.
 No feature or crate: it is a flag and a small tool. Guide: `docs/guide/4-agents/07-deferred-loading.md`.
 
+### The `#[tool]` macro (feature `macros`, crate `tati-macros`)
+
+Rust requires a proc macro in its own crate, so the repository is a Cargo workspace: the `tati`
+package at the root and `tati-macros/` as a member. `tati` depends on it only through the
+optional `macros` feature and re-exports `tati::tool`; `tati-macros` holds no dependency on `tati`,
+so the two cannot form a cycle. The only new crates are `syn`, `quote` and `proc-macro2`; Strands
+also uses `darling` for attribute parsing, which tati skips since the options are four keys.
+
+The expansion keeps the function and adds a unit struct that implements `Tool`, built on the same
+parts as `FunctionTool` by hand: a private `__Args` struct derives `Deserialize` and `JsonSchema`
+(doc comments of parameters become property descriptions), `schema_for` normalizes it once into a
+`OnceLock`, and `call` deserializes then runs the function. Generated code names only
+`::tati::__private`, which re-exports `serde`, `schemars`, `serde_json`, `async_trait` and the
+return-value traits, so a user crate needs no dependency of its own for plain parameter types.
+The return value goes through `IntoToolResult`, which accepts `T` and `Result<T, E: Into<ToolError>>`,
+so `?` on `ctx.interrupt(..)` keeps pausing. `expand` works on `proc_macro2` types, which lets
+the misuse errors (no description, not async, generic, `self`, pattern parameters, bad name,
+unknown option, two contexts) be unit-tested without a compile-fail harness crate such as
+`trybuild`. Guide: `docs/guide/1-tools/06-tool-macro.md`.
+
 ### Direct tool calls
 
 `Agent::call_tool` is a run whose only step is one tool batch holding the application's call, so

@@ -24,6 +24,7 @@ Nothing here needs a model.
 | [Ready-made tools](1-tools/03-ready-made-tools.md) | `read`, `write`, `edit`, `shell`, `python_repl`, `bash` | `tools` |
 | [MCP](1-tools/04-mcp.md) | Use the tools, prompts and resources of MCP servers | `mcp` |
 | [Web tools](1-tools/05-web-tools.md) | `web_fetch` (page as markdown) and `http_request` | `web` |
+| [The `#[tool]` macro](1-tools/06-tool-macro.md) | A tool from a plain async function | `macros` |
 
 ## 2. Models
 

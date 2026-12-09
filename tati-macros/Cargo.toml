@@ -1,0 +1,17 @@
+[package]
+name = "tati-macros"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+description = "Procedural macros for tati (#[tool]). Use them through the tati crate with the `macros` feature."
+license = "MIT"
+keywords = ["ai", "agent", "macros"]
+categories = ["development-tools::procedural-macro-helpers"]
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro2 = "1.0.107"
+quote = "1.0.47"
+syn = { version = "3.0.10", features = ["full"] }

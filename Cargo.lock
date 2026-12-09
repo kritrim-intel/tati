@@ -1878,9 +1878,19 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+ "tati-macros",
  "thiserror",
  "tokio",
  "tokio-util",
+]
+
+[[package]]
+name = "tati-macros"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
 ]
 
 [[package]]

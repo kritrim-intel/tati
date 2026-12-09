@@ -36,6 +36,7 @@ src/
   memory/       Memory trait and in-memory implementation
   workflow/     Step and Workflow
   runtime/      context, events, cancellation, the agent loop
+tati-macros/    the `#[tool]` proc macro (its own crate; feature `macros`)
 ```
 
 Dependency direction: `workflow -> agent -> tool, memory -> model -> message`. A layer
@@ -46,9 +47,9 @@ to this layout as each part is built.
 
 ```bash
 cargo build
-cargo test
-cargo clippy --all-targets -- -D warnings
-cargo fmt --check
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all --check
 ```
 
 - Run one test: `cargo test <name>`; one file: `cargo test --test <file>`.
@@ -71,7 +72,7 @@ Tati is one crate. Optional parts are added as cargo features, not as new crates
 ## Dependencies
 
 Approved set: `tokio`, `reqwest`, `serde`, `serde_json`, `thiserror`, `async-trait`,
-`schemars`, `tokio-util`, `futures-core`, `base64` (feature `tools` only) `jsonschema` (feature `jsonschema` only) and `rmcp` (feature `mcp` only; it brings `tokio-stream` along, which tati code never uses) and `htmd` (feature `web` only; it brings its HTML parser along).
+`schemars`, `tokio-util`, `futures-core`, `base64` (feature `tools` only) `jsonschema` (feature `jsonschema` only) and `syn`, `quote` and `proc-macro2` (crate `tati-macros` only, feature `macros`) and `rmcp` (feature `mcp` only; it brings `tokio-stream` along, which tati code never uses) and `htmd` (feature `web` only; it brings its HTML parser along).
 
 - Do not add a crate outside this set without asking the user. Keep the set small.
 - Use `cargo add` (and `--features`) to add or change dependencies; never hand-edit

@@ -29,3 +29,17 @@ pub mod vended_tools;
 pub mod workflow;
 
 pub use error::{Error, Result};
+
+#[cfg(feature = "macros")]
+pub use tati_macros::tool;
+
+/// What `#[tool]` expands to. Not part of the API: it can change in any release.
+#[cfg(feature = "macros")]
+#[doc(hidden)]
+pub mod __private {
+    pub use crate::tool::macro_support::{IntoToolOutput, IntoToolResult};
+    pub use async_trait::async_trait;
+    pub use schemars;
+    pub use serde;
+    pub use serde_json;
+}

@@ -8,6 +8,8 @@ mod annotations;
 mod deferred;
 mod function;
 mod interrupt;
+#[cfg(feature = "macros")]
+pub(crate) mod macro_support;
 mod schema;
 mod set;
 mod source;
