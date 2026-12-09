@@ -18,7 +18,9 @@ must always happen. If the model never needs to see the result, call your functi
 - [Hooks](12-hooks.md) run before and after, and can deny, change or retry the call.
 - A tool with `Approval::Always`, or one that asks a question, [pauses](18-interrupts.md).
   Answer with `resume` or `Session::answer`; that also ends without a model call.
-- A failure, an unknown name included, is an error result in the history, not an `Err`.
+- A failure is an error result in the history, not an `Err`. The exception: an unknown name,
+  or arguments that are not an object, gives the error result and records nothing, so a typo
+  cannot leave a call a server would refuse.
 
 Strands' direct calls skip hooks and turn a question into an error. tati does not, so a direct
 call cannot get round a check.
@@ -31,6 +33,9 @@ tool message holding its result. The call id is `direct-<n>`.
 
 `call_tool_stream` streams events, including the tool's progress. To keep a direct call in a
 session, assign `response.context` to `session.context_mut()` and call `session.save()`.
+
+A direct call in an empty conversation puts a tool call before the first user message. Qwen
+accepts that; a chat template that insists on starting with the user would not.
 
 Memory recall does not run for a direct call: there is no task to recall for.
 

@@ -202,7 +202,7 @@ async fn files_round_trip_and_bad_paths_say_why() {
         Err(SandboxError::IsDirectory(_))
     ));
     let names: Vec<_> = sandbox
-        .list_files(".")
+        .list_files(".", 100)
         .await
         .unwrap()
         .into_iter()

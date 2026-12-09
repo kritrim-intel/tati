@@ -201,6 +201,11 @@ pub trait Sandbox: Send + Sync {
     /// Create or replace a file, making missing parent directories.
     async fn write_file(&self, path: &str, content: &[u8]) -> Result<(), SandboxError>;
 
-    /// The entries of a directory, sorted by name.
-    async fn list_files(&self, path: &str) -> Result<Vec<FileEntry>, SandboxError>;
+    /// At most `max_entries` entries of a directory, sorted by name. Which ones a larger
+    /// directory gives is not specified.
+    async fn list_files(
+        &self,
+        path: &str,
+        max_entries: usize,
+    ) -> Result<Vec<FileEntry>, SandboxError>;
 }

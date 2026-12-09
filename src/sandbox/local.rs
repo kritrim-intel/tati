@@ -32,8 +32,8 @@ const DRAIN: Duration = Duration::from_millis(200);
 ///
 /// Programs get a short list of environment variables (`PATH`, `HOME`, `LANG` and the like),
 /// so secrets in your environment are not passed on. Each program starts its own process
-/// group, which is killed on timeout, on cancel and when the program exits. A program that
-/// moves a child into a new session (`setsid`) escapes that.
+/// group, which is killed on timeout, on cancel and when the program exits. Only that group: a
+/// child that leaves it (`setsid`, or a job under bash's `set -m`) lives on.
 #[derive(Debug, Clone)]
 pub struct LocalSandbox {
     dir: PathBuf,
@@ -110,6 +110,7 @@ impl ProcessGroup {
         // group is already empty.
         let _ = std::process::Command::new("/bin/sh")
             .args(["-c", "kill -s KILL -- \"-$0\"", &id.to_string()])
+            .env_clear()
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -261,8 +262,10 @@ impl Sandbox for LocalSandbox {
             path: request.program.clone(),
             source,
         })?;
-        // Reap the program if it was killed rather than waited for.
-        let _ = child.wait().await;
+        // Reap the program if it was killed rather than waited for. Killing it directly too,
+        // and not waiting for ever, covers a group kill that failed.
+        let _ = child.start_kill();
+        let _ = tokio::time::timeout(DRAIN, child.wait()).await;
         Ok(ExecResult {
             exit,
             stdout: stdout.text(),
@@ -320,12 +323,18 @@ impl Sandbox for LocalSandbox {
             .map_err(|e| failed(path, e))
     }
 
-    async fn list_files(&self, path: &str) -> Result<Vec<FileEntry>, SandboxError> {
+    async fn list_files(
+        &self,
+        path: &str,
+        max_entries: usize,
+    ) -> Result<Vec<FileEntry>, SandboxError> {
         let mut dir = tokio::fs::read_dir(self.resolve(path))
             .await
             .map_err(|e| failed(path, e))?;
         let mut entries = Vec::new();
-        while let Some(entry) = dir.next_entry().await.map_err(|e| failed(path, e))? {
+        while entries.len() < max_entries
+            && let Some(entry) = dir.next_entry().await.map_err(|e| failed(path, e))?
+        {
             let is_dir = entry.file_type().await.is_ok_and(|t| t.is_dir());
             entries.push(FileEntry {
                 name: entry.file_name().to_string_lossy().into_owned(),

@@ -102,6 +102,12 @@ async fn bad_arguments_and_unknown_names_are_results() {
         let called = agent.call_tool(name, args, Context::new()).await.unwrap();
         assert!(result(called.message.as_ref()).1, "{called:?}");
     }
+    // A name nothing answers to leaves no trace.
+    let called = agent
+        .call_tool("nope", json!({}), Context::new())
+        .await
+        .unwrap();
+    assert!(called.context.messages.is_empty(), "{called:?}");
     assert_eq!(runs.load(Ordering::SeqCst), 0);
 }
 
@@ -174,4 +180,29 @@ async fn approval_pauses_it_and_the_answer_ends_it_without_a_model_call() {
     assert_eq!(result(done.message.as_ref()), ("saved x", false));
     assert_eq!(runs.load(Ordering::SeqCst), 1);
     assert!(model.requests().is_empty());
+}
+
+#[tokio::test]
+async fn a_call_no_server_would_accept_is_not_recorded() {
+    let runs: Runs = Arc::default();
+    let agent = Agent::builder("a", Arc::new(MockModel::new([])))
+        .instructions("Help.")
+        .tool(save_note(&runs))
+        .build()
+        .unwrap();
+
+    for (name, args) in [("bad name", json!({})), ("save_note", json!("text"))] {
+        let called = agent.call_tool(name, args, Context::new()).await.unwrap();
+        assert!(result(called.message.as_ref()).1, "{called:?}");
+        assert!(called.context.messages.is_empty(), "{called:?}");
+    }
+    // No arguments is an empty object.
+    let called = agent
+        .call_tool("save_note", Value::Null, Context::new())
+        .await
+        .unwrap();
+    let Some(Message::Assistant { tool_calls, .. }) = called.context.messages.first() else {
+        panic!("{called:?}");
+    };
+    assert_eq!(tool_calls[0].arguments, json!({}));
 }

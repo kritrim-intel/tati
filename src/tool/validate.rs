@@ -25,11 +25,17 @@ pub struct ValidationError {
 pub fn validate_args(schema: &Value, args: &Value) -> Result<(), ValidationError> {
     let mut problems = Vec::new();
     check(schema, args, "", &mut problems);
-    // The checks above word the common mistakes; the full validator only speaks when they
-    // have nothing to say, so one mistake is not reported twice.
+    // The full validator decides: the checks above ignore keywords such as `pattern`, so
+    // they can misjudge a `oneOf`. Their wording is kept for what both refuse.
     #[cfg(feature = "jsonschema")]
-    if problems.is_empty() {
-        full::check(schema, args, &mut problems);
+    {
+        let mut whole = Vec::new();
+        full::check(schema, args, &mut whole);
+        if whole.is_empty() {
+            problems.clear();
+        } else if problems.is_empty() {
+            problems = whole;
+        }
     }
     if problems.is_empty() {
         Ok(())

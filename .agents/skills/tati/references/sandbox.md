@@ -9,7 +9,7 @@ let sandbox = LocalSandbox::new("/path/to/project");
 let result = sandbox.execute(ExecRequest::shell("ls"), None).await?; // exit, stdout, stderr
 ```
 
-- `Sandbox`: `execute`, `read_file(path, max_bytes)`, `write_file`, `list_files`.
+- `Sandbox`: `execute`, `read_file(path, max_bytes)`, `write_file`, `list_files(path, max_entries)`.
 - `ExecRequest`: `new(program, args)` or `shell(command)`, `.stdin`, `.timeout` (120 s),
   `.max_output` (64 KiB per stream, start and end kept), `.cancellation`.
 - Failure, timeout and cancel are an `ExecResult` (`Exit`), not an error.

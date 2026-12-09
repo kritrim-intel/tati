@@ -543,7 +543,25 @@ impl Run {
             }
         } else if let Some(mut call) = direct {
             self.task_index = self.ctx.messages.len();
-            if let Some(name) = self.tools.resolve(&call.name) {
+            if call.arguments.is_null() {
+                call.arguments = Value::Object(Map::new());
+            }
+            // A name nothing answers to, or arguments that are not an object, would put a
+            // call in the history that a server may refuse every time. Nothing is recorded.
+            let name = self.tools.resolve(&call.name);
+            let problem = match name {
+                None => Some(format!("Error: unknown tool `{}`", call.name)),
+                Some(_) if !call.arguments.is_object() => {
+                    Some("Error: arguments must be a JSON object".to_owned())
+                }
+                Some(_) => None,
+            };
+            if let Some(problem) = problem {
+                let output = ToolOutput::error(problem);
+                let result = Message::tool_error(call.id, call.name, output.content);
+                return Ok(Finish::new(FinishReason::EndTurn, Some(result)));
+            }
+            if let Some(name) = name {
                 name.clone_into(&mut call.name);
             }
             // Unique in the history, as results are matched to calls by id.

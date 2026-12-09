@@ -293,11 +293,11 @@ and the rest. The `jsonschema` cargo feature enforces those too:
 cargo add tati --features jsonschema
 ```
 
-A value that passes the built-in checks is then validated against the whole schema, `format`
-included (formats it does not know, such as `uint32`, are ignored). At most eight problems are
+The full validator then decides, `format` included (formats it does not know, such as `uint32`, are ignored). At most eight problems are
 reported, each naming the field and the rule, never echoing the value. A schema that cannot be
 compiled, for example with a broken `pattern`, makes `ToolSet::add` fail with `InvalidSchema`.
 The same check applies to structured output and workflow step schemas. Nothing is ever fetched
-for a `$ref` to a file or URL.
+for a `$ref` to a file or URL. Tool schemas are normalized first, as without the feature: a
+reference tati cannot inline (external or recursive) accepts anything.
 
 The feature adds about 40 crates, which is why it is off by default.

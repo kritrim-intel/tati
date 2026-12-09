@@ -6,6 +6,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use schemars::JsonSchema;
 use serde::Deserialize;
+use tokio::sync::Mutex;
 
 use super::Limits;
 use crate::message::{ContentBlock, DocumentFormat, DocumentSource, ImageFormat};
@@ -162,7 +163,10 @@ fn window(text: &str, offset: Option<u64>, limit: Option<u64>, limits: Limits) -
 }
 
 async fn list(sandbox: &dyn Sandbox, path: &str, limits: Limits) -> Result<ToolOutput, ToolError> {
-    let entries = sandbox.list_files(path).await?;
+    // One more than is shown tells whether there are more.
+    let entries = sandbox
+        .list_files(path, limits.lines.saturating_add(1))
+        .await?;
     if entries.is_empty() {
         return Ok(ToolOutput::new("(the directory is empty)"));
     }
@@ -170,7 +174,7 @@ async fn list(sandbox: &dyn Sandbox, path: &str, limits: Limits) -> Result<ToolO
     for (i, entry) in entries.iter().enumerate() {
         let slash = if entry.is_dir { "/" } else { "" };
         if i >= limits.lines || out.len() + entry.name.len() > limits.output_bytes {
-            out.push_str(&format!("[{} more entries]\n", entries.len() - i));
+            out.push_str("[more entries not shown]\n");
             break;
         }
         out.push_str(&format!("{}{slash}\n", entry.name));
@@ -221,13 +225,19 @@ struct EditArgs {
 
 /// `edit`: replace the one occurrence of a piece of text in a file.
 pub fn edit(sandbox: Arc<dyn Sandbox>, limits: Limits) -> FunctionTool {
+    // A reply may hold several edits of one file, and they run at once: each must read what
+    // the one before wrote.
+    let turn: Arc<Mutex<()>> = Arc::default();
     FunctionTool::new(
         "edit",
         "Replace one exact piece of text in a file. Read the file first and copy the text \
          without line numbers.",
         move |args: EditArgs, _: ToolContext| {
-            let sandbox = sandbox.clone();
-            async move { replace(sandbox.as_ref(), args, limits).await }
+            let (sandbox, turn) = (sandbox.clone(), turn.clone());
+            async move {
+                let _mine = turn.lock().await;
+                replace(sandbox.as_ref(), args, limits).await
+            }
         },
     )
     .with_annotations(ToolAnnotations::new().destructive(true))

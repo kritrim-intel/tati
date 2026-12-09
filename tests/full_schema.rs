@@ -85,3 +85,14 @@ fn a_schema_that_cannot_be_checked_is_refused_when_the_tool_is_added() {
     let remote = json!({"$ref": "https://example.com/a.json"});
     assert!(validate_args(&remote, &json!(1)).is_err());
 }
+
+#[test]
+fn branches_told_apart_by_a_pattern_are_not_rejected_as_ambiguous() {
+    let schema = json!({"oneOf": [
+        {"type": "string", "pattern": "^a"},
+        {"type": "string", "pattern": "^b"}
+    ]});
+
+    assert!(validate_args(&schema, &json!("apple")).is_ok());
+    assert!(validate_args(&schema, &json!("cherry")).is_err());
+}

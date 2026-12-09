@@ -291,3 +291,80 @@ async fn an_agent_uses_the_tools() {
         .collect();
     assert_eq!(results, ["Wrote 1 line to n.py", "5"]);
 }
+
+#[tokio::test]
+async fn two_edits_of_one_file_at_once_both_land() {
+    let dir = dir("race");
+    let body: String = (0..200).map(|i| format!("line {i};\n")).collect();
+    std::fs::write(dir.join("a"), body).unwrap();
+    let tools = tools(&dir, Limits::new());
+    let change = |old: &str| json!({"path": "a", "old_str": old, "new_str": "changed;"});
+
+    for _ in 0..20 {
+        std::fs::write(dir.join("a"), "one;\ntwo;\n").unwrap();
+        let (a, b) = tokio::join!(
+            call(&tools, "edit", change("one;")),
+            call(&tools, "edit", change("two;"))
+        );
+        assert!(!a.is_error && !b.is_error, "{a:?} {b:?}");
+        let text = std::fs::read_to_string(dir.join("a")).unwrap();
+        assert_eq!(text, "changed;\nchanged;\n");
+    }
+}
+
+#[tokio::test]
+async fn tracing_in_bash_does_not_confuse_where_output_ends() {
+    let dir = dir("trace");
+    let tools = tools(&dir, Limits::new());
+    let run = |command: &str| json!({"command": command});
+
+    call(&tools, "bash", run("set -xv")).await;
+    let first = call(&tools, "bash", run("echo first")).await;
+    let second = call(&tools, "bash", run("echo second")).await;
+
+    assert!(
+        !first.is_error && first.content.starts_with("first"),
+        "{first:?}"
+    );
+    assert!(
+        !second.is_error && second.content.starts_with("second"),
+        "{second:?}"
+    );
+    assert!(!second.content.contains("echo first"), "{second:?}");
+}
+
+#[tokio::test]
+async fn a_shell_that_exits_leaving_a_job_is_noticed_at_once() {
+    let dir = dir("orphan");
+    let tools = tools(&dir, Limits::new());
+    let started = Instant::now();
+
+    let output = call(
+        &tools,
+        "bash",
+        json!({"command": "sleep 30 & exit 4", "timeout_seconds": 20}),
+    )
+    .await;
+
+    assert!(output.content.contains("exited with code 4"), "{output:?}");
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[tokio::test]
+async fn a_huge_directory_is_listed_in_part() {
+    let dir = dir("many");
+    for i in 0..30 {
+        std::fs::write(dir.join(format!("f{i:02}")), "").unwrap();
+    }
+    let sandbox = LocalSandbox::new(&dir);
+    assert_eq!(sandbox.list_files(".", 5).await.unwrap().len(), 5);
+    let tools = tools(&dir, Limits::new().lines(5));
+
+    let output = call(&tools, "read", json!({"path": "."})).await;
+
+    assert!(
+        output.content.ends_with("[more entries not shown]\n"),
+        "{output:?}"
+    );
+    assert_eq!(output.content.lines().count(), 6);
+}

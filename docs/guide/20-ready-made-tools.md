@@ -50,6 +50,8 @@ for the rest, and long command output keeps its start and end.
 - **`bash` takes a `LocalSandbox`**, not any sandbox: it keeps a process running on the host.
   One tool has one shell; build one per conversation to keep them apart. A timeout ends the
   shell, and background processes end with it.
-- **`write` and `edit` are not atomic.** A crash mid-write can leave a partial file.
+- **`write` and `edit` are not atomic.** A crash mid-write can leave a partial file. Edits
+  made by one `edit` tool take turns, so two in one reply both land; another tool or program
+  changing the file at the same moment can still be overwritten.
 
 Run it: `cargo run --example coding_tools --features tools`.

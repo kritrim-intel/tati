@@ -12,7 +12,7 @@ gives a model your machine by accident.
 async fn execute(&self, request: ExecRequest, live: Option<Sender<OutputChunk>>) -> Result<ExecResult, SandboxError>;
 async fn read_file(&self, path: &str, max_bytes: usize) -> Result<Vec<u8>, SandboxError>;
 async fn write_file(&self, path: &str, content: &[u8]) -> Result<(), SandboxError>;
-async fn list_files(&self, path: &str) -> Result<Vec<FileEntry>, SandboxError>;
+async fn list_files(&self, path: &str, max_entries: usize) -> Result<Vec<FileEntry>, SandboxError>;
 ```
 
 `ExecRequest` is a program and its arguments (or `ExecRequest::shell("..")` for `sh -c`), with
@@ -37,11 +37,13 @@ Two things it does do:
 
 - **Environment.** Programs get `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_ALL` and
   `TMPDIR` only, so an API key in your environment does not reach a command the model wrote.
-  Add one with `.env(name, value)`, or pass everything with `.inherit_env()`. Files your user
-  can read, `.env` files included, are still readable.
+  Add one with `.env(name, value)`, or pass everything with `.inherit_env()`. This controls
+  what a program inherits, not what it can reach: files your user can read, `.env` files
+  included, are readable, and on Linux so is your process's own environment through `/proc`.
+  Keeping a secret out of reach takes real isolation.
 - **Cleanup.** Each program leads its own process group. The group is killed when the program
   exits, times out, is cancelled, or the call is dropped, so `server &` does not outlive the
-  call. A child that starts a new session (`setsid`) escapes. The kill goes through `/bin/sh`,
+  call. A child that leaves the group (`setsid`, or a job under bash's `set -m`) escapes. The kill goes through `/bin/sh`,
   because tati has no `unsafe` code.
 
 ## Writing your own

@@ -11,6 +11,7 @@ use serde_json::json;
 use tati::agent::{Agent, Context};
 use tati::message::{Message, ToolCall};
 use tati::model::{ChatModel, OpenAiCompatClient};
+#[cfg(unix)]
 use tati::sandbox::{LocalSandbox, Sandbox};
 use tati::testing::{MockModel, Turn};
 use tati::vended_tools::{Limits, edit, read, shell};
@@ -29,6 +30,12 @@ fn scripted() -> MockModel {
     ])
 }
 
+#[cfg(not(unix))]
+fn main() {
+    println!("this example needs a Unix host");
+}
+
+#[cfg(unix)]
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let dir = std::env::temp_dir().join(format!("tati-coding-{}", std::process::id()));

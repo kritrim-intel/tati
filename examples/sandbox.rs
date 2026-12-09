@@ -4,8 +4,15 @@
 
 use std::time::Duration;
 
+#[cfg(unix)]
 use tati::sandbox::{ExecRequest, LocalSandbox, Sandbox};
 
+#[cfg(not(unix))]
+fn main() {
+    println!("this example needs a Unix host");
+}
+
+#[cfg(unix)]
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let dir = std::env::temp_dir().join(format!("tati-sandbox-example-{}", std::process::id()));
