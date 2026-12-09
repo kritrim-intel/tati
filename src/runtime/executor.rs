@@ -153,6 +153,18 @@ pub(crate) enum Start {
     Task(String),
     /// The pause of `ctx`, already holding its answers.
     Resume(Box<Pause>),
+    /// One tool call the application asks for, with no model turn.
+    Direct(ToolCall),
+}
+
+/// Start a run that makes one tool call and no model call.
+pub(crate) fn spawn_call(
+    config: Arc<LoopConfig>,
+    ctx: Context,
+    call: ToolCall,
+    cancel: CancellationToken,
+) -> AgentStream {
+    spawn_child(config, ctx, Start::Direct(call), cancel, None, None, None)
 }
 
 /// Take the pause out of `ctx` with `answers` recorded in it, leaving `ctx` as it was on an
@@ -190,7 +202,7 @@ pub(crate) fn spawn_child(
         // A resumed root run keeps the limits it started with, whatever its tools are now.
         let saved = match &start {
             Start::Resume(pause) => pause.tree_limits,
-            Start::Task(_) => None,
+            Start::Task(_) | Start::Direct(_) => None,
         };
         if reservation.is_none()
             && let Some((max_depth, max_turns)) =
@@ -224,6 +236,7 @@ pub(crate) fn spawn_child(
             empty_replies: 0,
             without_thinking: false,
             task_index: 0,
+            direct: false,
             parent,
             ancestor,
             link,
@@ -379,6 +392,8 @@ struct Run {
     without_thinking: bool,
     /// Index in the history of the message that started this run.
     task_index: usize,
+    /// The run is one call the application asked for, and ends with its result.
+    direct: bool,
     /// The tool call of another run that started this one.
     parent: Option<ParentRef>,
     /// Usage sink of the tool call that started this run: every increment is forwarded.
@@ -488,8 +503,14 @@ impl Run {
     }
 
     async fn drive(&mut self, start: Start) -> Result<Finish, Stop> {
+        let mut direct = None;
         let (task, paused) = match start {
             Start::Task(task) => (task, None),
+            Start::Direct(call) => {
+                direct = Some(call);
+                self.direct = true;
+                (String::new(), None)
+            }
             Start::Resume(pause) => {
                 let task = self.ctx.messages.get(pause.task_index);
                 let task = task.map_or("", Message::content).to_owned();
@@ -509,11 +530,29 @@ impl Run {
             self.iterations = pause.iterations;
             self.repairs = pause.repairs;
             self.tool_retries = pause.tool_retries;
-            self.recall(&task).await?;
+            self.direct = pause.direct;
+            if !self.direct {
+                self.recall(&task).await?;
+            }
             last_assistant = Some(pause.message.clone());
             if let Some(finish) = self.batch(pause.message, pause.calls).await? {
                 return Ok(finish);
             }
+            if self.direct {
+                return Ok(self.answered_directly());
+            }
+        } else if let Some(mut call) = direct {
+            self.task_index = self.ctx.messages.len();
+            if let Some(name) = self.tools.resolve(&call.name) {
+                name.clone_into(&mut call.name);
+            }
+            // Unique in the history, as results are matched to calls by id.
+            call.id = format!("direct-{}", self.task_index);
+            let message = Message::assistant_with_tools("", vec![call]);
+            if let Some(finish) = self.batch(message, Vec::new()).await? {
+                return Ok(finish);
+            }
+            return Ok(self.answered_directly());
         } else {
             self.task_index = self.ctx.messages.len();
             self.recall(&task).await?;
@@ -708,6 +747,7 @@ impl Run {
                         tool_retries: self.tool_retries,
                         tree_turns: self.link.used(),
                         tree_limits: self.link.limits(),
+                        direct: self.direct,
                     });
                 }
                 return Ok(Some(Finish::new(FinishReason::Interrupt, None)));
@@ -732,6 +772,11 @@ impl Run {
             return Ok(Some(Finish::new(FinishReason::EndTurn, Some(result))));
         }
         Ok(self.cancel.is_cancelled().then(|| self.cancelled()))
+    }
+
+    /// The end of a direct call: its result is the run's message.
+    fn answered_directly(&self) -> Finish {
+        Finish::new(FinishReason::EndTurn, self.ctx.messages.last().cloned())
     }
 
     /// Whether `iteration` is the reserved tool-free answer turn.

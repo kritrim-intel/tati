@@ -24,6 +24,7 @@ pub use crate::runtime::{
 };
 
 use crate::error::{Error, Result};
+use crate::message::ToolCall;
 use crate::model::ChatModel;
 use crate::runtime::{self, LoopConfig};
 use crate::tool::LiveTools;
@@ -87,6 +88,52 @@ impl Agent {
             return Err(ResumeError::Paused.into());
         }
         finish(self.run_stream_with_cancel(task, context, cancel)).await
+    }
+
+    /// Call one of the agent's tools yourself, with no model call.
+    ///
+    /// The call goes the way a model's call goes: the name is resolved, the arguments are
+    /// checked, hooks run and a tool that needs approval pauses (answer with
+    /// [`resume`](Agent::resume), which then also ends without a model call). The call and its
+    /// result are appended to `context`, so the model sees them in later runs.
+    /// `response.message` is the result; a failed call is a result with `is_error`.
+    ///
+    /// Fails with `Error::Resume` when `context` is paused.
+    pub async fn call_tool(
+        &self,
+        name: impl Into<String>,
+        args: Value,
+        context: Context,
+    ) -> Result<AgentResponse> {
+        self.call_tool_with_cancel(name, args, context, CancellationToken::new())
+            .await
+    }
+
+    /// Like [`call_tool`](Agent::call_tool) with a cancellation token.
+    pub async fn call_tool_with_cancel(
+        &self,
+        name: impl Into<String>,
+        args: Value,
+        context: Context,
+        cancel: CancellationToken,
+    ) -> Result<AgentResponse> {
+        if context.pause.is_some() {
+            return Err(ResumeError::Paused.into());
+        }
+        finish(self.call_tool_stream(name, args, context, cancel)).await
+    }
+
+    /// Like [`call_tool`](Agent::call_tool), streaming events such as the tool's progress. A
+    /// paused `context` ends at once with `FinishReason::Interrupt` and runs nothing.
+    pub fn call_tool_stream(
+        &self,
+        name: impl Into<String>,
+        args: Value,
+        context: Context,
+        cancel: CancellationToken,
+    ) -> AgentStream {
+        let call = ToolCall::new("", name, args);
+        runtime::spawn_call(self.config.clone(), context, call, cancel)
     }
 
     /// Carry on a paused run (`FinishReason::Interrupt`). `answers` pairs every waiting

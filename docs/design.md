@@ -523,6 +523,14 @@ confinement is the sandbox's job, not a path check in each tool. `bash` keeps a 
 therefore takes a `LocalSandbox`. `base64` is used only here. Guide:
 `docs/guide/20-ready-made-tools.md`.
 
+### Direct tool calls
+
+`Agent::call_tool` is a run whose only step is one tool batch holding the application's call, so
+name lookup, validation, hooks, approval and pause behave exactly as for a model's call. Strands
+runs the tool alone (no hooks, interrupts become errors); that would let a direct call skip a
+safety check. The pause record carries a `direct` flag so a resumed direct call also ends
+without a model call. Guide: `docs/guide/21-direct-tool-calls.md`.
+
 ### Workflow (Milestone 3.6)
 
 Sequential only. `Step` is an object-safe async trait over `serde_json::Value`

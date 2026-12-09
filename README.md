@@ -50,7 +50,8 @@ observation; see [hooks](docs/guide/12-hooks.md)), agents as tools (`Agent::as_t
 [sessions](docs/guide/13-sessions.md)), and bounded memory recall (`Memory`, `InMemoryStore`,
 `AgentBuilder::recall`; see [memory](docs/guide/14-memory.md)), and sequential workflows (`Workflow`, `Step`,
 `AgentStep`; see [workflow](docs/guide/17-workflow.md)). Runs can pause for approval or input and resume, also after a
-restart (see [approval and interrupts](docs/guide/18-interrupts.md)). Config comes later.
+restart (see [approval and interrupts](docs/guide/18-interrupts.md)). Your code can also
+[call a tool itself](docs/guide/21-direct-tool-calls.md). Config comes later.
 
 ## Features
 

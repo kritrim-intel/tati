@@ -82,6 +82,9 @@ pub struct Pause {
     /// that set them is gone.
     #[serde(default)]
     pub(crate) tree_limits: Option<(usize, usize)>,
+    /// The pause is of a direct tool call, which ends without a model call.
+    #[serde(default)]
+    pub(crate) direct: bool,
 }
 
 impl Pause {

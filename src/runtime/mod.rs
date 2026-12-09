@@ -15,7 +15,9 @@ pub use budget::{CharTokenEstimator, ContextBudget, ContextPolicy, SlidingWindow
 pub use context::Context;
 pub use event::{AgentEvent, AgentResponse};
 pub use executor::{AgentStream, CancelPolicy, ToolExecution};
-pub(crate) use executor::{LoopConfig, Start, answered, spawn, spawn_child, spawn_resume};
+pub(crate) use executor::{
+    LoopConfig, Start, answered, spawn, spawn_call, spawn_child, spawn_resume,
+};
 pub use hook::{
     DenialReason, Hook, HookError, HookEvent, HookKind, HookOutcome, MAX_CONTRIBUTION_CHARS,
     ParentRef, ReplacementTool, ToolDenial,
