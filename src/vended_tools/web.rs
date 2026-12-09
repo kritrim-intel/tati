@@ -117,6 +117,8 @@ impl WebLimits {
             .host_str()
             .ok_or_else(|| ToolError::msg("the address has no host"))?
             .trim_matches(['[', ']'])
+            // `localhost.` is `localhost`: a trailing dot must not get past the checks.
+            .trim_end_matches('.')
             .to_ascii_lowercase();
         if let Some(allowed) = &self.allow_hosts
             && !allowed
@@ -149,7 +151,8 @@ fn is_private(host: &str) -> bool {
 
 fn private_v4(ip: Ipv4Addr) -> bool {
     let [a, b, ..] = ip.octets();
-    ip.is_private()
+    a == 0
+        || ip.is_private()
         || ip.is_loopback()
         || ip.is_link_local()
         || ip.is_unspecified()
@@ -161,7 +164,14 @@ fn private_v6(ip: Ipv6Addr) -> bool {
     if let Some(v4) = ip.to_ipv4_mapped() {
         return private_v4(v4);
     }
-    let first = ip.segments()[0];
+    let s = ip.segments();
+    // NAT64 (64:ff9b::/96) carries an IPv4 address in its last 32 bits.
+    if s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
+        let [a, b] = s[6].to_be_bytes();
+        let [c, d] = s[7].to_be_bytes();
+        return private_v4(Ipv4Addr::new(a, b, c, d));
+    }
+    let first = s[0];
     ip.is_loopback() || ip.is_unspecified() || first & 0xfe00 == 0xfc00 || first & 0xffc0 == 0xfe80
 }
 

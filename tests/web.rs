@@ -397,6 +397,11 @@ async fn local_and_private_addresses_are_refused_unless_allowed() {
         "http://[::1]/".into(),
         "http://[::ffff:127.0.0.1]/".into(),
         "http://printer.local/".into(),
+        "http://localhost./".into(),
+        "http://2130706433/".into(),
+        "http://0x7f.1/".into(),
+        "http://0.1.2.3/".into(),
+        "http://[64:ff9b::7f00:1]/".into(),
     ] {
         let (text, error) = run(
             web_fetch(web_client(), WebLimits::new()),
