@@ -7,7 +7,9 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tati::message::ToolCall;
 use tati::tool::{Tool, ToolContext, ToolSet};
-use tati::vended_tools::{WebLimits, http_request, web_client, web_fetch};
+use tati::vended_tools::{
+    WebLimits, http_request, web_client, web_client_allowing_private, web_fetch,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -389,7 +391,10 @@ async fn a_redirect_is_checked_like_the_first_request() {
 
     // The hop to another host drops the model's headers.
     let (text, _) = run(
-        http_request(web_client(), local().cross_origin_redirects(true)),
+        http_request(
+            web_client_allowing_private(),
+            local().cross_origin_redirects(true),
+        ),
         json!({"url": url(port, "/cross"), "headers": {"X-Test": "secret"}}),
     )
     .await;
@@ -547,4 +552,41 @@ async fn the_whole_result_stays_inside_the_budget() {
     )
     .await;
     assert!(text.chars().count() <= 256, "{}", text.chars().count());
+}
+
+#[tokio::test]
+async fn a_name_that_resolves_to_a_private_address_is_refused_by_the_default_client() {
+    // `localhost` passes the URL check (`allow_private`), so only the resolver can stop it.
+    // It may resolve to 127.0.0.1 or ::1 (or both), so listen on both when the host has IPv6.
+    let v4 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = v4.local_addr().unwrap().port();
+    let mut listeners = vec![v4];
+    if let Ok(v6) = TcpListener::bind(format!("[::1]:{port}")).await {
+        listeners.push(v6);
+    }
+    for listener in listeners {
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = socket.read(&mut buf).await;
+                let _ = socket
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                    )
+                    .await;
+                let _ = socket.shutdown().await;
+            }
+        });
+    }
+    let target = format!("http://localhost:{port}/");
+
+    let (text, error) = run(http_request(web_client(), local()), json!({"url": target})).await;
+    assert!(error && text.contains("request failed"), "{text}");
+
+    let (text, error) = run(
+        http_request(web_client_allowing_private(), local()),
+        json!({"url": target}),
+    )
+    .await;
+    assert!(!error && text.starts_with("HTTP 200"), "{text}");
 }

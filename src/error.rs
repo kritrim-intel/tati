@@ -1,4 +1,4 @@
-//! Error types: the crate-wide [`Error`] and the model-layer [`ModelError`].
+//! Error types: the crate-wide [`enum@Error`] and the model-layer [`ModelError`].
 
 use std::time::Duration;
 

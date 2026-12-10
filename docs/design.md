@@ -555,8 +555,9 @@ compile an HTML parser. The `reqwest::Client` is injected: `reqwest` is already 
 proxies, TLS and credentials stay the application's. Redirects are followed by the tool, one
 hop at a time, because the limit and the checks must hold for every hop: only `http` and
 `https`, an optional host allowlist, and no loopback, private, link-local or metadata addresses
-unless `allow_private(true)`. The check reads the address, not the DNS answer, so rebinding is
-not covered; the guide says so and points to `allow_hosts`. Bodies are read in chunks up to
+unless `allow_private(true)`. The URL check reads the address; the client's own resolver (`PublicOnly`) refuses names that
+resolve to such addresses at connect time, which covers rebinding. `web_client_allowing_private`
+opts out, and behind a proxy `allow_hosts` is the guard. Bodies are read in chunks up to
 `response_bytes`, the whole request has one deadline and stops on cancellation, and HTML is
 converted on a blocking thread. Model-set headers are dropped on a cross-origin hop and error
 text never carries the address, which can hold a token in its query. Guide:

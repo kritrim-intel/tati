@@ -24,7 +24,7 @@ mcp = ["dep:rmcp"]
 # `#[tool]`: a tool from a plain async fn. See docs/guide/1-tools/06-tool-macro.md.
 macros = ["dep:tati-macros"]
 # Web tools: http_request and web_fetch (HTML to markdown). See docs/guide/1-tools/05-web-tools.md.
-web = ["tools", "dep:htmd"]
+web = ["tools", "dep:htmd", "tokio/net"]
 
 [[test]]
 name = "mcp_stdio"

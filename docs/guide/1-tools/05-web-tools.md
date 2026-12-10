@@ -66,8 +66,12 @@ named, not shown.
 - Every redirect hop goes through the same checks. A hop to another origin drops the headers
   the model set, so a token meant for one server does not reach another.
 
-The check reads the address, not the DNS answer: a public name that resolves to a private
-address gets through. When that matters, use `allow_hosts` or a client with your own resolver.
+`web_client()` (and `WebClient::from_builder`) also check the DNS answer when the connection
+is made, so a public name that resolves to a private address, including one that changes its
+answer between the check and the connection (DNS rebinding), is refused. To reach a local
+server by name, pair `allow_private(true)` with `web_client_allowing_private()` (or
+`WebClient::from_builder_allowing_private`). Behind a proxy the proxy resolves the name, so use
+`allow_hosts` there.
 
 ## `http_request`
 

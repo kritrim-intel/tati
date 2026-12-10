@@ -99,9 +99,10 @@ impl WebLimits {
     }
 
     /// Allow `localhost` and private network addresses. Off by default, so a model cannot
-    /// reach services next to the program. Only literal addresses and well-known local names
-    /// are checked: a public name that resolves to a private address is not caught, so use
-    /// [`allow_hosts`](Self::allow_hosts) when that matters.
+    /// reach services next to the program. The URL is checked for literal addresses and
+    /// well-known local names; [`web_client`] also refuses a public name that resolves to a
+    /// private address. To reach a local server by name, turn this on and use
+    /// [`web_client_allowing_private`].
     #[must_use]
     pub fn allow_private(mut self, allow: bool) -> Self {
         self.allow_private = allow;
@@ -193,8 +194,36 @@ fn private_v6(ip: Ipv6Addr) -> bool {
     ip.is_loopback() || ip.is_unspecified() || first & 0xfe00 == 0xfc00 || first & 0xffc0 == 0xfe80
 }
 
+/// Resolves names like the system does, then refuses a name that points at a local or
+/// private address. It runs when the connection is made, so a name that answers differently
+/// the second time (DNS rebinding) cannot get past the check on the URL.
+struct PublicOnly;
+
+impl reqwest::dns::Resolve for PublicOnly {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_owned();
+        Box::pin(async move {
+            let found: Vec<std::net::SocketAddr> =
+                tokio::net::lookup_host((host.as_str(), 0)).await?.collect();
+            if found.iter().any(|a| match a.ip() {
+                IpAddr::V4(v4) => private_v4(v4),
+                IpAddr::V6(v6) => private_v6(v6),
+            }) {
+                // No address in the text: it can hold a token in its query elsewhere.
+                return Err("the name resolves to a local or private address".into());
+            }
+            Ok(Box::new(found.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
 /// The HTTP client of the web tools. It never follows redirects itself (the tools do, and
 /// check each hop), so a request cannot reach an address the limits did not see.
+///
+/// [`from_builder`](Self::from_builder) also refuses names that resolve to a local or private
+/// address, which the check on the URL cannot see. Use
+/// [`from_builder_allowing_private`](Self::from_builder_allowing_private) with
+/// `WebLimits::allow_private(true)` when a model may reach a local server by name.
 ///
 /// Headers set on the client (`default_headers`, for example a token) go to every host the
 /// tools reach, including another site once `cross_origin_redirects` is on.
@@ -203,8 +232,17 @@ pub struct WebClient(Client);
 
 impl WebClient {
     /// A client from your own builder (proxy, TLS roots, default headers). Its redirect
-    /// policy is replaced by "none".
+    /// policy is replaced by "none" and its DNS resolver by one that refuses local and
+    /// private answers. Behind a proxy the proxy resolves the name, so use `allow_hosts`.
     pub fn from_builder(builder: reqwest::ClientBuilder) -> Result<Self, reqwest::Error> {
+        Self::from_builder_allowing_private(builder.dns_resolver(std::sync::Arc::new(PublicOnly)))
+    }
+
+    /// Like [`from_builder`](Self::from_builder), but names may resolve to local and private
+    /// addresses. The limits still decide what is allowed.
+    pub fn from_builder_allowing_private(
+        builder: reqwest::ClientBuilder,
+    ) -> Result<Self, reqwest::Error> {
         builder
             .redirect(reqwest::redirect::Policy::none())
             .build()
@@ -212,14 +250,22 @@ impl WebClient {
     }
 }
 
-/// A client for the web tools: no automatic redirects, a user agent, and a connect timeout.
+fn base_builder() -> reqwest::ClientBuilder {
+    Client::builder()
+        .user_agent(concat!("tati/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(Duration::from_secs(10))
+}
+
+/// A client for the web tools: no automatic redirects, a user agent, a connect timeout, and
+/// no connections to names that resolve to local or private addresses.
 pub fn web_client() -> WebClient {
-    WebClient::from_builder(
-        Client::builder()
-            .user_agent(concat!("tati/", env!("CARGO_PKG_VERSION")))
-            .connect_timeout(Duration::from_secs(10)),
-    )
-    .expect("the HTTP client could not start (TLS backend)")
+    WebClient::from_builder(base_builder()).expect("the HTTP client could not start (TLS backend)")
+}
+
+/// [`web_client`] for a local server reached by name: pair it with `allow_private(true)`.
+pub fn web_client_allowing_private() -> WebClient {
+    WebClient::from_builder_allowing_private(base_builder())
+        .expect("the HTTP client could not start (TLS backend)")
 }
 
 /// A response, read up to the limit.

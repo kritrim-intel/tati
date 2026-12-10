@@ -1,6 +1,6 @@
 //! Sessions: save a conversation at the end of a run and resume it by id later.
 //!
-//! A [`SessionStore`] persists versioned snapshots of a [`Context`] (canonical messages,
+//! A [`SessionStore`] persists versioned snapshots of a [`Context`](crate::runtime::Context) (canonical messages,
 //! cumulative usage and metadata). [`FileSessionStore`] keeps one JSON file per session in a
 //! directory. A [`Session`] pairs a store and an id with the live context and commits and saves
 //! each [`Agent::run`](crate::agent::Agent::run) that ends in `EndTurn`.
