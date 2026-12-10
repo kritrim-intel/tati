@@ -26,11 +26,11 @@ Run `cargo run --example web_tools --features web` to see both against a server 
 
 ## The client is yours
 
-Both tools take a `reqwest::Client`, so proxies, TLS roots, default headers and a user agent
-are yours to set. `web_client()` is a ready one: it does not follow redirects itself, because
-the tools follow them one hop at a time and check each hop. A client that follows redirects
-itself is refused after the first request that was redirected, because the hop was not checked
-(and the request has already been sent: use `web_client()`).
+Both tools take a `WebClient`. `web_client()` is a ready one. For proxies, TLS roots, default
+headers or a user agent, build your own with `WebClient::from_builder(reqwest::Client::builder()...)`.
+Whatever redirect policy the builder had is replaced by "none": the tools follow redirects one
+hop at a time and check each hop, so a client that followed them itself could reach an address
+the limits never saw.
 
 Your client's `default_headers` go with every request, to every site the tools reach. A
 redirect to another site (another scheme, host or port; `http` to `https` on the same host

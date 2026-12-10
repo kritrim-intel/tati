@@ -30,9 +30,9 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 pub use annotations::ToolAnnotations;
-pub use deferred::{DEFERRED_STATE_KEY, LOAD_TOOLS};
+pub use deferred::{DEFERRED_STATE_KEY, LOAD_TOOLS, promote as promote_loaded};
 pub(crate) use deferred::{
-    listing as deferred_listing, loaded as loaded_tools, promote as promote_loaded,
+    listing as deferred_listing, loaded as loaded_tools, promote_map as promote_loaded_map,
 };
 pub use function::FunctionTool;
 pub(crate) use interrupt::{CallLink, Raised};

@@ -1,9 +1,9 @@
-//! `http_request` and `web_fetch`: the web through a `reqwest::Client` you inject.
+//! `http_request` and `web_fetch`: the web through a [`WebClient`].
 //!
 //! Redirects are followed here, one hop at a time, so each hop is checked against the same
-//! rules as the first request and the count is bounded. Use a client that does not follow
-//! redirects itself ([`web_client`] is one); a client that did is noticed and refused after
-//! the fact. A redirect to another site is not followed unless the limits say so.
+//! rules as the first request and the count is bounded. A [`WebClient`] cannot follow
+//! redirects itself: [`WebClient::from_builder`] turns that off whatever the builder said.
+//! A redirect to another site is not followed unless the limits say so.
 
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -193,15 +193,33 @@ fn private_v6(ip: Ipv6Addr) -> bool {
     ip.is_loopback() || ip.is_unspecified() || first & 0xfe00 == 0xfc00 || first & 0xffc0 == 0xfe80
 }
 
-/// A client for the web tools: no automatic redirects (the tools follow them and check each
-/// hop), a user agent, and a connect timeout.
-pub fn web_client() -> Client {
-    Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .user_agent(concat!("tati/", env!("CARGO_PKG_VERSION")))
-        .connect_timeout(Duration::from_secs(10))
-        .build()
-        .expect("the HTTP client could not start (TLS backend)")
+/// The HTTP client of the web tools. It never follows redirects itself (the tools do, and
+/// check each hop), so a request cannot reach an address the limits did not see.
+///
+/// Headers set on the client (`default_headers`, for example a token) go to every host the
+/// tools reach, including another site once `cross_origin_redirects` is on.
+#[derive(Debug, Clone)]
+pub struct WebClient(Client);
+
+impl WebClient {
+    /// A client from your own builder (proxy, TLS roots, default headers). Its redirect
+    /// policy is replaced by "none".
+    pub fn from_builder(builder: reqwest::ClientBuilder) -> Result<Self, reqwest::Error> {
+        builder
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map(Self)
+    }
+}
+
+/// A client for the web tools: no automatic redirects, a user agent, and a connect timeout.
+pub fn web_client() -> WebClient {
+    WebClient::from_builder(
+        Client::builder()
+            .user_agent(concat!("tati/", env!("CARGO_PKG_VERSION")))
+            .connect_timeout(Duration::from_secs(10)),
+    )
+    .expect("the HTTP client could not start (TLS backend)")
 }
 
 /// A response, read up to the limit.
@@ -277,7 +295,7 @@ async fn guarded<T>(
 
 /// Send `request`, following redirects by hand, and read the body up to the limit.
 async fn fetch(
-    client: &Client,
+    client: &WebClient,
     limits: &WebLimits,
     request: Request,
     ctx: &ToolContext,
@@ -297,14 +315,16 @@ fn same_site(from: &Url, to: &Url) -> bool {
 }
 
 async fn fetch_hops(
-    client: &Client,
+    client: &WebClient,
     limits: &WebLimits,
     mut request: Request,
 ) -> Result<Fetched, ToolError> {
     let mut hops = 0;
     loop {
         limits.check(&request.url)?;
-        let mut builder = client.request(request.method.clone(), request.url.clone());
+        let mut builder = client
+            .0
+            .request(request.method.clone(), request.url.clone());
         for (name, value) in &request.headers {
             builder = builder.header(name, value);
         }
@@ -315,12 +335,6 @@ async fn fetch_hops(
             .send()
             .await
             .map_err(|e| ToolError::msg(format!("request failed: {}", describe(&e))))?;
-        if response.url() != &request.url {
-            return Err(ToolError::msg(
-                "the HTTP client followed a redirect itself, so it was not checked; use \
-                 `web_client()` or a client with redirects off",
-            ));
-        }
         let status = response.status();
         let followable = matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308);
         if followable && let Some(next) = response.headers().get(LOCATION) {
@@ -497,7 +511,7 @@ const SHOWN_HEADERS: [&str; 6] = [
 ///
 /// A request that changes something (anything but GET or HEAD) is the model's to ask for:
 /// put [`Approval::Always`](crate::tool::Approval) on the tool when that must be checked.
-pub fn http_request(client: Client, limits: WebLimits) -> FunctionTool {
+pub fn http_request(client: WebClient, limits: WebLimits) -> FunctionTool {
     FunctionTool::new(
         "http_request",
         "Send an HTTP request and get the status, a few headers and the body as text. Use it \
@@ -528,12 +542,18 @@ fn shown_value(value: &str) -> String {
 
 fn redirect_note(next: &Url) -> String {
     format!(
-        "[redirected to {next}, which is another site, so it was not followed; ask for that \
-         address to follow it]"
+        "[redirected to {}, which is another site, so it was not followed; ask for that \
+         address to follow it]",
+        shown_value(next.as_str())
     )
 }
 
+/// The result as text, never longer than `output_chars` whatever the headers and address hold.
 fn render(got: &Fetched, head: bool, limits: &WebLimits) -> String {
+    cap_chars(&render_parts(got, head, limits), limits.output_chars)
+}
+
+fn render_parts(got: &Fetched, head: bool, limits: &WebLimits) -> String {
     let reason = got.status.canonical_reason().unwrap_or("");
     let mut out = format!("HTTP {} {reason}\n", got.status.as_u16());
     for name in SHOWN_HEADERS {
@@ -584,7 +604,7 @@ struct FetchArgs {
 
 /// `web_fetch`: a page as markdown (links, headings, lists and code kept; scripts and styles
 /// left out). Other text comes back as it is. Long pages are read in windows with `offset`.
-pub fn web_fetch(client: Client, limits: WebLimits) -> FunctionTool {
+pub fn web_fetch(client: WebClient, limits: WebLimits) -> FunctionTool {
     FunctionTool::new(
         "web_fetch",
         "Read a web page as markdown. A long page is shown in parts: say offset to read on.",
@@ -601,7 +621,8 @@ pub fn web_fetch(client: Client, limits: WebLimits) -> FunctionTool {
                 let work = async {
                     let got = fetch_hops(&client, &limits, request).await?;
                     if let Some(next) = &got.refused {
-                        return Ok(ToolOutput::error(format!("Error: {}", redirect_note(next))));
+                        let note = format!("Error: {}", redirect_note(next));
+                        return Ok(ToolOutput::error(cap_chars(&note, limits.output_chars)));
                     }
                     if !got.status.is_success() {
                         return Ok(ToolOutput::error(format!(
@@ -623,7 +644,8 @@ pub fn web_fetch(client: Client, limits: WebLimits) -> FunctionTool {
                         text
                     };
                     // The address and the notes share the budget with the text.
-                    let notes = got.url.as_str().chars().count() + 200;
+                    let shown = shown_value(got.url.as_str());
+                    let notes = shown.chars().count() + 200;
                     let width = limits.output_chars.saturating_sub(notes).max(1);
                     let mut out = window(&page, args.offset.unwrap_or(0), width);
                     if got.cut {
@@ -632,7 +654,8 @@ pub fn web_fetch(client: Client, limits: WebLimits) -> FunctionTool {
                             limits.response_bytes
                         ));
                     }
-                    Ok(ToolOutput::new(format!("{}\n\n{out}", got.url)))
+                    let full = format!("{shown}\n\n{out}");
+                    Ok(ToolOutput::new(cap_chars(&full, limits.output_chars)))
                 };
                 guarded(&limits, &ctx, work).await
             }

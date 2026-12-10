@@ -58,8 +58,24 @@ pub(crate) fn mark_loaded<'a>(ctx: &ToolContext, names: impl IntoIterator<Item =
     });
 }
 
-/// Move the names loaded during a batch of calls into the loaded ones.
-pub(crate) fn promote(state: &mut Map<String, Value>) {
+/// Move the names loaded during a batch of calls into the loaded ones. The agent loop does
+/// this after each batch; a caller that runs [`ToolSet::execute`](super::ToolSet::execute)
+/// itself calls it on the context's state once the batch is done, so the tools the batch
+/// loaded can be called from the next one.
+pub fn promote(state: &super::ToolState) {
+    let mut map = state.snapshot();
+    promote_map(&mut map);
+    for key in [PENDING_STATE_KEY, DEFERRED_STATE_KEY] {
+        match map.remove(key) {
+            Some(value) => state.set(key, value),
+            None => {
+                state.remove(key);
+            }
+        }
+    }
+}
+
+pub(crate) fn promote_map(state: &mut Map<String, Value>) {
     let Some(Value::Array(pending)) = state.remove(PENDING_STATE_KEY) else {
         return;
     };

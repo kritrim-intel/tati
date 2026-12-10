@@ -293,7 +293,10 @@ impl AgentBuilder {
             return Err(e.into());
         }
         let tools = self.tools;
-        if let Some(unknown) = self.stop_at_tools.iter().find(|n| !tools.contains(n)) {
+        if let Some(unknown) = self.stop_at_tools.iter().find(|n| {
+            // The loader is not registered; the set supplies it while a tool is deferred.
+            !(tools.contains(n) || (tools.has_deferred() && n.as_str() == crate::tool::LOAD_TOOLS))
+        }) {
             return Err(AgentBuildError::UnknownStopTool(unknown.clone()));
         }
         Ok(Agent {

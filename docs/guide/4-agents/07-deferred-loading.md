@@ -89,3 +89,10 @@ five tools, leave them all in full.
   run. Start from `Context::new()` to reset.
 - *`load_tools` is missing*: it is offered only while something is deferred. The name is
   reserved: no tool may be called `load_tools`, `Load_Tools` or `load-tools`.
+
+## Without the agent loop
+
+The agent loop promotes the tools a batch loaded after the batch, so they are callable from
+the next model call. A caller that runs `ToolSet::execute` itself does the same once its batch
+is done: `tati::tool::promote_loaded(ctx.state())`. `stop_at_tools(["load_tools"])` is valid
+while any tool is deferred.

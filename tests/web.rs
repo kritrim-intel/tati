@@ -63,104 +63,105 @@ async fn stub() -> u16 {
                     .lines()
                     .find_map(|l| l.strip_prefix("x-test: ").map(str::to_owned))
                     .unwrap_or_else(|| "none".into());
-                let (status, kind, extra, payload): (&str, &str, String, Vec<u8>) = match path {
-                    "/text" => ("200 OK", "text/plain", String::new(), b"hello".to_vec()),
-                    "/echo" => (
-                        "200 OK",
-                        "text/plain",
-                        String::new(),
-                        format!(
-                            "{method} body={} x-test={marker}",
-                            String::from_utf8_lossy(&body)
-                        )
-                        .into_bytes(),
-                    ),
-                    "/page" => (
-                        "200 OK",
-                        "text/html; charset=utf-8",
-                        String::new(),
-                        PAGE.as_bytes().to_vec(),
-                    ),
-                    "/json" => (
-                        "200 OK",
-                        "application/json",
-                        String::new(),
-                        b"{\"a\":1}".to_vec(),
-                    ),
-                    "/bin" => (
-                        "200 OK",
-                        "image/png",
-                        String::new(),
-                        vec![0x89, b'P', b'N', b'G', 0, 1],
-                    ),
-                    "/big" => (
-                        "200 OK",
-                        "text/plain",
-                        String::new(),
-                        "a".repeat(5000).into_bytes(),
-                    ),
-                    "/teapot" => (
-                        "418 I'm a teapot",
-                        "text/plain",
-                        String::new(),
-                        b"no".to_vec(),
-                    ),
-                    "/hop1" => (
-                        "302 Found",
-                        "text/plain",
-                        "Location: /hop2\r\n".into(),
-                        vec![],
-                    ),
-                    "/hop2" => (
-                        "302 Found",
-                        "text/plain",
-                        "Location: /text\r\n".into(),
-                        vec![],
-                    ),
-                    "/loop" => (
-                        "302 Found",
-                        "text/plain",
-                        "Location: /loop\r\n".into(),
-                        vec![],
-                    ),
-                    "/file" => (
-                        "302 Found",
-                        "text/plain",
-                        "Location: file:///etc/passwd\r\n".into(),
-                        vec![],
-                    ),
-                    "/see-other" => (
-                        "303 See Other",
-                        "text/plain",
-                        "Location: /echo\r\n".into(),
-                        vec![],
-                    ),
-                    "/accents" => (
-                        "200 OK",
-                        "text/plain",
-                        String::new(),
-                        "ééééé".as_bytes().to_vec(),
-                    ),
-                    "/cross" => (
-                        "302 Found",
-                        "text/plain",
-                        format!(
-                            "Location: http://localhost:{}/echo\r\n",
-                            socket.local_addr().unwrap().port()
+                let (status, kind, extra, payload): (&str, &str, String, Vec<u8>) =
+                    match path.split('?').next().unwrap_or("") {
+                        "/text" => ("200 OK", "text/plain", String::new(), b"hello".to_vec()),
+                        "/echo" => (
+                            "200 OK",
+                            "text/plain",
+                            String::new(),
+                            format!(
+                                "{method} body={} x-test={marker}",
+                                String::from_utf8_lossy(&body)
+                            )
+                            .into_bytes(),
                         ),
-                        vec![],
-                    ),
-                    "/slow" => {
-                        tokio::time::sleep(Duration::from_secs(5)).await;
-                        ("200 OK", "text/plain", String::new(), b"late".to_vec())
-                    }
-                    _ => (
-                        "404 Not Found",
-                        "text/plain",
-                        String::new(),
-                        b"nope".to_vec(),
-                    ),
-                };
+                        "/page" => (
+                            "200 OK",
+                            "text/html; charset=utf-8",
+                            String::new(),
+                            PAGE.as_bytes().to_vec(),
+                        ),
+                        "/json" => (
+                            "200 OK",
+                            "application/json",
+                            String::new(),
+                            b"{\"a\":1}".to_vec(),
+                        ),
+                        "/bin" => (
+                            "200 OK",
+                            "image/png",
+                            String::new(),
+                            vec![0x89, b'P', b'N', b'G', 0, 1],
+                        ),
+                        "/big" => (
+                            "200 OK",
+                            "text/plain",
+                            String::new(),
+                            "a".repeat(5000).into_bytes(),
+                        ),
+                        "/teapot" => (
+                            "418 I'm a teapot",
+                            "text/plain",
+                            String::new(),
+                            b"no".to_vec(),
+                        ),
+                        "/hop1" => (
+                            "302 Found",
+                            "text/plain",
+                            "Location: /hop2\r\n".into(),
+                            vec![],
+                        ),
+                        "/hop2" => (
+                            "302 Found",
+                            "text/plain",
+                            "Location: /text\r\n".into(),
+                            vec![],
+                        ),
+                        "/loop" => (
+                            "302 Found",
+                            "text/plain",
+                            "Location: /loop\r\n".into(),
+                            vec![],
+                        ),
+                        "/file" => (
+                            "302 Found",
+                            "text/plain",
+                            "Location: file:///etc/passwd\r\n".into(),
+                            vec![],
+                        ),
+                        "/see-other" => (
+                            "303 See Other",
+                            "text/plain",
+                            "Location: /echo\r\n".into(),
+                            vec![],
+                        ),
+                        "/accents" => (
+                            "200 OK",
+                            "text/plain",
+                            String::new(),
+                            "ééééé".as_bytes().to_vec(),
+                        ),
+                        "/cross" => (
+                            "302 Found",
+                            "text/plain",
+                            format!(
+                                "Location: http://localhost:{}/echo\r\n",
+                                socket.local_addr().unwrap().port()
+                            ),
+                            vec![],
+                        ),
+                        "/slow" => {
+                            tokio::time::sleep(Duration::from_secs(5)).await;
+                            ("200 OK", "text/plain", String::new(), b"late".to_vec())
+                        }
+                        _ => (
+                            "404 Not Found",
+                            "text/plain",
+                            String::new(),
+                            b"nope".to_vec(),
+                        ),
+                    };
                 let reply = format!(
                     "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n",
                     payload.len()
@@ -485,17 +486,17 @@ async fn a_redirect_to_another_site_is_not_followed_unless_asked() {
 }
 
 #[tokio::test]
-async fn a_client_that_follows_redirects_itself_is_refused() {
+async fn a_builder_cannot_turn_redirects_back_on() {
     let port = stub().await;
+    let builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::limited(10));
+    let client = tati::vended_tools::WebClient::from_builder(builder).unwrap();
+    // With no hops allowed, a client that followed by itself would still answer 200.
     let (text, error) = run(
-        http_request(reqwest::Client::new(), local().cross_origin_redirects(true)),
+        http_request(client, local().redirects(0)),
         json!({"url": url(port, "/hop1")}),
     )
     .await;
-    assert!(
-        error && text.contains("followed a redirect itself"),
-        "{text}"
-    );
+    assert!(error && text.contains("more than 0 redirects"), "{text}");
 }
 
 #[tokio::test]
@@ -528,4 +529,22 @@ async fn a_cut_character_is_dropped_not_replaced() {
     )
     .await;
     assert!(!text.contains('\u{fffd}'), "{text}");
+}
+
+#[tokio::test]
+async fn the_whole_result_stays_inside_the_budget() {
+    let port = stub().await;
+    let long = format!("/text?pad={}", "a".repeat(2000));
+    let (text, _) = run(
+        web_fetch(web_client(), local().output_chars(256)),
+        json!({"url": url(port, &long)}),
+    )
+    .await;
+    assert!(text.chars().count() <= 256, "{}", text.chars().count());
+    let (text, _) = run(
+        http_request(web_client(), local().output_chars(256)),
+        json!({"url": url(port, &format!("/cross?pad={}", "a".repeat(2000)))}),
+    )
+    .await;
+    assert!(text.chars().count() <= 256, "{}", text.chars().count());
 }

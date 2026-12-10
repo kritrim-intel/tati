@@ -1490,7 +1490,7 @@ impl Run {
         // Frozen like the usage: what an aborted tool writes from here on is refused.
         self.ctx.state = state.close();
         // Tools loaded by this batch are offered from the next model call.
-        crate::tool::promote_loaded(&mut self.ctx.state);
+        crate::tool::promote_loaded_map(&mut self.ctx.state);
         // What aborted tools reported before the cancel still happened.
         self.drain_progress(&mut progress, calls, &slots, immediate)
             .await?;

@@ -14,13 +14,13 @@ Agent::builder("researcher", model)
     .build()?;
 ```
 
-- The `reqwest::Client` is injected. Put secrets in its `default_headers`, not in model arguments.
+- The `WebClient` is injected (`web_client()`, or `WebClient::from_builder(reqwest::Client::builder()..)`, which turns redirects off). Put secrets in its `default_headers`, not in model arguments.
 - `WebLimits`: `response_bytes` (2 MiB), `output_chars` (16,000), `redirects` (5), `timeout` (30 s),
   `allow_private(bool)` (off), `allow_hosts([..])`.
 - Only http and https. Loopback, private, link-local (cloud metadata), CGNAT and `.local`,
   `.internal`, `.lan` names are refused unless `allow_private(true)`; the check is on the address,
   not the DNS answer. Use `allow_hosts` to pin sites.
-- Every redirect hop is rechecked. A redirect to another site is not followed (the result names the address) unless `cross_origin_redirects(true)`: the client's `default_headers` would go along. A client that follows redirects itself is refused after the fact.
+- Every redirect hop is rechecked. A redirect to another site is not followed (the result names the address) unless `cross_origin_redirects(true)`: the client's `default_headers` would go along.
 - `web_fetch`: HTML becomes markdown (scripts and styles dropped), other text as is; a long page
   ends with `use offset N to read on`; 4xx/5xx and non-text are error results; read-only.
 - `http_request`: any method; 404 is a normal result; destructive and open-world, so put

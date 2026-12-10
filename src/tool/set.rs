@@ -285,7 +285,7 @@ impl ToolSet {
         specs
     }
 
-    fn has_deferred(&self) -> bool {
+    pub(crate) fn has_deferred(&self) -> bool {
         self.entries.iter().any(|e| e.deferred)
     }
 

@@ -353,3 +353,40 @@ fn the_loader_name_is_reserved_in_every_spelling() {
         assert!(set.add(tool).is_err(), "{name}");
     }
 }
+
+#[tokio::test]
+async fn the_loader_can_be_a_stop_tool() {
+    let model = Arc::new(MockModel::new([
+        call("1", "load_tools", json!({"names": ["weather"]})),
+        Turn::text("never reached"),
+    ]));
+    let agent = Agent::builder("a", model)
+        .instructions("Be brief.")
+        .deferred_tool(weather())
+        .stop_at_tools(["load_tools"])
+        .build()
+        .unwrap();
+    let ran = agent.run("go", Context::new()).await.unwrap();
+    assert!(results(&ran)[0].0.starts_with("Loaded: weather"));
+}
+
+#[tokio::test]
+async fn a_caller_without_the_agent_loop_promotes_what_a_batch_loaded() {
+    let mut set = tati::tool::ToolSet::new();
+    set.add_deferred(weather()).unwrap();
+    let ctx = ToolContext::default();
+    let loaded = set
+        .execute(
+            &ToolCall::new("1", "load_tools", json!({"names": ["weather"]})),
+            &ctx,
+        )
+        .await;
+    assert!(!loaded.is_error, "{}", loaded.content);
+    let call = ToolCall::new("2", "weather", json!({"city": "Oslo"}));
+    // Not yet: the batch is still open.
+    assert!(set.execute(&call, &ctx).await.is_error);
+    tati::tool::promote_loaded(ctx.state());
+    // The guess above loaded it too; either way it now runs.
+    let ran = set.execute(&call, &ctx).await;
+    assert_eq!(ran.content, "Oslo: sunny");
+}

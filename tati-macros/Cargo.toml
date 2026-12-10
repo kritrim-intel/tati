@@ -5,6 +5,7 @@ edition = "2024"
 rust-version = "1.89"
 description = "Procedural macros for tati (#[tool]). Use them through the tati crate with the `macros` feature."
 license = "MIT"
+repository = "https://gitlab.com/kritrim-intelligence/core-libs/tati"
 keywords = ["ai", "agent", "macros"]
 categories = ["development-tools::procedural-macro-helpers"]
 
