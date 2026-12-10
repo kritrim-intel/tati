@@ -61,6 +61,23 @@ llama-server -hf ggml-org/Qwen3.5-4B-GGUF:Q4_K_M -c 32768 -np 1 --jinja
 llama-server -hf unsloth/Qwen3.5-9B-GGUF:UD-Q4_K_XL -c 32768 -np 1 --jinja
 ```
 
+Run the models the way the pins below did, with these flags added:
+
+```bash
+llama-server -hf unsloth/Qwen3.5-9B-GGUF:UD-Q4_K_XL -c 32768 -np 1 --jinja \
+  -ngl -1 --fit off --flash-attn on --no-context-shift --metrics \
+  --cache-type-k q8_0 --cache-type-v q8_0
+```
+
+- `-ngl -1 --fit off` puts the whole model on the GPU and stops the fitter from shrinking it.
+  This matters for the 9B on an 8 GB card: with the default fitter it generated 15.7 tokens/s;
+  fully on the GPU it generated 40.3, and the 4B is unchanged.
+- `--no-context-shift` fails a request that outgrows the 32,768 tokens (HTTP 400,
+  `exceed_context_size_error`) instead of silently dropping the oldest tokens.
+- `--cache-type-k q8_0 --cache-type-v q8_0` gave the same speed and 386 MiB less GPU memory for
+  the 9B (7225 MiB against 7611 MiB), leaving about 960 MiB free.
+- `--metrics` serves Prometheus counters at `/metrics`.
+
 | Model | Repository | Quantization |
 |---|---|---|
 | Qwen3.5 4B | `ggml-org/Qwen3.5-4B-GGUF` | `Q4_K_M` |
