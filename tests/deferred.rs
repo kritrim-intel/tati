@@ -239,3 +239,117 @@ async fn deferring_saves_schema_tokens() {
         "full {full} bytes, deferred {deferred} bytes"
     );
 }
+
+fn results(response: &tati::agent::AgentResponse) -> Vec<(String, bool)> {
+    response
+        .context
+        .messages
+        .iter()
+        .filter_map(|m| match m {
+            tati::message::Message::Tool {
+                content, is_error, ..
+            } => Some((content.clone(), *is_error)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_tool_is_not_run_in_the_reply_that_loads_it() {
+    let model = Arc::new(MockModel::new([
+        Turn::tool_calls(vec![
+            ToolCall::new("1", "load_tools", json!({"names": ["weather"]})),
+            ToolCall::new("2", "weather", json!({"city": "Oslo"})),
+        ]),
+        call("3", "weather", json!({"city": "Oslo"})),
+        Turn::text("done"),
+    ]));
+    let response = agent(model.clone())
+        .run("go", Context::new())
+        .await
+        .unwrap();
+    let results = results(&response);
+    assert!(results[0].0.starts_with("Loaded"), "{:?}", results[0]);
+    assert!(
+        results[1].1 && results[1].0.contains("was not loaded"),
+        "the model had not seen the schema: {:?}",
+        results[1]
+    );
+    assert_eq!(results[2], ("Oslo: sunny".to_owned(), false));
+    // Offered with its schema from the next request on.
+    assert_eq!(tool_names(&model.requests()[1]), ["weather", "load_tools"]);
+}
+
+#[tokio::test]
+async fn a_guess_with_wrong_arguments_still_loads_the_tool() {
+    let model = Arc::new(MockModel::new([
+        call("1", "weather", json!({})),
+        call("2", "weather", json!({"city": "Oslo"})),
+        Turn::text("done"),
+    ]));
+    let response = agent(model.clone())
+        .run("go", Context::new())
+        .await
+        .unwrap();
+    let results = results(&response);
+    assert!(
+        results[0].1 && results[0].0.contains("was not loaded"),
+        "{:?}",
+        results[0]
+    );
+    assert_eq!(results[1], ("Oslo: sunny".to_owned(), false));
+}
+
+#[tokio::test]
+async fn the_loader_follows_the_tools_the_agent_has_now() {
+    let model = Arc::new(MockModel::new([
+        call("1", "load_tools", json!({"names": ["late"]})),
+        Turn::text("done"),
+    ]));
+    // No deferred tool at build time, so no loader.
+    let plain = Agent::builder("a", model.clone())
+        .instructions("Be brief.")
+        .build()
+        .unwrap();
+    plain.tools().add_tool(weather()).unwrap();
+    let ran = plain.run("go", Context::new()).await.unwrap();
+    assert_eq!(tool_names(&model.requests()[0]), ["weather"]);
+    assert!(results(&ran)[0].1);
+
+    // A deferred tool added later is loadable.
+    let model = Arc::new(MockModel::new([
+        call("1", "load_tools", json!({"names": ["late"]})),
+        Turn::text("done"),
+    ]));
+    let agent = agent(model.clone());
+    agent
+        .tools()
+        .update(|set| {
+            set.add_deferred(FunctionTool::new(
+                "late",
+                "Added after the build.",
+                |_: City, _: ToolContext| async move {
+                    Ok::<_, tati::tool::ToolError>(ToolOutput::new("x"))
+                },
+            ))
+            .map(|_| ())
+        })
+        .unwrap();
+    let ran = agent.run("go", Context::new()).await.unwrap();
+    assert!(
+        results(&ran)[0].0.starts_with("Loaded: late"),
+        "{:?}",
+        results(&ran)
+    );
+}
+
+#[test]
+fn the_loader_name_is_reserved_in_every_spelling() {
+    let mut set = tati::tool::ToolSet::new();
+    for name in ["load_tools", "Load_Tools", "load-tools"] {
+        let tool = FunctionTool::new(name, "x", |_: City, _: ToolContext| async move {
+            Ok::<_, tati::tool::ToolError>(ToolOutput::new("x"))
+        });
+        assert!(set.add(tool).is_err(), "{name}");
+    }
+}

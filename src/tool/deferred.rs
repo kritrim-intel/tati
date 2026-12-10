@@ -17,6 +17,11 @@ use super::{FunctionTool, ToolAnnotations, ToolContext, ToolError, ToolOutput};
 /// The key in `Context::state` holding the names of the deferred tools loaded so far.
 pub const DEFERRED_STATE_KEY: &str = "deferred_tools";
 
+/// The key holding names loaded during the current batch of tool calls. They join the loaded
+/// ones when the batch is done, so a tool is never run in the reply that loads it: the model
+/// has not seen its schema yet.
+const PENDING_STATE_KEY: &str = "deferred_tools_pending";
+
 /// The name of the tool that loads deferred tools.
 pub const LOAD_TOOLS: &str = "load_tools";
 
@@ -37,10 +42,10 @@ pub(crate) fn loaded(state: &Map<String, Value>) -> HashSet<String> {
         .unwrap_or_default()
 }
 
-/// Mark `names` as loaded in the run's tool state.
+/// Mark `names` as loaded from the next model call on.
 pub(crate) fn mark_loaded<'a>(ctx: &ToolContext, names: impl IntoIterator<Item = &'a str>) {
     let names: Vec<&str> = names.into_iter().collect();
-    ctx.state().update(DEFERRED_STATE_KEY, |current| {
+    ctx.state().update(PENDING_STATE_KEY, |current| {
         let mut all: Vec<Value> = current
             .and_then(|v| v.as_array().cloned())
             .unwrap_or_default();
@@ -53,7 +58,24 @@ pub(crate) fn mark_loaded<'a>(ctx: &ToolContext, names: impl IntoIterator<Item =
     });
 }
 
-/// Whether the tool state says `name` is loaded.
+/// Move the names loaded during a batch of calls into the loaded ones.
+pub(crate) fn promote(state: &mut Map<String, Value>) {
+    let Some(Value::Array(pending)) = state.remove(PENDING_STATE_KEY) else {
+        return;
+    };
+    let mut all = match state.remove(DEFERRED_STATE_KEY) {
+        Some(Value::Array(names)) => names,
+        _ => Vec::new(),
+    };
+    for name in pending {
+        if !all.contains(&name) {
+            all.push(name);
+        }
+    }
+    state.insert(DEFERRED_STATE_KEY.to_owned(), Value::Array(all));
+}
+
+/// Whether `name` is loaded: offered to the model with its schema.
 pub(crate) fn is_loaded(ctx: &ToolContext, name: &str) -> bool {
     ctx.state()
         .get(DEFERRED_STATE_KEY)
@@ -83,6 +105,11 @@ pub(crate) fn listing(unloaded: &[(String, String)]) -> String {
 struct LoadArgs {
     /// Names of the tools to load.
     names: Vec<String>,
+}
+
+/// Whether `name` is a spelling of the loader's name that dispatch accepts.
+pub(crate) fn is_loader_name(name: &str) -> bool {
+    name.replace('-', "_").eq_ignore_ascii_case(LOAD_TOOLS)
 }
 
 /// `load_tools`, over the deferred tools named in `known`.

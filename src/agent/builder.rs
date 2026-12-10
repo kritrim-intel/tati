@@ -292,12 +292,7 @@ impl AgentBuilder {
         if let Some(e) = self.tool_error {
             return Err(e.into());
         }
-        // The tool that loads the deferred ones exists exactly when there are some.
-        let mut tools = self.tools;
-        let deferred = tools.deferred_names();
-        if !deferred.is_empty() {
-            tools.add(crate::tool::load_tools(deferred))?;
-        }
+        let tools = self.tools;
         if let Some(unknown) = self.stop_at_tools.iter().find(|n| !tools.contains(n)) {
             return Err(AgentBuildError::UnknownStopTool(unknown.clone()));
         }

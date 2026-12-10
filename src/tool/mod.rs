@@ -31,7 +31,9 @@ use tokio_util::sync::CancellationToken;
 
 pub use annotations::ToolAnnotations;
 pub use deferred::{DEFERRED_STATE_KEY, LOAD_TOOLS};
-pub(crate) use deferred::{listing as deferred_listing, load_tools, loaded as loaded_tools};
+pub(crate) use deferred::{
+    listing as deferred_listing, loaded as loaded_tools, promote as promote_loaded,
+};
 pub use function::FunctionTool;
 pub(crate) use interrupt::{CallLink, Raised};
 pub(crate) use schema::{normalize_output_schema, schema_for_output};

@@ -21,8 +21,9 @@ machine.
 
 ## What the model sees
 
-The instructions get a short block, and `load_tools` is added to the tool list when the agent
-has at least one deferred tool:
+The instructions get a short block, and `load_tools` is added to the tool list while the agent
+has at least one deferred tool (it belongs to the tool list, so tools added or removed later
+through `Agent::tools()` are loadable at once):
 
 ```text
 More tools exist but are not loaded. To use one, first call `load_tools` with its name; its
@@ -34,7 +35,9 @@ Not loaded:
 
 Only the first line of each description is listed, cut at 100 characters. After
 `load_tools({"names": ["get_weather"]})` the tool is offered with its full schema and leaves
-the list. Loading a name that is not deferred is an error, and nothing is loaded in that call.
+the list. A tool loaded in a reply is offered from the next model call: a call to it in the
+same reply does not run, because the model has not seen its schema. Loading a name that is not
+deferred is an error, and nothing is loaded in that call.
 
 A model that calls an unloaded tool anyway (it knows the name from the list) is not guessed at:
 the call does not run, the tool is loaded, and the error result carries the schema so the next
@@ -84,4 +87,5 @@ five tools, leave them all in full.
   is too vague, or the instructions do not say when tools are useful.
 - *A tool is offered in full from the start*: the context already has it loaded, from an earlier
   run. Start from `Context::new()` to reset.
-- *`load_tools` is missing*: it is added at `build()` and only when something is deferred.
+- *`load_tools` is missing*: it is offered only while something is deferred. The name is
+  reserved: no tool may be called `load_tools`, `Load_Tools` or `load-tools`.

@@ -711,7 +711,9 @@ impl Run {
             }
 
             if self.config.tool_repair.max_attempts() > 0
-                && let Err(problem) = self.tools.check_batch(&calls)
+                && let Err(problem) = self
+                    .tools
+                    .check_batch(&calls, &loaded_tools(&self.ctx.state))
             {
                 let rejected = rejected_reply(message, &calls);
                 if self.can_repair(iteration) {
@@ -1487,6 +1489,8 @@ impl Run {
         self.ctx.usage += spent;
         // Frozen like the usage: what an aborted tool writes from here on is refused.
         self.ctx.state = state.close();
+        // Tools loaded by this batch are offered from the next model call.
+        crate::tool::promote_loaded(&mut self.ctx.state);
         // What aborted tools reported before the cancel still happened.
         self.drain_progress(&mut progress, calls, &slots, immediate)
             .await?;

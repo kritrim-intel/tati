@@ -150,6 +150,10 @@ impl ToolSet {
         if self.index.contains_key(&name) {
             return Err(ToolSetError::Duplicate(name));
         }
+        // The name `load_tools` belongs to the set, in any spelling dispatch accepts.
+        if super::deferred::is_loader_name(&name) {
+            return Err(ToolSetError::Duplicate(name));
+        }
         let underscored = name.replace('-', "_");
         if let Some(existing) = self.names().find(|n| n.replace('-', "_") == underscored) {
             let existing = existing.to_owned();
@@ -265,13 +269,32 @@ impl ToolSet {
     }
 
     /// The specs to offer when the tools named in `loaded` are the deferred ones already
-    /// loaded: every tool that is not deferred, and those that are loaded.
+    /// loaded: every tool that is not deferred, and those that are loaded. When any tool is
+    /// deferred, `load_tools` comes last. It belongs to the set, so it always matches the tools
+    /// the set has now.
     pub fn specs_loaded(&self, loaded: &std::collections::HashSet<String>) -> Vec<ToolSpec> {
-        self.entries
+        let mut specs: Vec<ToolSpec> = self
+            .entries
             .iter()
             .filter(|e| !e.deferred || loaded.contains(&e.spec.name))
             .map(|e| e.spec.clone())
-            .collect()
+            .collect();
+        if self.has_deferred() {
+            specs.push(super::deferred::load_tools(Vec::new()).spec());
+        }
+        specs
+    }
+
+    fn has_deferred(&self) -> bool {
+        self.entries.iter().any(|e| e.deferred)
+    }
+
+    /// `load_tools` for a call that names it, when there are deferred tools to load.
+    fn loader(&self, call: &ToolCall) -> Option<crate::tool::FunctionTool> {
+        (self.position(&call.name).is_none()
+            && super::deferred::is_loader_name(&call.name)
+            && self.has_deferred())
+        .then(|| super::deferred::load_tools(self.deferred_names()))
     }
 
     /// `(name, description)` of the deferred tools not in `loaded`.
@@ -296,10 +319,14 @@ impl ToolSet {
     /// registered tool and its arguments must match the tool's schema. All problems are
     /// reported together, one per call, so the model can fix them in one go. The agent loop
     /// uses this to reject a batch before dispatching anything.
-    pub(crate) fn check_batch(&self, calls: &[ToolCall]) -> Result<(), String> {
+    pub(crate) fn check_batch(
+        &self,
+        calls: &[ToolCall],
+        loaded: &std::collections::HashSet<String>,
+    ) -> Result<(), String> {
         let problems: Vec<String> = calls
             .iter()
-            .filter_map(|call| self.check(call).err())
+            .filter_map(|call| self.check(call, |name| loaded.contains(name)).err())
             .collect();
         if problems.is_empty() {
             Ok(())
@@ -309,24 +336,38 @@ impl ToolSet {
     }
 
     /// The tool and normalized arguments for a call, or what is wrong with it. Null
-    /// arguments (some models send them for a no-argument tool) are treated as `{}`.
-    fn check(&self, call: &ToolCall) -> Result<(&Entry, Value), String> {
-        let Some(i) = self.position(&call.name) else {
-            return Err(format!("unknown tool `{}`", call.name));
-        };
-        let entry = &self.entries[i];
+    /// arguments (some models send them for a no-argument tool) are treated as `{}`. A
+    /// deferred tool that is not loaded is not checked against its schema, which the model has
+    /// not seen: calling it loads it (see [`execute`](ToolSet::execute)).
+    fn check(
+        &self,
+        call: &ToolCall,
+        is_loaded: impl Fn(&str) -> bool,
+    ) -> Result<(Option<&Entry>, Value), String> {
         let args = if call.arguments.is_null() {
             Value::Object(Map::new())
         } else {
             call.arguments.clone()
         };
+        let Some(i) = self.position(&call.name) else {
+            if let Some(loader) = self.loader(call) {
+                validate_args(&loader.spec().parameters, &args)
+                    .map_err(|e| format!("invalid arguments for `{}`: {e}", call.name))?;
+                return Ok((None, args));
+            }
+            return Err(format!("unknown tool `{}`", call.name));
+        };
+        let entry = &self.entries[i];
+        if entry.deferred && !is_loaded(&entry.spec.name) {
+            return Ok((Some(entry), args));
+        }
         validate_args(&entry.spec.parameters, &args)
             .map_err(|e| format!("invalid arguments for `{}`: {e}", call.name))?;
         entry
             .tool
             .check_args(&args)
             .map_err(|e| format!("invalid arguments for `{}`: {e}", call.name))?;
-        Ok((entry, args))
+        Ok((Some(entry), args))
     }
 
     /// The `(max_depth, max_turns)` of the delegation tree any tool here starts, if one does.
@@ -343,7 +384,7 @@ impl ToolSet {
     /// arguments (some models send them for a no-argument tool) are treated as `{}`.
     /// Approval is not enforced here; the agent loop checks [`ToolSet::approval`] first.
     pub async fn execute(&self, call: &ToolCall, ctx: &ToolContext) -> ToolOutput {
-        let (entry, args) = match self.check(call) {
+        let (entry, args) = match self.check(call, |name| super::deferred::is_loaded(ctx, name)) {
             Ok(checked) => checked,
             Err(problem) => {
                 let mut output = ToolOutput::error(format!("Error: {problem}"));
@@ -357,8 +398,16 @@ impl ToolSet {
                 return output;
             }
         };
+        let Some(entry) = entry else {
+            let loader = super::deferred::load_tools(self.deferred_names());
+            return match loader.call(args, ctx).await {
+                Ok(output) => output,
+                Err(e) => e.into_output(),
+            };
+        };
         // A deferred tool the model never loaded is not run on a guess: it is loaded now, and
-        // the model gets its schema to call again with the right arguments.
+        // the model gets its schema to call again with the right arguments. A tool loaded in
+        // this same reply is not run either: the model has not seen its schema yet.
         if entry.deferred && !super::deferred::is_loaded(ctx, &entry.spec.name) {
             super::deferred::mark_loaded(ctx, [entry.spec.name.as_str()]);
             return ToolOutput::error(format!(
@@ -610,18 +659,24 @@ mod tests {
     fn check_batch_reports_every_bad_call_and_accepts_a_clean_batch() {
         let set = set();
         assert_eq!(
-            set.check_batch(&[
-                call("add", json!({"a": 1, "b": 2})),
-                call("fussy", Value::Null)
-            ]),
+            set.check_batch(
+                &[
+                    call("add", json!({"a": 1, "b": 2})),
+                    call("fussy", Value::Null)
+                ],
+                &Default::default()
+            ),
             Ok(())
         );
         let problems = set
-            .check_batch(&[
-                call("add", json!({"a": 1, "b": 2})),
-                call("nope", json!({})),
-                call("add", json!({"a": 1})),
-            ])
+            .check_batch(
+                &[
+                    call("add", json!({"a": 1, "b": 2})),
+                    call("nope", json!({})),
+                    call("add", json!({"a": 1})),
+                ],
+                &Default::default(),
+            )
             .unwrap_err();
         assert!(problems.contains("unknown tool `nope`"), "{problems}");
         assert!(

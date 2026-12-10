@@ -11,7 +11,7 @@ Agent::builder("helper", model)
     .build()?;
 ```
 
-- `build()` adds `load_tools({"names": [..]})` when any tool is deferred. Unknown or non-deferred
+- The tool list offers `load_tools({"names": [..]})` while any tool is deferred (the name is reserved, in any spelling). A tool loaded in a reply is usable from the next model call, not in the same reply. Unknown or non-deferred
   names are an error and load nothing.
 - The instructions gain a "Not loaded:" list (name and first line, 100 characters).
 - Calling an unloaded tool does not run it: it is loaded and the error carries its schema.
