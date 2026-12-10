@@ -49,7 +49,9 @@ Failures left: one wrong tool call (`llama-server`) and three delegation runs la
 ## Get the models
 
 Let `llama-server` fetch each model into llama.cpp's default cache; name no directory and set
-no `LLAMA_CACHE`. Both start with 32,768 tokens in one slot (`/props` shows `n_ctx` 32768 and
+no `LLAMA_CACHE`. Current builds (checked on `b12993`) use the Hugging Face cache,
+`~/.cache/huggingface/hub`, shared with the Hugging Face tools; `LLAMA_CACHE` or `HF_HUB_CACHE`
+override it. Older builds used `~/.cache/llama.cpp`. Both start with 32,768 tokens in one slot (`/props` shows `n_ctx` 32768 and
 one slot), and a second start finds the file in the cache without downloading it again.
 
 ```bash
