@@ -46,6 +46,25 @@ call. It is the model's output, not a parsing fault, and it happens on both back
 Failures left: one wrong tool call (`llama-server`) and three delegation runs labelled
 `missed specialist`, not inspected. The 4B cells were not re-run with thinking off.
 
+## Get the models
+
+Let `llama-server` fetch each model into llama.cpp's default cache; name no directory and set
+no `LLAMA_CACHE`. Both start with 32,768 tokens in one slot (`/props` shows `n_ctx` 32768 and
+one slot), and a second start finds the file in the cache without downloading it again.
+
+```bash
+llama-server -hf ggml-org/Qwen3.5-4B-GGUF:Q4_K_M -c 32768 -np 1 --jinja
+llama-server -hf unsloth/Qwen3.5-9B-GGUF:UD-Q4_K_XL -c 32768 -np 1 --jinja
+```
+
+| Model | Repository | Quantization |
+|---|---|---|
+| Qwen3.5 4B | `ggml-org/Qwen3.5-4B-GGUF` | `Q4_K_M` |
+| Qwen3.5 9B | `unsloth/Qwen3.5-9B-GGUF` | `UD-Q4_K_XL` |
+
+The quantizations differ (the unsloth 9B is a dynamic quant), as the next section notes. The
+file `-hf` fetches for the 4B has the SHA-256 pinned below.
+
 ## Pins
 
 - GPU: RTX 4060 Laptop, 8188 MiB, driver 595.112.07. Every model ran fully on the GPU.
