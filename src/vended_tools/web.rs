@@ -2,7 +2,8 @@
 //!
 //! Redirects are followed here, one hop at a time, so each hop is checked against the same
 //! rules as the first request and the count is bounded. Use a client that does not follow
-//! redirects itself ([`web_client`] is one).
+//! redirects itself ([`web_client`] is one); a client that did is noticed and refused after
+//! the fact. A redirect to another site is not followed unless the limits say so.
 
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -31,6 +32,9 @@ pub struct WebLimits {
     pub allow_private: bool,
     /// When set, only these hosts (and their subdomains) may be fetched.
     pub allow_hosts: Option<Vec<String>>,
+    /// Whether a redirect to another site is followed. Off by default: the model gets the new
+    /// address and asks for it itself.
+    pub cross_origin_redirects: bool,
 }
 
 impl Default for WebLimits {
@@ -42,6 +46,7 @@ impl Default for WebLimits {
             timeout: Duration::from_secs(30),
             allow_private: false,
             allow_hosts: None,
+            cross_origin_redirects: false,
         }
     }
 }
@@ -59,10 +64,23 @@ impl WebLimits {
         self
     }
 
-    /// Set the most characters in one result.
+    /// Set the most characters in one result, the address and notes included. Values under 256
+    /// are raised to 256, so a result always has room for its notes.
     #[must_use]
     pub fn output_chars(mut self, chars: usize) -> Self {
-        self.output_chars = chars;
+        self.output_chars = chars.max(256);
+        self
+    }
+
+    /// Follow redirects to another site (another scheme, host or port). Off by default.
+    ///
+    /// The client's `default_headers` go with every request it sends, so a followed redirect
+    /// sends them to the new site as well. Turn this on only when the client carries no
+    /// secrets, or when [`allow_hosts`](Self::allow_hosts) lists only sites that may see them.
+    /// A redirect that would resend a request body to another site is never followed.
+    #[must_use]
+    pub fn cross_origin_redirects(mut self, follow: bool) -> Self {
+        self.cross_origin_redirects = follow;
         self
     }
 
@@ -183,7 +201,7 @@ pub fn web_client() -> Client {
         .user_agent(concat!("tati/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(10))
         .build()
-        .unwrap_or_default()
+        .expect("the HTTP client could not start (TLS backend)")
 }
 
 /// A response, read up to the limit.
@@ -194,6 +212,8 @@ struct Fetched {
     /// More body was there than was read.
     cut: bool,
     url: Url,
+    /// A redirect to another site that was not followed.
+    refused: Option<Url>,
 }
 
 impl Fetched {
@@ -235,80 +255,15 @@ struct Request {
     body: Option<String>,
 }
 
-/// Send `request`, following redirects by hand, and read the body up to the limit.
-async fn fetch(
-    client: &Client,
+/// How many pages may be converted at once: the work cannot be cancelled once started.
+static CONVERTING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+
+/// Run `work` under the one deadline and the run's cancellation.
+async fn guarded<T>(
     limits: &WebLimits,
-    mut request: Request,
     ctx: &ToolContext,
-) -> Result<Fetched, ToolError> {
-    let work = async {
-        let mut hops = 0;
-        loop {
-            limits.check(&request.url)?;
-            let mut builder = client.request(request.method.clone(), request.url.clone());
-            for (name, value) in &request.headers {
-                builder = builder.header(name, value);
-            }
-            if let Some(body) = &request.body {
-                builder = builder.body(body.clone());
-            }
-            let mut response = builder
-                .send()
-                .await
-                .map_err(|e| ToolError::msg(format!("request failed: {}", describe(&e))))?;
-            let status = response.status();
-            if status.is_redirection()
-                && let Some(next) = response.headers().get(LOCATION)
-            {
-                if hops >= limits.redirects {
-                    return Err(ToolError::msg(format!(
-                        "more than {} redirects",
-                        limits.redirects
-                    )));
-                }
-                hops += 1;
-                let next = next
-                    .to_str()
-                    .ok()
-                    .and_then(|l| request.url.join(l).ok())
-                    .ok_or_else(|| ToolError::msg("the redirect has no usable address"))?;
-                if next.origin() != request.url.origin() {
-                    // Headers the model set are for the server it named.
-                    request.headers.clear();
-                }
-                if status == StatusCode::SEE_OTHER
-                    || (matches!(status.as_u16(), 301 | 302) && request.method == Method::POST)
-                {
-                    request.method = Method::GET;
-                    request.body = None;
-                }
-                request.url = next;
-                continue;
-            }
-            let headers = response.headers().clone();
-            let mut body = Vec::new();
-            let mut cut = false;
-            while let Some(chunk) = response.chunk().await.map_err(|e| {
-                ToolError::msg(format!("reading the response failed: {}", describe(&e)))
-            })? {
-                let room = limits.response_bytes.saturating_sub(body.len());
-                if chunk.len() > room {
-                    body.extend_from_slice(&chunk[..room]);
-                    cut = true;
-                    break;
-                }
-                body.extend_from_slice(&chunk);
-            }
-            return Ok(Fetched {
-                status,
-                headers,
-                body,
-                cut,
-                url: request.url.clone(),
-            });
-        }
-    };
+    work: impl Future<Output = Result<T, ToolError>>,
+) -> Result<T, ToolError> {
     tokio::select! {
         () = ctx.cancellation.cancelled() => Err(ToolError::msg("cancelled")),
         result = tokio::time::timeout(limits.timeout, work) => result.unwrap_or_else(|_| {
@@ -317,6 +272,137 @@ async fn fetch(
                 limits.timeout.as_secs()
             )))
         }),
+    }
+}
+
+/// Send `request`, following redirects by hand, and read the body up to the limit.
+async fn fetch(
+    client: &Client,
+    limits: &WebLimits,
+    request: Request,
+    ctx: &ToolContext,
+) -> Result<Fetched, ToolError> {
+    guarded(limits, ctx, fetch_hops(client, limits, request)).await
+}
+
+/// The same site for the purpose of sending a secret: the same origin, or the same host
+/// moving from http to https.
+fn same_site(from: &Url, to: &Url) -> bool {
+    from.origin() == to.origin()
+        || (from.scheme() == "http"
+            && to.scheme() == "https"
+            && from.host_str() == to.host_str()
+            && from.port_or_known_default() == Some(80)
+            && to.port_or_known_default() == Some(443))
+}
+
+async fn fetch_hops(
+    client: &Client,
+    limits: &WebLimits,
+    mut request: Request,
+) -> Result<Fetched, ToolError> {
+    let mut hops = 0;
+    loop {
+        limits.check(&request.url)?;
+        let mut builder = client.request(request.method.clone(), request.url.clone());
+        for (name, value) in &request.headers {
+            builder = builder.header(name, value);
+        }
+        if let Some(body) = &request.body {
+            builder = builder.body(body.clone());
+        }
+        let mut response = builder
+            .send()
+            .await
+            .map_err(|e| ToolError::msg(format!("request failed: {}", describe(&e))))?;
+        if response.url() != &request.url {
+            return Err(ToolError::msg(
+                "the HTTP client followed a redirect itself, so it was not checked; use \
+                 `web_client()` or a client with redirects off",
+            ));
+        }
+        let status = response.status();
+        let followable = matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308);
+        if followable && let Some(next) = response.headers().get(LOCATION) {
+            let next = next
+                .to_str()
+                .ok()
+                .and_then(|l| request.url.join(l).ok())
+                .ok_or_else(|| ToolError::msg("the redirect has no usable address"))?;
+            limits.check(&next)?;
+            let rewrite = status == StatusCode::SEE_OTHER
+                || (matches!(status.as_u16(), 301 | 302) && request.method == Method::POST);
+            let replays_body = !rewrite && request.body.is_some();
+            let crosses = !same_site(&request.url, &next);
+            if crosses && (!limits.cross_origin_redirects || replays_body) {
+                let headers = response.headers().clone();
+                return Ok(Fetched {
+                    status,
+                    headers,
+                    body: Vec::new(),
+                    cut: false,
+                    url: request.url.clone(),
+                    refused: Some(next),
+                });
+            }
+            if hops >= limits.redirects {
+                return Err(ToolError::msg(format!(
+                    "more than {} redirects",
+                    limits.redirects
+                )));
+            }
+            hops += 1;
+            if crosses {
+                // Headers the model set are for the server it named.
+                request.headers.clear();
+            }
+            if rewrite {
+                if request.method != Method::HEAD {
+                    request.method = Method::GET;
+                }
+                if request.body.take().is_some() {
+                    request.headers.retain(|(name, _)| {
+                        !matches!(
+                            name.as_str(),
+                            "content-type" | "content-encoding" | "content-language"
+                        )
+                    });
+                }
+            }
+            request.url = next;
+            continue;
+        }
+        let headers = response.headers().clone();
+        let mut body = Vec::new();
+        let mut cut = false;
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|e| ToolError::msg(format!("reading the response failed: {}", describe(&e))))?
+        {
+            let room = limits.response_bytes.saturating_sub(body.len());
+            if chunk.len() > room {
+                body.extend_from_slice(&chunk[..room]);
+                cut = true;
+                break;
+            }
+            body.extend_from_slice(&chunk);
+        }
+        if cut
+            && let Err(e) = std::str::from_utf8(&body)
+            && e.error_len().is_none()
+        {
+            // The cut split a character: drop its first bytes rather than show `\u{fffd}`.
+            body.truncate(e.valid_up_to());
+        }
+        return Ok(Fetched {
+            status,
+            headers,
+            body,
+            cut,
+            url: request.url.clone(),
+            refused: None,
+        });
     }
 }
 
@@ -435,31 +521,52 @@ pub fn http_request(client: Client, limits: WebLimits) -> FunctionTool {
     .with_annotations(ToolAnnotations::new().destructive(true).open_world(true))
 }
 
+/// `to_string` of a header value, cut so one long value cannot use the whole budget.
+fn shown_value(value: &str) -> String {
+    cap_chars(value, 200)
+}
+
+fn redirect_note(next: &Url) -> String {
+    format!(
+        "[redirected to {next}, which is another site, so it was not followed; ask for that \
+         address to follow it]"
+    )
+}
+
 fn render(got: &Fetched, head: bool, limits: &WebLimits) -> String {
     let reason = got.status.canonical_reason().unwrap_or("");
     let mut out = format!("HTTP {} {reason}\n", got.status.as_u16());
     for name in SHOWN_HEADERS {
         if let Some(value) = got.headers.get(name).and_then(|v| v.to_str().ok()) {
-            out.push_str(&format!("{name}: {value}\n"));
+            out.push_str(&format!("{name}: {}\n", shown_value(value)));
         }
+    }
+    if let Some(next) = &got.refused {
+        out.push_str(&redirect_note(next));
+        return out;
     }
     if head || got.body.is_empty() {
         return out;
     }
     out.push('\n');
     if got.is_text() {
-        let body = cap_chars(&got.text(), limits.output_chars.saturating_sub(out.len()));
-        out.push_str(&body);
-        if got.cut {
-            out.push_str(&format!(
+        let notice = if got.cut {
+            format!(
                 "\n[the response is larger than {} bytes; the rest was not read]",
                 limits.response_bytes
-            ));
-        }
+            )
+        } else {
+            String::new()
+        };
+        let room = limits
+            .output_chars
+            .saturating_sub(out.chars().count() + notice.chars().count());
+        out.push_str(&cap_chars(&got.text(), room));
+        out.push_str(&notice);
     } else {
         out.push_str(&format!(
             "[{} body, {}{} bytes, not shown as text]",
-            got.content_type(),
+            shown_value(&got.content_type()),
             if got.cut { "more than " } else { "" },
             got.body.len()
         ));
@@ -491,34 +598,43 @@ pub fn web_fetch(client: Client, limits: WebLimits) -> FunctionTool {
                     headers: Vec::new(),
                     body: None,
                 };
-                let got = fetch(&client, &limits, request, &ctx).await?;
-                if !got.status.is_success() {
-                    return Ok(ToolOutput::error(format!(
-                        "Error: the server answered HTTP {}",
-                        got.status.as_u16()
-                    )));
-                }
-                if !got.is_text() {
-                    return Ok(ToolOutput::error(format!(
-                        "Error: the page is `{}`, not text",
-                        got.content_type()
-                    )));
-                }
-                let text = got.text();
-                let kind = got.content_type();
-                let page = if kind.contains("html") || looks_like_html(&text) {
-                    to_markdown(text).await?
-                } else {
-                    text
+                let work = async {
+                    let got = fetch_hops(&client, &limits, request).await?;
+                    if let Some(next) = &got.refused {
+                        return Ok(ToolOutput::error(format!("Error: {}", redirect_note(next))));
+                    }
+                    if !got.status.is_success() {
+                        return Ok(ToolOutput::error(format!(
+                            "Error: the server answered HTTP {}",
+                            got.status.as_u16()
+                        )));
+                    }
+                    if !got.is_text() {
+                        return Ok(ToolOutput::error(format!(
+                            "Error: the page is `{}`, not text",
+                            shown_value(&got.content_type())
+                        )));
+                    }
+                    let text = got.text();
+                    let kind = got.content_type();
+                    let page = if kind.contains("html") || looks_like_html(&text) {
+                        to_markdown(text).await?
+                    } else {
+                        text
+                    };
+                    // The address and the notes share the budget with the text.
+                    let notes = got.url.as_str().chars().count() + 200;
+                    let width = limits.output_chars.saturating_sub(notes).max(1);
+                    let mut out = window(&page, args.offset.unwrap_or(0), width);
+                    if got.cut {
+                        out.push_str(&format!(
+                            "\n[the page is larger than {} bytes; the rest was not read]",
+                            limits.response_bytes
+                        ));
+                    }
+                    Ok(ToolOutput::new(format!("{}\n\n{out}", got.url)))
                 };
-                let mut out = window(&page, args.offset.unwrap_or(0), limits.output_chars);
-                if got.cut {
-                    out.push_str(&format!(
-                        "\n[the page is larger than {} bytes; the rest was not read]",
-                        limits.response_bytes
-                    ));
-                }
-                Ok(ToolOutput::new(format!("{}\n\n{out}", got.url)))
+                guarded(&limits, &ctx, work).await
             }
         },
     )
@@ -534,7 +650,13 @@ fn looks_like_html(text: &str) -> bool {
 
 /// HTML to markdown, off the async threads: parsing a large page takes a while.
 async fn to_markdown(html: String) -> Result<String, ToolError> {
+    let permit = CONVERTING
+        .acquire()
+        .await
+        .map_err(|_| ToolError::msg("the page could not be converted"))?;
     tokio::task::spawn_blocking(move || {
+        // Held until the work ends, even when the caller stopped waiting.
+        let _permit = permit;
         htmd::HtmlToMarkdown::builder()
             .skip_tags(vec![
                 "script", "style", "noscript", "svg", "iframe", "template",

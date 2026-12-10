@@ -129,6 +129,18 @@ async fn stub() -> u16 {
                         "Location: file:///etc/passwd\r\n".into(),
                         vec![],
                     ),
+                    "/see-other" => (
+                        "303 See Other",
+                        "text/plain",
+                        "Location: /echo\r\n".into(),
+                        vec![],
+                    ),
+                    "/accents" => (
+                        "200 OK",
+                        "text/plain",
+                        String::new(),
+                        "ééééé".as_bytes().to_vec(),
+                    ),
                     "/cross" => (
                         "302 Found",
                         "text/plain",
@@ -286,7 +298,13 @@ async fn a_long_page_is_read_in_windows() {
         json!({"url": url(port, "/big")}),
     )
     .await;
-    assert!(first.contains("use offset 1000 to read on"), "{first}");
+    // The address and the notes share the 1000 characters with the text.
+    let end = 1000 - (url(port, "/big").len() + 200);
+    assert!(
+        first.contains(&format!("use offset {end} to read on")),
+        "{first}"
+    );
+    assert!(first.chars().count() <= 1000, "{}", first.chars().count());
     let (last, _) = run(
         web_fetch(web_client(), limits.clone()),
         json!({"url": url(port, "/big"), "offset": 4500}),
@@ -370,7 +388,7 @@ async fn a_redirect_is_checked_like_the_first_request() {
 
     // The hop to another host drops the model's headers.
     let (text, _) = run(
-        http_request(web_client(), local()),
+        http_request(web_client(), local().cross_origin_redirects(true)),
         json!({"url": url(port, "/cross"), "headers": {"X-Test": "secret"}}),
     )
     .await;
@@ -378,7 +396,12 @@ async fn a_redirect_is_checked_like_the_first_request() {
 
     // And the hop is held to the allowed hosts.
     let (text, error) = run(
-        http_request(web_client(), local().allow_hosts(["127.0.0.1"])),
+        http_request(
+            web_client(),
+            local()
+                .allow_hosts(["127.0.0.1"])
+                .cross_origin_redirects(true),
+        ),
         json!({"url": url(port, "/cross")}),
     )
     .await;
@@ -440,4 +463,69 @@ async fn a_slow_server_times_out_and_cancelling_stops_the_request() {
     }
     assert!(waiting.await.is_err());
     assert!(started.elapsed() < Duration::from_secs(2));
+}
+
+#[tokio::test]
+async fn a_redirect_to_another_site_is_not_followed_unless_asked() {
+    let port = stub().await;
+    // The stub's `/cross` goes from 127.0.0.1 to localhost: another origin.
+    let (text, error) = run(
+        http_request(web_client(), local()),
+        json!({"url": url(port, "/cross")}),
+    )
+    .await;
+    assert!(!error && text.contains("was not followed"), "{text}");
+    assert!(text.contains("HTTP 302"), "{text}");
+    let (text, error) = run(
+        web_fetch(web_client(), local()),
+        json!({"url": url(port, "/cross")}),
+    )
+    .await;
+    assert!(error && text.contains("not followed"), "{text}");
+}
+
+#[tokio::test]
+async fn a_client_that_follows_redirects_itself_is_refused() {
+    let port = stub().await;
+    let (text, error) = run(
+        http_request(reqwest::Client::new(), local().cross_origin_redirects(true)),
+        json!({"url": url(port, "/hop1")}),
+    )
+    .await;
+    assert!(
+        error && text.contains("followed a redirect itself"),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn a_head_stays_a_head_through_a_303_and_a_post_becomes_a_get() {
+    let port = stub().await;
+    let (text, _) = run(
+        http_request(web_client(), local()),
+        json!({"url": url(port, "/see-other"), "method": "HEAD"}),
+    )
+    .await;
+    assert!(
+        text.contains("HTTP 200") && text.contains("content-length: 22"),
+        "{text}"
+    );
+    let (text, _) = run(
+        http_request(web_client(), local()),
+        json!({"url": url(port, "/see-other"), "method": "POST", "body": "x"}),
+    )
+    .await;
+    assert!(text.contains("GET body= "), "{text}");
+}
+
+#[tokio::test]
+async fn a_cut_character_is_dropped_not_replaced() {
+    let port = stub().await;
+    // `/accents` is "é" repeated; an odd byte limit splits one.
+    let (text, _) = run(
+        http_request(web_client(), local().response_bytes(5)),
+        json!({"url": url(port, "/accents")}),
+    )
+    .await;
+    assert!(!text.contains('\u{fffd}'), "{text}");
 }

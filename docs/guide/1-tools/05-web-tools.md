@@ -28,15 +28,23 @@ Run `cargo run --example web_tools --features web` to see both against a server 
 
 Both tools take a `reqwest::Client`, so proxies, TLS roots, default headers and a user agent
 are yours to set. `web_client()` is a ready one: it does not follow redirects itself, because
-the tools follow them one hop at a time and check each hop. If you pass a client that follows
-redirects, its own policy applies and the tools see only the last answer.
+the tools follow them one hop at a time and check each hop. A client that follows redirects
+itself is refused after the first request that was redirected, because the hop was not checked
+(and the request has already been sent: use `web_client()`).
+
+Your client's `default_headers` go with every request, to every site the tools reach. A
+redirect to another site (another scheme, host or port; `http` to `https` on the same host
+counts as the same site) is therefore **not followed**: the result says where it points and
+the model asks for that address itself. `WebLimits::cross_origin_redirects(true)` follows them;
+do that only when the client carries no secrets, or `allow_hosts` lists only sites that may see
+them. A `307` or `308` that would resend a request body to another site is never followed.
 
 ## What is bounded
 
 | Limit | Default | `WebLimits` |
 | --- | --- | --- |
 | Bytes of body read | 2 MiB | `response_bytes` |
-| Characters in one result | 16,000 | `output_chars` |
+| Characters in one result, address and notes included | 16,000 (at least 256) | `output_chars` |
 | Redirects followed | 5 | `redirects` |
 | Time for one request, body included | 30 s | `timeout` |
 
