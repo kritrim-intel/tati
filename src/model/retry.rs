@@ -296,22 +296,41 @@ pub trait RetryObserver: Send + Sync {
 /// wrapper, so it follows the call, not the task that polls it. It is not part of the
 /// request's identity: equality and serialization ignore it.
 #[derive(Clone, Default)]
-pub struct RequestObserver(Option<Arc<dyn RetryObserver>>);
+pub struct RequestObserver {
+    observer: Option<Arc<dyn RetryObserver>>,
+    /// The call already has its `tracing` span.
+    #[cfg(feature = "tracing")]
+    traced: bool,
+}
 
 impl RequestObserver {
     /// An observer for one request.
     pub fn new(observer: Arc<dyn RetryObserver>) -> Self {
-        Self(Some(observer))
+        Self {
+            observer: Some(observer),
+            #[cfg(feature = "tracing")]
+            traced: false,
+        }
     }
 
     pub(crate) fn get(&self) -> Option<&Arc<dyn RetryObserver>> {
-        self.0.as_ref()
+        self.observer.as_ref()
+    }
+
+    #[cfg(feature = "tracing")]
+    pub(crate) fn is_traced(&self) -> bool {
+        self.traced
+    }
+
+    #[cfg(feature = "tracing")]
+    pub(crate) fn mark_traced(&mut self) {
+        self.traced = true;
     }
 }
 
 impl std::fmt::Debug for RequestObserver {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(if self.0.is_some() {
+        f.write_str(if self.observer.is_some() {
             "RequestObserver(set)"
         } else {
             "RequestObserver(none)"
@@ -532,6 +551,7 @@ impl Retry {
         if control == RetryControl::GiveUp {
             return Err(event.error);
         }
+        crate::telemetry::retry(event.attempt, event.delay, &event.error);
         state.last_error = Some(event.error);
         self.clock.sleep(wait).await;
         state.made += 1;
@@ -585,6 +605,7 @@ fn is_preamble(event: &StreamEvent) -> bool {
         event,
         StreamEvent::MessageStart { .. }
             | StreamEvent::Usage(_)
+            | StreamEvent::Timing(_)
             | StreamEvent::ContentStart {
                 block: BlockStart::Text | BlockStart::Reasoning,
                 ..

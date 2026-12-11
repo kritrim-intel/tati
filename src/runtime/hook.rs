@@ -11,7 +11,7 @@ use thiserror::Error;
 
 use crate::error::ModelError;
 use crate::message::{Message, ToolCall, Usage};
-use crate::model::{ChatRequest, FinishReason, RetryEvent};
+use crate::model::{ChatRequest, FinishReason, RetryEvent, Timing};
 use crate::tool::{Tool, ToolOutput};
 
 /// Most characters of request text hooks may add to one model call, summed over all hooks.
@@ -276,6 +276,8 @@ pub enum HookKind {
         message: Option<Message>,
         /// The failure, when there was one.
         error: Option<ModelError>,
+        /// How long the call took, when it succeeded and the model measures it.
+        timing: Option<Timing>,
     },
     /// The `Retry` wrapper is about to wait before trying the same request again.
     Retry(RetryEvent),

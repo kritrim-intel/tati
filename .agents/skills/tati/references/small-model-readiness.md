@@ -38,7 +38,7 @@ are not sent. Set client-wide defaults with `OpenAiCompatBuilder::default_option
 them, measured on both backends) and no token budget. The presets set the dialect;
 `builder.dialect(..)` overrides. An inexpressible mode is `ModelError::InvalidRequest` before
 any call. `top_k` and `min_p` work
-on llama-server only. A set typed field owns its wire key: the same key in `extra` is
+on llama-server only; `OllamaDialect` refuses them with `ModelError::InvalidRequest`. A set typed field owns its wire key: the same key in `extra` is
 `ModelError::InvalidRequest`. No model-specific defaults are bundled.
 
 ## Known limits at 32k

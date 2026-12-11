@@ -195,6 +195,7 @@ pub(super) fn decode(response: ChatResponse) -> Result<ChatResponse, ModelError>
         usage: response.usage,
         model: response.model,
         finish_reason,
+        timing: response.timing,
     })
 }
 

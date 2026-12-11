@@ -119,7 +119,7 @@ fn live(name: &str, seed: u64) -> Result<Arc<dyn ChatModel>, tati::Error> {
     .default_options(GenerationOptions {
         temperature: Some(1.0),
         top_p: Some(0.95),
-        top_k: Some(20),
+        top_k: matches!(std::env::var("TATI_BACKEND").as_deref(), Ok("llama-server")).then_some(20),
         presence_penalty: Some(1.5),
         max_tokens: Some(4096),
         seed: Some(seed),

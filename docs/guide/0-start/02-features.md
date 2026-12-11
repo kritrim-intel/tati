@@ -6,6 +6,7 @@ when you need it.
 | Feature | Turn it on to | Adds | Read |
 | --- | --- | --- | --- |
 | *(none)* | Build agents, tools, sessions, memory, workflows and use Ollama or llama-server | The core | everything else |
+| `tracing` | See runs, model calls and tool calls as `tracing` spans and events | `tracing` | [Observability](../6-quality/04-observability.md) |
 | `tools` | Give a model file and shell tools, a sandbox, and agent tools (`stop`, `notebook`, `subagent`, `handoff_to_user`) | `base64`, tokio process support | [Sandbox](../1-tools/02-sandbox.md), [Ready-made tools](../1-tools/03-ready-made-tools.md), [Agent tools](../4-agents/06-agent-tools.md) |
 | `mcp` | Use the tools, prompts and resources of MCP servers | `rmcp` (and `tokio-stream` with it) | [MCP](../1-tools/04-mcp.md) |
 | `macros` | Write a tool as a plain `async fn` with `#[tool]` | `tati-macros` (`syn`, `quote`, `proc-macro2`) | [The `#[tool]` macro](../1-tools/06-tool-macro.md) |

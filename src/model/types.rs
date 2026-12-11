@@ -1,6 +1,7 @@
 //! Request and response types for [`ChatModel`](super::ChatModel).
 
 use std::fmt;
+use std::time::Duration;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
@@ -85,12 +86,12 @@ pub struct GenerationOptions {
     /// Sampling seed for reproducible output.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seed: Option<u64>,
-    /// Sample only from the `k` most likely tokens. Honored by `llama-server`; Ollama's
-    /// OpenAI-compatible endpoint ignores it.
+    /// Sample only from the `k` most likely tokens. Honored by `llama-server`; refused for
+    /// Ollama, whose OpenAI-compatible endpoint ignores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub top_k: Option<u32>,
     /// Drop tokens whose probability is below this share of the best token's. Honored by
-    /// `llama-server`; Ollama's OpenAI-compatible endpoint ignores it.
+    /// `llama-server`; refused for Ollama, whose OpenAI-compatible endpoint ignores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_p: Option<f32>,
     /// Penalty for tokens that already appeared, regardless of count.
@@ -297,8 +298,58 @@ impl<'de> Deserialize<'de> for FinishReason {
     }
 }
 
+/// How long one model call took.
+///
+/// ```
+/// use std::time::Duration;
+/// use tati::model::Timing;
+///
+/// let mut timing = Timing::new(Duration::from_secs(2));
+/// timing.time_to_first_token = Some(Duration::from_millis(300));
+/// ```
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Timing {
+    /// From sending the request to the end of the reply.
+    pub duration: Duration,
+    /// From sending the request to the first answer, reasoning or tool-call output. `None`
+    /// for a call that was not streamed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_to_first_token: Option<Duration>,
+    /// What the server measured itself, when it sends `timings`, as `llama-server` does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<ServerTiming>,
+}
+
+impl Timing {
+    /// A call that took `duration`, with nothing else known.
+    pub fn new(duration: Duration) -> Self {
+        Self {
+            duration,
+            ..Self::default()
+        }
+    }
+}
+
+/// The figures a server reports about its own work.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct ServerTiming {
+    /// Time spent evaluating the prompt.
+    pub prompt: Option<Duration>,
+    /// Time spent generating the reply.
+    pub generation: Option<Duration>,
+    /// Prompt evaluation speed.
+    pub prompt_tokens_per_second: Option<f64>,
+    /// Generation speed.
+    pub output_tokens_per_second: Option<f64>,
+}
+
 /// A complete model reply.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+///
+/// Equality ignores [`timing`](ChatResponse::timing): two equal responses are the same reply.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatResponse {
     /// The reply; always [`Message::Assistant`].
     pub message: Message,
@@ -308,6 +359,18 @@ pub struct ChatResponse {
     pub model: String,
     /// Why generation stopped.
     pub finish_reason: FinishReason,
+    /// How long the call took; `None` when the model does not measure it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timing: Option<Timing>,
+}
+
+impl PartialEq for ChatResponse {
+    fn eq(&self, other: &Self) -> bool {
+        self.message == other.message
+            && self.usage == other.usage
+            && self.model == other.model
+            && self.finish_reason == other.finish_reason
+    }
 }
 
 #[cfg(test)]

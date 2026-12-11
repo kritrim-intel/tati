@@ -419,6 +419,7 @@ impl ChatModel for Gated {
             usage: Default::default(),
             model: "gated".into(),
             finish_reason: tati::model::FinishReason::EndTurn,
+            timing: None,
         })
     }
 }
@@ -1214,6 +1215,7 @@ impl ChatModel for Blocking {
             usage: Default::default(),
             model: "blocking".into(),
             finish_reason: tati::model::FinishReason::EndTurn,
+            timing: None,
         })
     }
 }

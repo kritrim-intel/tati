@@ -64,6 +64,7 @@ it is listed as planned, with no link.
 | web-tools | Feature `web`. `web_fetch` (page to markdown, read in windows) and `http_request`; injected `reqwest::Client` (`web_client()`), bounded size, redirects and time, private addresses refused. | [references/web-tools.md](references/web-tools.md) |
 | agent-tools | Feature `tools` (`mcp_router` also `mcp`). `sleep`, `stop`, `handoff_to_user`, `notebook`, `SubagentTool` (model-chosen instructions and tools within the run-tree budget) and `mcp_router` (allowlisted MCP servers at runtime). | [references/agent-tools.md](references/agent-tools.md) |
 | direct-calls | `Agent::call_tool`: your code runs a tool with no model call, through the same checks, hooks and approval, and records it in the history. | [references/direct-calls.md](references/direct-calls.md) |
+| observability | `Timing`, `RunSummary`, `Logged` and `tracing` spans (feature `tracing`): how fast a call was, what a run did. Status: shipped. | [references/observability.md](references/observability.md) |
 | config | Later milestone. | planned |
 | workflow | `Step`, `function_step`, `AgentStep`, `Workflow`, `StepSchemas`, `WorkflowOutcome`: sequential JSON steps with validated handoffs, named per-step outcomes, cancellation and tagged events. Status: shipped (Milestone 3.6). | [references/workflow.md](references/workflow.md) |
 

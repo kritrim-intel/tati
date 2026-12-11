@@ -141,6 +141,7 @@ mod tests {
 
     fn response(finish_reason: FinishReason, error: Option<ModelError>) -> AgentResponse {
         AgentResponse {
+            summary: crate::runtime::RunSummary::default(),
             context: Context::new(),
             message: None,
             finish_reason,

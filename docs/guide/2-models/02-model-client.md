@@ -47,7 +47,8 @@ provider-specific type. The builder methods are `base_url`, `api_key`, `api_key_
 - **Example.** `examples/client_config.rs` configures a client once and uses it directly, with
   no agent: defaults, a per-request override, the merged request, and streaming.
 - **`dialect`.** How generation options are spelled and which settings are refused. The presets set
-  `OllamaDialect` and `LlamaServerDialect`; `builder` uses `GenericDialect`. For another
+  `OllamaDialect` and `LlamaServerDialect`; `builder` uses `GenericDialect`.
+  `OllamaDialect` also refuses `top_k` and `min_p`, which its endpoint ignores. For another
   OpenAI-compatible provider implement the `Dialect` trait (`sampling`, `thinking`,
   `tool_choice`, `reasoning`) and pass it in. A provider with a different wire format implements `ChatModel` instead. See the
   [provider plan](../../roadmap/providers-plan.md).
@@ -179,3 +180,8 @@ order and records them. Live tests are opt-in: set `TATI_LIVE_OLLAMA_MODEL` and/
 `TATI_LIVE_LLAMA_SERVER_MODEL` (plus `TATI_LIVE_OLLAMA_URL` / `TATI_LIVE_LLAMA_SERVER_URL`
 to move the endpoint) and run `cargo test --test openai_client live_`. They assert structure
 (roles, usage present, stream completes), never exact wording.
+
+## Timing
+
+Every reply from this client carries `timing`: duration, time to first token when streamed, and
+the server's own figures when it sends them. See [Observability](../6-quality/04-observability.md).

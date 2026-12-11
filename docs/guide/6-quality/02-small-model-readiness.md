@@ -75,7 +75,8 @@ llama-server, and a budget exists only on llama-server and depends on the model'
 `Off` removed reasoning on both. A mode the dialect cannot express fails with
 `ModelError::InvalidRequest` before any network call. Set the dialect with
 `builder.dialect(..)`. `top_k` and `min_p` are
-honored by llama-server, and Ollama's OpenAI-compatible endpoint ignores them. Tati does not
+honored by llama-server. Ollama's OpenAI-compatible endpoint ignores them, so `OllamaDialect`
+refuses them with `ModelError::InvalidRequest`. Tati does not
 bundle model-specific values: pick them for your model. A typed field owns its wire key while
 set, so the same key in `extra` is rejected. Runnable: `examples/sampling_profile.rs`.
 

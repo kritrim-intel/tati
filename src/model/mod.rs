@@ -2,6 +2,8 @@
 
 mod capabilities;
 mod dialect;
+#[cfg(feature = "tracing")]
+mod logged;
 mod openai;
 mod openai_wire;
 mod prompt_tools;
@@ -17,6 +19,8 @@ pub use dialect::{
     Dialect, GenericDialect, LlamaServerDialect, OllamaDialect, standard_sampling,
     standard_tool_choice,
 };
+#[cfg(feature = "tracing")]
+pub use logged::Logged;
 pub use openai::{
     LLAMA_SERVER_URL, OLLAMA_URL, OpenAiCompatBuilder, OpenAiCompatClient, ToolCallMode,
 };
@@ -30,8 +34,8 @@ pub use stream::{
     response_to_events,
 };
 pub use types::{
-    ChatRequest, ChatResponse, FinishReason, GenerationOptions, ResponseFormat, Thinking,
-    ToolChoice, ToolSpec,
+    ChatRequest, ChatResponse, FinishReason, GenerationOptions, ResponseFormat, ServerTiming,
+    Thinking, Timing, ToolChoice, ToolSpec,
 };
 
 use crate::error::ModelError;
@@ -103,6 +107,7 @@ mod tests {
                 },
                 model: "fixed".into(),
                 finish_reason: FinishReason::EndTurn,
+                timing: None,
             })
         }
     }

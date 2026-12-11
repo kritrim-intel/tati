@@ -4,7 +4,7 @@
 use std::fmt;
 use std::future::poll_fn;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use async_trait::async_trait;
 use reqwest::header::RETRY_AFTER;
@@ -13,12 +13,15 @@ use serde_json::Value;
 use super::ChatModel;
 use super::capabilities::ModelCapabilities;
 use super::dialect::{Dialect, GenericDialect, LlamaServerDialect, OllamaDialect};
-use super::openai_wire::{ChunkTranslator, SseDecoder, parse_response, request_body};
+use super::openai_wire::{
+    ChunkTranslator, SseDecoder, parse_response, parse_server_timing, request_body,
+};
 use super::prompt_tools;
 use super::stream::{
-    ChannelStream, ChatStream, EventSender, StreamAccumulator, StreamEvent, response_to_events,
+    BlockDelta, BlockStart, ChannelStream, ChatStream, EventSender, StreamAccumulator, StreamEvent,
+    response_to_events,
 };
-use super::types::{ChatRequest, ChatResponse, GenerationOptions};
+use super::types::{ChatRequest, ChatResponse, GenerationOptions, Timing};
 use crate::error::ModelError;
 use crate::message::Usage;
 
@@ -263,18 +266,28 @@ impl OpenAiCompatClient {
     }
 
     async fn raw_chat(&self, request: &ChatRequest) -> Result<ChatResponse, ModelError> {
-        let response = self.post(&self.body(request, false)?).await?;
+        let body = self.body(request, false)?;
+        let started = Instant::now();
+        let response = self.post(&body).await?;
         let text = tokio::time::timeout(self.timeout, response.text())
             .await
             .map_err(|_| ModelError::Transport("timed out reading the response".into()))?
             .map_err(|e| ModelError::Transport(e.to_string()))?;
-        parse_response(&text, &self.model)
+        let mut timing = Timing::new(started.elapsed());
+        let mut reply = parse_response(&text, &self.model)?;
+        timing.server = serde_json::from_str(&text)
+            .ok()
+            .and_then(|v| parse_server_timing(&v));
+        reply.timing = Some(timing);
+        Ok(reply)
     }
 
     async fn raw_stream(&self, request: &ChatRequest) -> Result<ChatStream, ModelError> {
-        let response = self.post(&self.body(request, true)?).await?;
+        let body = self.body(request, true)?;
+        let started = Instant::now();
+        let response = self.post(&body).await?;
         let (tx, stream) = ChannelStream::channel(STREAM_BUFFER);
-        tokio::spawn(pump(response, tx, self.timeout));
+        tokio::spawn(pump(response, tx, self.timeout, started));
         Ok(stream.boxed())
     }
 
@@ -363,6 +376,20 @@ impl ChatModel for OpenAiCompatClient {
     }
 }
 
+/// Whether this event carries something the model generated.
+fn is_output(event: &StreamEvent) -> bool {
+    matches!(
+        event,
+        StreamEvent::ContentDelta {
+            delta: BlockDelta::Text(_) | BlockDelta::Reasoning(_) | BlockDelta::ToolArguments(_),
+            ..
+        } | StreamEvent::ContentStart {
+            block: BlockStart::ToolCall { .. },
+            ..
+        }
+    )
+}
+
 /// Send events; `false` means the consumer dropped the stream and the pump should stop.
 async fn emit(tx: &EventSender, events: Vec<StreamEvent>) -> bool {
     for event in events {
@@ -375,7 +402,8 @@ async fn emit(tx: &EventSender, events: Vec<StreamEvent>) -> bool {
 
 /// Read the SSE body and feed translated events into the channel until the stream ends,
 /// fails, stalls past `idle`, or the consumer drops it.
-async fn pump(mut response: reqwest::Response, tx: EventSender, idle: Duration) {
+async fn pump(mut response: reqwest::Response, tx: EventSender, idle: Duration, started: Instant) {
+    let mut first_token = None;
     let mut decoder = SseDecoder::default();
     let mut translator = ChunkTranslator::default();
     let mut done = false;
@@ -407,6 +435,9 @@ async fn pump(mut response: reqwest::Response, tx: EventSender, idle: Duration) 
             }
             match translator.push(&payload) {
                 Ok(events) => {
+                    if first_token.is_none() && events.iter().any(is_output) {
+                        first_token = Some(started.elapsed());
+                    }
                     if !emit(&tx, events).await {
                         return;
                     }
@@ -424,6 +455,9 @@ async fn pump(mut response: reqwest::Response, tx: EventSender, idle: Duration) 
     {
         match translator.push(&payload) {
             Ok(events) => {
+                if first_token.is_none() && events.iter().any(is_output) {
+                    first_token = Some(started.elapsed());
+                }
                 if !emit(&tx, events).await {
                     return;
                 }
@@ -434,8 +468,14 @@ async fn pump(mut response: reqwest::Response, tx: EventSender, idle: Duration) 
             }
         }
     }
+    let mut timing = Timing::new(started.elapsed());
+    timing.time_to_first_token = first_token;
+    timing.server = translator.server_timing();
     match translator.finish() {
-        Ok(events) => {
+        Ok(mut events) => {
+            // Before the message stop, which ends the reply.
+            let end = events.len().saturating_sub(1);
+            events.insert(end, StreamEvent::Timing(timing));
             emit(&tx, events).await;
         }
         Err(e) => {

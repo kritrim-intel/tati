@@ -78,11 +78,31 @@ impl Dialect for GenericDialect {}
 /// Ollama: `reasoning_effort` as a switch, `none` for `Off` and `medium` for `On`. Qwen3.5
 /// treats `low`, `medium` and `high` the same, so there are no levels.
 ///
-/// A forced tool choice is refused: Ollama's OpenAI-compatible endpoint ignores the field.
+/// A forced tool choice, `top_k` and `min_p` are refused: Ollama's OpenAI-compatible endpoint
+/// ignores those fields.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct OllamaDialect;
 
 impl Dialect for OllamaDialect {
+    fn sampling(
+        &self,
+        options: &GenerationOptions,
+        body: &mut Map<String, Value>,
+    ) -> Result<(), ModelError> {
+        let ignored = [
+            ("top_k", options.top_k.is_some()),
+            ("min_p", options.min_p.is_some()),
+        ];
+        if let Some((name, _)) = ignored.iter().find(|(_, set)| *set) {
+            return Err(ModelError::InvalidRequest(format!(
+                "Ollama's OpenAI-compatible endpoint ignores `{name}`: leave it unset, set it \
+                 in the Modelfile, or use llama-server"
+            )));
+        }
+        standard_sampling(options, body);
+        Ok(())
+    }
+
     fn reasoning(&self, reasoning: &str, message: &mut Map<String, Value>) {
         message.insert("reasoning".into(), json!(reasoning));
     }

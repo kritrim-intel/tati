@@ -1,6 +1,8 @@
 //! Events the agent loop emits, and the response a run ends with.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
+use std::time::Duration;
 
 use serde_json::Value;
 
@@ -94,6 +96,46 @@ pub enum AgentEvent {
     Done(Box<AgentResponse>),
 }
 
+/// What one run did: its model and tool calls. It covers this run only, not the runs a tool
+/// delegated to; token usage is in [`AgentResponse::usage`].
+///
+/// A run resumed after an interrupt starts a new summary. Equality ignores the times.
+#[derive(Debug, Clone, Default)]
+#[non_exhaustive]
+pub struct RunSummary {
+    /// Model calls the loop made, including the ones after an empty reply, a tool repair or a
+    /// context overflow. The attempts inside a `Retry` wrapper count as one.
+    pub model_calls: usize,
+    /// Time spent waiting for those calls.
+    pub model_time: Duration,
+    /// By tool name. Only calls that ran are counted, so not a denied or unknown one.
+    pub tools: BTreeMap<String, ToolStats>,
+}
+
+impl PartialEq for RunSummary {
+    fn eq(&self, other: &Self) -> bool {
+        self.model_calls == other.model_calls && self.tools == other.tools
+    }
+}
+
+/// The calls of one tool in a run. Equality ignores the time.
+#[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
+pub struct ToolStats {
+    /// Times the tool ran.
+    pub calls: usize,
+    /// How many of those ended in an error result.
+    pub errors: usize,
+    /// Time they took, added up: concurrent calls overlap.
+    pub time: Duration,
+}
+
+impl PartialEq for ToolStats {
+    fn eq(&self, other: &Self) -> bool {
+        self.calls == other.calls && self.errors == other.errors
+    }
+}
+
 /// How a run ended.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AgentResponse {
@@ -115,6 +157,8 @@ pub struct AgentResponse {
     pub iterations: usize,
     /// The model failure that ended the run, if any.
     pub error: Option<ModelError>,
+    /// The model and tool calls of this run, and how long they took.
+    pub summary: RunSummary,
 }
 
 impl AgentResponse {

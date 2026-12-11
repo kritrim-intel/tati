@@ -8,7 +8,7 @@ use futures_core::Stream;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
-use super::types::{ChatResponse, FinishReason};
+use super::types::{ChatResponse, FinishReason, Timing};
 use crate::error::ModelError;
 use crate::message::{Message, ToolCall, Usage, call_note, reply_text};
 
@@ -48,7 +48,7 @@ pub enum BlockDelta {
 
 /// One event of a streamed model reply. Events arrive in order: `MessageStart`, then for
 /// each block `ContentStart`, any number of `ContentDelta`, `ContentStop`; `Usage` may
-/// appear anywhere; `MessageStop` ends the reply.
+/// appear anywhere, as may `Timing`; `MessageStop` ends the reply.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 #[non_exhaustive]
@@ -79,6 +79,8 @@ pub enum StreamEvent {
     },
     /// Usage metadata, usually sent once near the end.
     Usage(Usage),
+    /// How long the call took, sent by a client that measures it, before `MessageStop`.
+    Timing(Timing),
     /// The reply is complete.
     MessageStop {
         /// Why generation stopped.
@@ -141,6 +143,7 @@ pub struct StreamAccumulator {
     blocks: Vec<Option<Block>>,
     usage: Usage,
     finish_reason: Option<FinishReason>,
+    timing: Option<Timing>,
 }
 
 impl StreamAccumulator {
@@ -183,6 +186,7 @@ impl StreamAccumulator {
             }
             StreamEvent::ContentStop { .. } => {}
             StreamEvent::Usage(u) => self.usage += *u,
+            StreamEvent::Timing(timing) => self.timing = Some(*timing),
             StreamEvent::MessageStop { finish_reason } => {
                 self.finish_reason = Some(finish_reason.clone());
             }
@@ -258,6 +262,7 @@ impl StreamAccumulator {
             usage: self.usage,
             model: self.model,
             finish_reason,
+            timing: self.timing,
         })
     }
 }
@@ -304,6 +309,7 @@ pub fn response_to_events(response: &ChatResponse) -> Vec<StreamEvent> {
         }
     }
     events.push(StreamEvent::Usage(response.usage));
+    events.extend(response.timing.map(StreamEvent::Timing));
     events.push(StreamEvent::MessageStop {
         finish_reason: response.finish_reason.clone(),
     });
@@ -393,6 +399,7 @@ mod tests {
             },
             model: "m".into(),
             finish_reason: FinishReason::ToolUse,
+            timing: None,
         };
         let mut acc = StreamAccumulator::new();
         for e in response_to_events(&response) {

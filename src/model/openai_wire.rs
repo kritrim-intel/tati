@@ -3,11 +3,13 @@
 //! one place that converts between tati's types and the wire JSON.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
 use super::dialect::Dialect;
 use super::stream::{BlockDelta, BlockStart, StreamEvent};
+use super::types::ServerTiming;
 use super::types::{ChatRequest, ChatResponse, FinishReason, ResponseFormat, ToolChoice};
 use crate::error::ModelError;
 use crate::message::{
@@ -240,6 +242,24 @@ fn parse_usage(v: &Value) -> Option<Usage> {
     })
 }
 
+/// `llama-server`'s `timings` object. Fields it leaves out, or reports as nonsense, stay unset.
+pub(super) fn parse_server_timing(v: &Value) -> Option<ServerTiming> {
+    let obj = v.get("timings")?.as_object()?;
+    let number = |k: &str| {
+        obj.get(k)
+            .and_then(Value::as_f64)
+            .filter(|n| n.is_finite() && *n >= 0.0)
+    };
+    let time = |k: &str| number(k).and_then(|ms| Duration::try_from_secs_f64(ms / 1000.0).ok());
+    let timing = ServerTiming {
+        prompt: time("prompt_ms"),
+        generation: time("predicted_ms"),
+        prompt_tokens_per_second: number("prompt_per_second"),
+        output_tokens_per_second: number("predicted_per_second"),
+    };
+    (timing != ServerTiming::default()).then_some(timing)
+}
+
 /// Arguments arrive as a JSON string (OpenAI) or occasionally an object (some servers).
 fn parse_arguments(name: &str, raw: &Value) -> Result<Value, String> {
     match raw {
@@ -351,6 +371,7 @@ pub(super) fn parse_response(
             .unwrap_or(requested_model)
             .to_owned(),
         finish_reason: finish,
+        timing: None,
     })
 }
 
@@ -411,6 +432,7 @@ pub(super) struct ChunkTranslator {
     next_block: usize,
     finish: Option<String>,
     usage: Option<Usage>,
+    server_timing: Option<ServerTiming>,
     has_tool_calls: bool,
 }
 
@@ -431,6 +453,9 @@ impl ChunkTranslator {
         }
         if let Some(u) = v.get("usage").and_then(parse_usage) {
             self.usage = Some(u);
+        }
+        if let Some(timing) = parse_server_timing(&v) {
+            self.server_timing = Some(timing);
         }
         let Some(choice) = v
             .get("choices")
@@ -473,6 +498,11 @@ impl ChunkTranslator {
             self.tool_fragment(&mut events, pos, frag);
         }
         Ok(events)
+    }
+
+    /// The server's own figures, if any chunk carried them.
+    pub(super) fn server_timing(&self) -> Option<ServerTiming> {
+        self.server_timing
     }
 
     /// End of stream: close the open block, then usage and the message stop.

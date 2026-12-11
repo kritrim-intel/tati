@@ -81,6 +81,7 @@ Proving it works.
 | [Testing with the mock model](6-quality/01-testing-with-the-mock-model.md) | Scripted turns, no server |
 | [Small-model readiness](6-quality/02-small-model-readiness.md) | The 32k floor and the eval harness |
 | [32k qualification](6-quality/03-qualification.md) | Running models against the qualification suite |
+| [Observability](6-quality/04-observability.md) | Call timing, run summary, `tracing` spans |
 
 ## Security
 

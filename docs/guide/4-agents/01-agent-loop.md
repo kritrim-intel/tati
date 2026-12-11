@@ -131,6 +131,9 @@ consumer slows the loop instead of buffering without limit.
 `AgentResponse` carries `context`, `message` (final message), `finish_reason`, `usage` (this
 run), `iterations`, `error`, and `text()`.
 
+Its `summary` counts the model and tool calls of the run and how long they took; see
+[Observability](../6-quality/04-observability.md).
+
 ## Cancellation
 
 Pass a `tokio_util::sync::CancellationToken` to `run_with_cancel` or

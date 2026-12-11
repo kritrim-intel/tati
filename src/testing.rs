@@ -185,6 +185,7 @@ impl MockModel {
             usage: reply.usage,
             model: self.name.clone(),
             finish_reason,
+            timing: None,
         };
         Ok((response, reply.stream_failure))
     }

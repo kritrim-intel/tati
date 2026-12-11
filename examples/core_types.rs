@@ -27,6 +27,7 @@ impl ChatModel for ToolCaller {
             },
             model: "demo".into(),
             finish_reason: FinishReason::ToolUse,
+            timing: None,
         })
     }
 }

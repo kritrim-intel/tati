@@ -58,7 +58,7 @@ tell calls apart.
 | `RunStart { task }` | first event |
 | `PrepareRequest` | once per turn, before the request is built (see contributions) |
 | `BeforeModelCall { request }` | each request, exactly as the model puts it on the wire: after context projection and contributions, and after the client's own adaptation (with `ToolCallMode::PromptJson` the protocol text is in the system message and native tools are gone; see `ChatModel::wire_request`) |
-| `AfterModelCall { finish_reason, usage, message, error }` | each request, whether it succeeded, failed or was cancelled |
+| `AfterModelCall { finish_reason, usage, message, error, timing }` | each request, whether it succeeded, failed or was cancelled |
 | `Retry(RetryEvent)` | `Retry` is about to wait and try the same request again |
 | `ContextOverflow { message, recovering }` | the server refused a request as too large |
 | `ToolRepair { problem }` | a malformed tool call was rejected for a corrective turn |

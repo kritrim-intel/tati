@@ -50,6 +50,7 @@ The default build has no optional parts.
 
 | Feature | Adds |
 | --- | --- |
+| `tracing` | Runs, model calls and tool calls are reported as [`tracing` spans and events](docs/guide/6-quality/04-observability.md), without content. |
 | `jsonschema` | Tool arguments are checked against [every JSON Schema keyword](docs/guide/1-tools/01-tools.md#every-keyword), `pattern` and `format` included. |
 | `mcp` | An [MCP client](docs/guide/1-tools/04-mcp.md): use the tools, prompts and resources of Model Context Protocol servers over stdio or streamable HTTP, configured with an `mcp.json` file. |
 | `macros` | The [`#[tool]` macro](docs/guide/1-tools/06-tool-macro.md): a tool from a plain `async fn`, with doc comments as descriptions and readable compile errors. Lives in the `tati-macros` crate of this workspace. |

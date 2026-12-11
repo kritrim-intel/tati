@@ -22,6 +22,7 @@ pub mod runtime;
 #[cfg(feature = "tools")]
 pub mod sandbox;
 pub mod session;
+mod telemetry;
 pub mod testing;
 pub mod tool;
 #[cfg(feature = "tools")]

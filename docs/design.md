@@ -333,7 +333,7 @@ text, reasoning and tool-call blocks; `ChannelStream` (channel-to-`Stream`, no
 `tokio-stream`); `StreamAccumulator` (events back to a `ChatResponse`).
 
 **Middleware** becomes wrapper types that implement `ChatModel` (for example
-`Retry`, `Logged<M>`), not a chain object. `Retry` is implemented (`model/retry.rs`): it
+`Retry`, `Logged`), not a chain object. `Retry` is implemented (`model/retry.rs`): it
 wraps an injected `Arc<dyn ChatModel>`, retries `Transport`, `RateLimit`, 408 and 5xx `Api`
 errors with capped exponential backoff and jitter, honors `Retry-After` (integer seconds or HTTP date, `model/retry_after.rs`) within an overall
 deadline, and retries a stream only before its first content event. Time (`Clock`) and
@@ -341,6 +341,16 @@ randomness (`JitterSource`) are injected; `testing::ManualClock` makes backoff
 deterministic. `ConcurrencyLimit` (a shared semaphore) gates attempts per endpoint; the
 permit is held per attempt or open stream, never during backoff. Cancellation is the
 agent loop dropping the model future. See `docs/guide/2-models/03-retry.md`.
+
+**Observability (implemented).** `ChatResponse::timing` (`Timing`, `ServerTiming`) is set by
+`OpenAiCompatClient` and travels a stream as `StreamEvent::Timing`; equality ignores it.
+`AgentResponse::summary` (`RunSummary`) counts this run's model and tool calls and their time.
+With feature `tracing`, the loop emits `invoke_agent`, `chat` and `execute_tool` spans with
+`gen_ai.*` fields, and `Logged` gives the `chat` span to direct calls. A mark carried by the
+request's `RequestObserver` keeps it to one span a call. No content is recorded, so that a
+default subscriber never writes a conversation to a log. `OllamaDialect` refuses `top_k` and
+`min_p`, which Ollama's OpenAI-compatible endpoint ignores. See
+`docs/guide/6-quality/04-observability.md`.
 
 **Local-model caveats to design for:** local models differ in native tool-call support and
 in structured-output support. Keep a seam in `OpenAiCompatClient` for a prompt-based JSON
@@ -756,6 +766,7 @@ Approved dependency set (in `Cargo.toml`):
 | `tokio-util` | `CancellationToken` for cancelling runs |
 | `futures-core` | the `Stream` trait for streaming responses and agent events |
 | `base64` | encodes the images and documents `read` returns (feature `tools` only) |
+| `tracing` | Spans and events (feature `tracing` only, no default features beyond `std`). The application brings the subscriber and any exporter |
 | `rmcp` | MCP client transports and handshake (feature `mcp` only, no default features: `client`, child-process stdio, streamable HTTP over `reqwest`, elicitation). Everything it returns goes through `serde_json::Value`, so tati does not depend on its type layout. It brings `tokio-stream` into the `mcp` build only; tati's own streams stay hand-written (decision 0) |
 | `jsonschema` | full JSON Schema validation (feature `jsonschema` only, no default features). A feature and not core because it adds about 40 crates; the built-in checks cover what small models get wrong |
 

@@ -1293,3 +1293,27 @@ fn only_a_client_that_sends_reasoning_is_charged_for_it() {
     assert!(ollama.sends_reasoning() && llama.sends_reasoning());
     assert!(!prompted.sends_reasoning() && !unknown.sends_reasoning());
 }
+
+#[tokio::test]
+async fn ollama_refuses_top_k_and_min_p_before_any_request() {
+    for options in [
+        GenerationOptions {
+            top_k: Some(20),
+            ..Default::default()
+        },
+        GenerationOptions {
+            min_p: Some(0.1),
+            ..Default::default()
+        },
+    ] {
+        let stub = StubServer::start(vec![]).await;
+        let client = OpenAiCompatClient::ollama("m")
+            .base_url(stub.base_url())
+            .default_options(options)
+            .build()
+            .unwrap();
+        let err = client.chat(ask("hi")).await.unwrap_err();
+        assert!(matches!(err, ModelError::InvalidRequest(_)), "{err:?}");
+        assert!(stub.requests().is_empty());
+    }
+}

@@ -3,7 +3,7 @@
 //!
 //! Run with `TATI_MODEL=<model> cargo run --example client_config`. Optional variables:
 //! `TATI_BACKEND` (`ollama`, the default, or `llama-server`), `TATI_BASE_URL`, `TATI_API_KEY`.
-//! `top_k` is honored by llama-server only; Ollama's OpenAI endpoint ignores it.
+//! `top_k` is set for llama-server only; tati refuses it for Ollama, which ignores it.
 
 use std::future::poll_fn;
 use std::time::Duration;
@@ -41,7 +41,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .default_options(GenerationOptions {
             temperature: Some(0.7),
             top_p: Some(0.8),
-            top_k: Some(20),
+            top_k: matches!(std::env::var("TATI_BACKEND").as_deref(), Ok("llama-server"))
+                .then_some(20),
             presence_penalty: Some(1.5),
             max_tokens: Some(1024),
             thinking: Some(Thinking::Off),

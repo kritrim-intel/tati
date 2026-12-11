@@ -241,6 +241,7 @@ async fn events_carry_ids_request_finish_reason_and_usage() {
         usage,
         message,
         error,
+        ..
     } = &all
         .iter()
         .find(|e| matches!(e.kind, HookKind::AfterModelCall { .. }))

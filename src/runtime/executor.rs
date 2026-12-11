@@ -1,6 +1,8 @@
 //! The agent loop. It is written once: it emits [`AgentEvent`]s into a channel, and
 //! `Agent::run` drains that channel while `Agent::run_stream` hands it to the caller.
 
+use super::event::RunSummary;
+use crate::telemetry::{self, Span};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::poll_fn;
 use std::pin::Pin;
@@ -8,6 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll};
 use std::time::Duration;
+use std::time::Instant;
 
 use async_trait::async_trait;
 use futures_core::Stream;
@@ -192,7 +195,10 @@ pub(crate) fn spawn_child(
     reservation: Option<Reservation>,
 ) -> AgentStream {
     let (tx, rx) = mpsc::channel(EVENT_BUFFER);
-    let handle = tokio::spawn(async move {
+    // Made here, so that a delegated run is a child of the tool call that started it.
+    let span = Span::agent(&config.agent_name);
+    let run_span = span.clone();
+    let handle = tokio::spawn(span.instrument(async move {
         // Declared first, so it is dropped last: after the run and everything it started.
         let reservation = reservation;
         let link = match &reservation {
@@ -228,6 +234,7 @@ pub(crate) fn spawn_child(
             cancel,
             tx,
             usage: Usage::default(),
+            summary: RunSummary::default(),
             iterations: 0,
             repairs: 0,
             tool_retries: 0,
@@ -264,9 +271,11 @@ pub(crate) fn spawn_child(
             usage: run.usage,
             iterations: run.iterations,
             error: finish.error,
+            summary: run.summary,
         };
+        run_span.run_ended(&response);
         let _ = run.tx.send(AgentEvent::Done(Box::new(response))).await;
-    });
+    }));
     AgentStream { rx, task: handle }
 }
 
@@ -369,10 +378,11 @@ struct Prepared {
 enum Call {
     Cancelled,
     Failed(ModelError),
-    Done(ChatResponse),
+    Done(Box<ChatResponse>),
 }
 
 struct Run {
+    summary: RunSummary,
     run_id: u64,
     config: Arc<LoopConfig>,
     ctx: Context,
@@ -406,6 +416,7 @@ struct Run {
 
 impl Run {
     async fn emit(&self, event: AgentEvent) -> Result<(), Stop> {
+        telemetry::run_event(&event);
         self.tx.send(event).await.map_err(|_| Stop::Closed)
     }
 
@@ -422,7 +433,9 @@ impl Run {
     /// End a run that stopped without a finish: tell the consumer about a hook fault.
     async fn abandon(&self, stop: Stop) {
         if let Stop::Hook(error) = stop {
-            let _ = self.tx.send(AgentEvent::HookFailed(error)).await;
+            let event = AgentEvent::HookFailed(error);
+            telemetry::run_event(&event);
+            let _ = self.tx.send(event).await;
         }
     }
 
@@ -627,7 +640,7 @@ impl Run {
                         error: Some(error),
                     });
                 }
-                Call::Done(response) => response,
+                Call::Done(response) => *response,
             };
             self.without_thinking = false;
             let mut message = response.message;
@@ -1033,6 +1046,19 @@ impl Run {
     /// One model call, streamed and folded into a response. Cancellation wins over a
     /// pending call or the next stream item. A turn that does not complete is an error, so
     /// no tool is ever dispatched from a partial reply.
+    /// Add one finished execution to the summary.
+    fn count_tool(&mut self, plan: &Planned, started: Instant, failed: bool) {
+        // A name nothing answers to ran nothing, and is whatever the model wrote.
+        if !plan.tools.contains(&plan.call.name) {
+            return;
+        }
+        let name = plan.call.name.clone();
+        let stats = self.summary.tools.entry(name).or_default();
+        stats.calls += 1;
+        stats.errors += usize::from(failed);
+        stats.time += started.elapsed();
+    }
+
     async fn call_model(&mut self, finalizing: bool, extra: &str) -> Result<Call, Stop> {
         let mut level = 0;
         let mut cap = None;
@@ -1073,9 +1099,21 @@ impl Run {
             })
             .await?;
             let mut forwarded = false;
-            let call = self
-                .call_once(prepared.request, attempt, &mut forwarded)
-                .await?;
+            self.summary.model_calls += 1;
+            let started = Instant::now();
+            let call = {
+                let span = Span::chat();
+                let call = span
+                    .instrument(self.call_once(prepared.request, attempt, &mut forwarded))
+                    .await?;
+                match &call {
+                    Call::Done(response) => span.reply(response),
+                    Call::Failed(error) => span.failed(error),
+                    Call::Cancelled => {}
+                }
+                call
+            };
+            self.summary.model_time += started.elapsed();
             if let Call::Done(response) = &call {
                 self.record(response.usage);
             }
@@ -1085,18 +1123,21 @@ impl Run {
                     usage: response.usage,
                     message: Some(response.message.clone()),
                     error: None,
+                    timing: response.timing,
                 },
                 Call::Failed(error) => HookKind::AfterModelCall {
                     finish_reason: None,
                     usage: Usage::default(),
                     message: None,
                     error: Some(error.clone()),
+                    timing: None,
                 },
                 Call::Cancelled => HookKind::AfterModelCall {
                     finish_reason: Some(FinishReason::Cancelled),
                     usage: Usage::default(),
                     message: None,
                     error: None,
+                    timing: None,
                 },
             })
             .await?;
@@ -1154,6 +1195,9 @@ impl Run {
         if let Some(observer) = &observer {
             request.observer = RequestObserver::new(observer.clone());
         }
+        // The loop gives this call its span, so a `Logged` model adds none.
+        #[cfg(feature = "tracing")]
+        request.observer.mark_traced();
         let opened = tokio::select! {
             biased;
             () = self.cancel.cancelled() => return Ok(Call::Cancelled),
@@ -1188,7 +1232,7 @@ impl Run {
             }
         }
         Ok(match acc.finish() {
-            Ok(response) => Call::Done(response),
+            Ok(response) => Call::Done(Box::new(response)),
             Err(error) => Call::Failed(error),
         })
     }
@@ -1282,6 +1326,8 @@ impl Run {
         let (progress_tx, mut progress) = mpsc::channel(EVENT_BUFFER);
         let state = ToolState::new(self.ctx.state.clone());
         let mut set: JoinSet<ToolOutput> = JoinSet::new();
+        // When each running call started, and every execution that ended or was aborted.
+        let mut running: HashMap<usize, Instant> = HashMap::new();
         let mut slot_of: HashMap<Id, usize> = HashMap::new();
         let mut stop_flags = stop_flags;
         let mut retries: Vec<usize> = states.iter().map(|s| s.attempt).collect();
@@ -1323,13 +1369,20 @@ impl Run {
                     .with_stop_flag(stop_flags[i].clone());
                 links[i] = CallLink::new(states[i].answers.clone(), states[i].saved.clone());
                 let ctx = ctx.with_call_link(links[i].clone());
-                let handle = set.spawn(async move {
+                let known = tools.contains(&owned.name);
+                let name = if known { &owned.name } else { "unknown" };
+                let span = Span::tool(name, &call.id);
+                let tool_span = span.clone();
+                let handle = set.spawn(span.instrument(async move {
                     if ctx.cancellation.is_cancelled() {
                         return ToolOutput::error(CANCELLED);
                     }
-                    tools.execute(&owned, &ctx).await
-                });
+                    let output = tools.execute(&owned, &ctx).await;
+                    tool_span.tool_ended(output.is_error);
+                    output
+                }));
                 slot_of.insert(handle.id(), i);
+                running.insert(i, Instant::now());
             }
             if set.is_empty() {
                 break;
@@ -1362,6 +1415,9 @@ impl Run {
             self.drain_progress(&mut progress, calls, &slots, immediate)
                 .await?;
             let Some(&i) = slot_of.get(&id) else { continue };
+            if let Some(started) = running.remove(&i) {
+                self.count_tool(&plans[i], started, output.is_error);
+            }
             // A call that asked something has no result yet, whatever it returned.
             let raised = std::mem::take(&mut links[i].lock().raised);
             if !raised.is_empty() {
@@ -1478,6 +1534,14 @@ impl Run {
                 stop_requests[i] = stop_flags[i].load(Ordering::Acquire);
                 finished.push((i, output));
             }
+        }
+        // What a cancel cut off did run.
+        for (i, started) in running.drain() {
+            let failed = finished
+                .iter()
+                .find(|(done, _)| *done == i)
+                .is_none_or(|(_, output)| output.is_error);
+            self.count_tool(&plans[i], started, failed);
         }
         // Freeze the batch total. Anything an aborted tool reports later is dropped, not
         // counted, and nothing waits for it: abort only takes effect when a task yields, so a

@@ -365,13 +365,13 @@ fn mentions_number(text: &str, number: &str) -> bool {
 }
 
 /// The sampling profile every live run uses, so both backends are asked for the same thing.
-/// The values are the ones Ollama ships with the Qwen3.5 models; Ollama ignores `top_k` here
-/// and keeps its own (also 20).
+/// The values are the ones Ollama ships with the Qwen3.5 models; `top_k` goes to llama-server
+/// only, as Ollama ignores it and keeps its own (also 20).
 fn profile(seed: u64) -> GenerationOptions {
     GenerationOptions {
         temperature: Some(1.0),
         top_p: Some(0.95),
-        top_k: Some(20),
+        top_k: matches!(std::env::var("TATI_BACKEND").as_deref(), Ok("llama-server")).then_some(20),
         presence_penalty: Some(1.5),
         max_tokens: Some(4096),
         seed: Some(seed),

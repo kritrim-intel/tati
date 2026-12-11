@@ -13,7 +13,7 @@ mod repair;
 
 pub use budget::{CharTokenEstimator, ContextBudget, ContextPolicy, SlidingWindow, TokenEstimator};
 pub use context::Context;
-pub use event::{AgentEvent, AgentResponse};
+pub use event::{AgentEvent, AgentResponse, RunSummary, ToolStats};
 pub use executor::{AgentStream, CancelPolicy, ToolExecution};
 pub(crate) use executor::{
     LoopConfig, Start, answered, spawn, spawn_call, spawn_child, spawn_resume,

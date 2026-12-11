@@ -1,0 +1,64 @@
+# Observability: timing, run summary and tracing
+
+What a run did and how fast it was. Timing and the summary are always there; spans and log
+events need the `tracing` feature. Runnable: [`examples/observability.rs`](../../../examples/observability.rs).
+
+## Call timing
+
+`ChatResponse::timing` is an `Option<Timing>`. `OpenAiCompatClient` sets it:
+
+| Field | Meaning |
+| --- | --- |
+| `duration` | From sending the request to the end of the reply |
+| `time_to_first_token` | To the first answer, reasoning or tool-call output; `None` for a call that was not streamed |
+| `server` | The server's own figures (`ServerTiming`): prompt and generation time and tokens per second. `llama-server` reports them, and so did Ollama 0.40 on streamed replies; where a server does not, this is `None` |
+
+A streamed reply carries it as `StreamEvent::Timing`, before `MessageStop`, so an agent's event
+stream shows it as `AgentEvent::Model(StreamEvent::Timing(..))`, and hooks get it in
+`AfterModelCall { timing, .. }`. A custom `ChatModel` that does not measure leaves it `None`.
+Comparing two responses ignores timing. Behind `Retry`, it describes the attempt that succeeded.
+
+## Run summary
+
+`AgentResponse::summary` is a `RunSummary`:
+
+- `model_calls`: calls the loop made, including the ones after an empty reply, a tool repair or
+  a context overflow. The attempts inside `Retry` count as one.
+- `model_time`: time spent waiting for those calls.
+- `tools`: per tool name, `calls`, `errors` and `time`. Only calls that ran count, so not a
+  denied or unknown one. Concurrent calls overlap, so their times add up to more than the clock.
+
+It covers this run only: not the runs it delegated to, and after `Agent::resume` it starts
+again. `AgentResponse::usage` holds the tokens.
+
+## Tracing
+
+```bash
+cargo add tati --features tracing
+```
+
+Tati records through the [`tracing`](https://docs.rs/tracing) crate, target `tati`. Add the
+subscriber your application already uses (for example `tracing-subscriber`, or
+`tracing-opentelemetry` to export to OpenTelemetry); tati depends on neither.
+
+| Span | One per | Fields |
+| --- | --- | --- |
+| `invoke_agent` | run | `gen_ai.agent.name`, `gen_ai.usage.*`, `tati.finish_reason`, `tati.iterations`, `tati.model_calls` |
+| `chat` | model call | `gen_ai.response.model`, `gen_ai.response.finish_reasons`, `gen_ai.usage.*`, `gen_ai.server.time_to_first_token` (seconds), `tati.duration_ms`, `tati.output_tokens_per_second`, `error.type` |
+| `execute_tool` | tool execution | `gen_ai.tool.name`, `gen_ai.tool.call.id`, `tati.tool.is_error` |
+
+Spans nest: model and tool calls under their run, a delegated run under the tool call that
+started it. Events report retries, context trimming, tool-call repair, empty replies, failed
+model calls, failed memory recall and failed hooks.
+
+**No content is recorded**: no prompt, reply, reasoning, tool argument or result, memory text,
+error message or key. A tool name the model made up is recorded as `unknown`. To keep content,
+use a [hook](../4-agents/03-hooks.md), where you decide what is stored and where.
+
+For calls you make without an agent, wrap the model in `Logged`:
+
+```rust
+let model = Logged::new(Arc::new(OpenAiCompatClient::ollama("qwen3.5:4b").build()?));
+```
+
+A `Logged` model used by an agent still gets one span a call.

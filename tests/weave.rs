@@ -22,6 +22,7 @@ impl ChatModel for EchoModel {
             usage: Usage::default(),
             model: "echo".into(),
             finish_reason: FinishReason::EndTurn,
+            timing: None,
         })
     }
 }
