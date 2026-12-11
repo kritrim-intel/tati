@@ -78,6 +78,15 @@ pub enum ModelError {
         /// note per tool call. It goes back into the history so the model sees its mistake.
         reply: String,
     },
+    /// The final answer did not have the shape asked for with `output_checked`, and no
+    /// corrective turn was left (found by the agent loop).
+    #[error("invalid output: {message}")]
+    InvalidOutput {
+        /// What was wrong, as told to the model.
+        message: String,
+        /// The last reply's text.
+        reply: String,
+    },
 }
 
 fn fmt_retry(retry_after: Option<Duration>) -> String {

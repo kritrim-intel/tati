@@ -7,6 +7,7 @@ mod context;
 mod event;
 mod executor;
 mod hook;
+mod limits;
 mod pause;
 mod projection;
 mod repair;
@@ -22,6 +23,7 @@ pub use hook::{
     DenialReason, Hook, HookError, HookEvent, HookKind, HookOutcome, MAX_CONTRIBUTION_CHARS,
     ParentRef, ReplacementTool, ToolDenial,
 };
+pub use limits::RunLimits;
 pub(crate) use pause::INTERRUPTED;
 pub(crate) use pause::PausedCall;
 pub use pause::{Interrupt, PAUSE_VERSION, Pause, ResumeError};

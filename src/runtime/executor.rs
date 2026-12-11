@@ -24,7 +24,7 @@ use super::projection::{Preflight, fixed_tokens, history_tokens, project};
 use super::{
     AgentEvent, AgentResponse, CharTokenEstimator, Context, ContextPolicy, DenialReason, Hook,
     HookError, HookEvent, HookKind, HookOutcome, Interrupt, PAUSE_VERSION, Pause, PausedCall,
-    ReplacementTool, ResumeError, TokenEstimator, ToolDenial, ToolRepairPolicy,
+    ReplacementTool, ResumeError, RunLimits, TokenEstimator, ToolDenial, ToolRepairPolicy,
 };
 use crate::error::ModelError;
 use crate::memory::{MemoryEntry, Recall, render};
@@ -33,6 +33,7 @@ use crate::model::{
     ChatModel, ChatRequest, ChatResponse, FinishReason, RequestObserver, ResponseFormat,
     RetryControl, RetryEvent, RetryObserver, StreamAccumulator, Thinking,
 };
+use crate::output::OutputConstraint;
 use crate::tool::LiveTools;
 use crate::tool::{
     Approval, CallLink, Claim, Limits, Raised, Reservation, ToolContext, ToolOutput, ToolSet,
@@ -99,6 +100,9 @@ pub(crate) struct LoopConfig {
     pub max_tool_retries: usize,
     pub empty_reply_retries: usize,
     pub recall: Option<Recall>,
+    pub limits: RunLimits,
+    /// The shape a final answer must have, and the most corrective turns for it.
+    pub checked_output: Option<(OutputConstraint, usize)>,
 }
 
 /// The event stream of one run. It ends after [`AgentEvent::Done`]. Dropping it aborts the
@@ -228,6 +232,12 @@ pub(crate) fn spawn_child(
         {
             link.charge(pause.tree_turns);
         }
+        // What a resumed run spent before its pause still counts against its limits.
+        let spent = match &start {
+            Start::Resume(pause) => pause.spent,
+            Start::Task(_) | Start::Direct(_) => Usage::default(),
+        };
+        let config_limits = config.limits;
         let mut run = Run {
             run_id: next_run_id(),
             ctx,
@@ -237,6 +247,7 @@ pub(crate) fn spawn_child(
             summary: RunSummary::default(),
             iterations: 0,
             repairs: 0,
+            output_repairs: 0,
             tool_retries: 0,
             tools: config.tools.snapshot(),
             config,
@@ -245,7 +256,7 @@ pub(crate) fn spawn_child(
             task_index: 0,
             direct: false,
             parent,
-            ancestor,
+            meter: UsageSink::run(ancestor, config_limits, spent),
             link,
             recalled: Vec::new(),
         };
@@ -379,6 +390,8 @@ enum Call {
     Cancelled,
     Failed(ModelError),
     Done(Box<ChatResponse>),
+    /// A token limit was reached after the turn started, so nothing was sent.
+    Limit,
 }
 
 struct Run {
@@ -392,6 +405,8 @@ struct Run {
     iterations: usize,
     /// Corrective turns spent so far.
     repairs: usize,
+    /// Corrective turns used for a checked output.
+    output_repairs: usize,
     /// The tools offered to the current model call and used for its batch.
     tools: Arc<ToolSet>,
     /// Tool calls hooks have had run again so far.
@@ -406,8 +421,9 @@ struct Run {
     direct: bool,
     /// The tool call of another run that started this one.
     parent: Option<ParentRef>,
-    /// Usage sink of the tool call that started this run: every increment is forwarded.
-    ancestor: Option<UsageSink>,
+    /// This run's usage against its limits. Every increment is forwarded to the tool call
+    /// that started the run, whose limits apply here too.
+    meter: UsageSink,
     /// This run's place in its root run's tree.
     link: TreeLink,
     /// Entries recalled for this run's task, best first (empty without recall).
@@ -425,9 +441,7 @@ impl Run {
     fn record(&mut self, usage: Usage) {
         self.usage += usage;
         self.ctx.usage += usage;
-        if let Some(ancestor) = &self.ancestor {
-            ancestor.add(usage);
-        }
+        self.meter.add(usage);
     }
 
     /// End a run that stopped without a finish: tell the consumer about a hook fault.
@@ -542,6 +556,7 @@ impl Run {
             self.task_index = pause.task_index;
             self.iterations = pause.iterations;
             self.repairs = pause.repairs;
+            self.output_repairs = pause.output_repairs;
             self.tool_retries = pause.tool_retries;
             self.direct = pause.direct;
             if !self.direct {
@@ -594,6 +609,10 @@ impl Run {
             if self.cancel.is_cancelled() {
                 return Ok(self.cancelled());
             }
+            // Checked before the turn is claimed: a stopped run takes none from the tree.
+            if self.meter.exhausted() {
+                return Ok(Finish::new(FinishReason::TokenLimit, last_assistant));
+            }
             let configured = self.is_finalizing(iteration);
             // The turn is claimed against the live tree balance before it is used. The
             // last turn the tree can give this run is a tool-free answer.
@@ -616,6 +635,11 @@ impl Run {
 
             let response = match self.call_model(finalizing, &extra).await? {
                 Call::Cancelled => return Ok(self.cancelled()),
+                Call::Limit => {
+                    // The turn made no model call.
+                    self.iterations = iteration - 1;
+                    return Ok(Finish::new(FinishReason::TokenLimit, last_assistant));
+                }
                 Call::Failed(ModelError::InvalidToolCall { message, reply })
                     if self.can_repair(iteration) =>
                 {
@@ -693,6 +717,29 @@ impl Run {
                         continue;
                     }
                     let error = ModelError::EmptyReply { reasoned };
+                    self.emit(AgentEvent::Error(error.clone())).await?;
+                    return Ok(Finish {
+                        reason: FinishReason::Error,
+                        message: None,
+                        error: Some(error),
+                    });
+                }
+                if !cut_short
+                    && ended
+                    && let Some((problem, retries)) = self.rejected_output(message.content())
+                {
+                    let reply = message.content().to_owned();
+                    self.ctx.messages.push(message.clone());
+                    if self.output_repairs < retries && self.has_corrective_turn(iteration) {
+                        // Shown if the run stops before the model answers again.
+                        last_assistant = Some(message);
+                        self.repair_output(iteration, problem).await?;
+                        continue;
+                    }
+                    let error = ModelError::InvalidOutput {
+                        message: problem,
+                        reply,
+                    };
                     self.emit(AgentEvent::Error(error.clone())).await?;
                     return Ok(Finish {
                         reason: FinishReason::Error,
@@ -782,6 +829,8 @@ impl Run {
                         tree_turns: self.link.used(),
                         tree_limits: self.link.limits(),
                         direct: self.direct,
+                        spent: self.meter.total(),
+                        output_repairs: self.output_repairs,
                     });
                 }
                 return Ok(Some(Finish::new(FinishReason::Interrupt, None)));
@@ -826,10 +875,45 @@ impl Run {
     /// finalization turn cannot carry a corrected call, so it is never a repair turn.
     fn can_repair(&self, iteration: usize) -> bool {
         self.repairs < self.config.tool_repair.max_attempts()
-            && iteration < self.config.max_iterations
-            && !self.is_finalizing(iteration + 1)
+            && self.has_corrective_turn(iteration)
             // The next turn must still offer tools, not be the tree's last.
             && self.link.remaining() >= 2
+    }
+
+    /// Whether a turn after `iteration` exists to correct a reply in. A finalization turn
+    /// does not count: its answer would not be checked.
+    fn has_corrective_turn(&self, iteration: usize) -> bool {
+        iteration < self.config.max_iterations
+            && !self.is_finalizing(iteration + 1)
+            && self.link.remaining() > 0
+    }
+
+    /// Why `text` is not the checked output, with the retries allowed for it. `None` when it
+    /// is, or when the output is not checked.
+    fn rejected_output(&self, text: &str) -> Option<(String, usize)> {
+        let (constraint, retries) = self.config.checked_output.as_ref()?;
+        let problem = constraint.decode::<Value>(text).err()?;
+        Some((problem.to_string(), *retries))
+    }
+
+    /// Tell the model what was wrong with its answer, which is already in the history; the
+    /// next loop turn is the corrective model call.
+    async fn repair_output(&mut self, iteration: usize, problem: String) -> Result<(), Stop> {
+        self.output_repairs += 1;
+        self.ctx.messages.push(Message::user(format!(
+            "Your answer was rejected: {problem}. \
+             Reply again with only JSON in the required format."
+        )));
+        self.emit(AgentEvent::OutputRepair {
+            iteration,
+            problem: problem.clone(),
+        })
+        .await?;
+        self.fire(0, None, || HookKind::OutputRepair {
+            problem: problem.clone(),
+        })
+        .await
+        .map(drop)
     }
 
     /// Keep the rejected reply (as text, so no call is left without a result) and tell the
@@ -1099,23 +1183,34 @@ impl Run {
             })
             .await?;
             let mut forwarded = false;
-            self.summary.model_calls += 1;
-            let started = Instant::now();
-            let call = {
+            // Usage of a reply that failed: the server still spent it.
+            let mut wasted = Usage::default();
+            // Checked again here: a sibling run may have spent while the hooks ran.
+            let call = if self.meter.exhausted() {
+                Call::Limit
+            } else {
+                self.summary.model_calls += 1;
+                let started = Instant::now();
                 let span = Span::chat();
                 let call = span
-                    .instrument(self.call_once(prepared.request, attempt, &mut forwarded))
+                    .instrument(self.call_once(
+                        prepared.request,
+                        attempt,
+                        &mut forwarded,
+                        &mut wasted,
+                    ))
                     .await?;
                 match &call {
                     Call::Done(response) => span.reply(response),
                     Call::Failed(error) => span.failed(error),
-                    Call::Cancelled => {}
+                    Call::Cancelled | Call::Limit => {}
                 }
+                self.summary.model_time += started.elapsed();
                 call
             };
-            self.summary.model_time += started.elapsed();
-            if let Call::Done(response) = &call {
-                self.record(response.usage);
+            match &call {
+                Call::Done(response) => self.record(response.usage),
+                _ => self.record(wasted),
             }
             self.fire(attempt, None, || match &call {
                 Call::Done(response) => HookKind::AfterModelCall {
@@ -1127,9 +1222,16 @@ impl Run {
                 },
                 Call::Failed(error) => HookKind::AfterModelCall {
                     finish_reason: None,
-                    usage: Usage::default(),
+                    usage: wasted,
                     message: None,
                     error: Some(error.clone()),
+                    timing: None,
+                },
+                Call::Limit => HookKind::AfterModelCall {
+                    finish_reason: Some(FinishReason::TokenLimit),
+                    usage: Usage::default(),
+                    message: None,
+                    error: None,
                     timing: None,
                 },
                 Call::Cancelled => HookKind::AfterModelCall {
@@ -1177,6 +1279,7 @@ impl Run {
         request: ChatRequest,
         attempt: usize,
         forwarded: &mut bool,
+        wasted: &mut Usage,
     ) -> Result<Call, Stop> {
         // Backoffs inside the open call reach the hooks through an observer that travels
         // with the request, so they follow this call wherever a wrapper polls it.
@@ -1223,7 +1326,10 @@ impl Run {
             };
             match item {
                 None => break,
-                Some(Err(error)) => return Ok(Call::Failed(error)),
+                Some(Err(error)) => {
+                    *wasted = acc.usage();
+                    return Ok(Call::Failed(error));
+                }
                 Some(Ok(event)) => {
                     acc.push(&event);
                     *forwarded = true;
@@ -1231,9 +1337,13 @@ impl Run {
                 }
             }
         }
+        let usage = acc.usage();
         Ok(match acc.finish() {
             Ok(response) => Call::Done(Box::new(response)),
-            Err(error) => Call::Failed(error),
+            Err(error) => {
+                *wasted = usage;
+                Call::Failed(error)
+            }
         })
     }
 
@@ -1322,7 +1432,7 @@ impl Run {
             CancellationToken::new()
         };
         let metadata = Arc::new(self.ctx.metadata.clone());
-        let tool_usage = UsageSink::new(self.ancestor.clone());
+        let tool_usage = UsageSink::new(Some(self.meter.clone()));
         let (progress_tx, mut progress) = mpsc::channel(EVENT_BUFFER);
         let state = ToolState::new(self.ctx.state.clone());
         let mut set: JoinSet<ToolOutput> = JoinSet::new();

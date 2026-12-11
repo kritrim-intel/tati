@@ -39,15 +39,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             Arc::new(builder.build()?)
         }
-        Err(_) => Arc::new(MockModel::new(vec![Turn::text(
-            r#"{"sentiment":"positive","confidence":90}"#,
-        )])),
+        // The scripted model gets the type wrong first, so the check asks it again.
+        Err(_) => Arc::new(MockModel::new(vec![
+            Turn::text(r#"{"sentiment":"positive","confidence":"high"}"#),
+            Turn::text(r#"{"sentiment":"positive","confidence":90}"#),
+        ])),
     };
 
     let constraint = OutputConstraint::for_type::<Review>("review")?;
     let agent = Agent::builder("reviewer", model)
         .instructions("Classify the sentiment of the user's text.")
-        .output(constraint.clone())
+        // Check the answer inside the run and let the model correct it up to twice.
+        .output_checked(constraint.clone(), 2)
         .build()?;
 
     let response = agent.run("I love this library.", Context::new()).await?;

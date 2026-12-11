@@ -15,6 +15,31 @@ reply held reasoning. The retry uses an iteration. `empty_reply_retries(n)` sets
 (default 1); when they run out the run ends with `FinishReason::Error` and
 `ModelError::EmptyReply`, and a [delegated agent](../5-multi-agent/01-agent-as-a-tool.md) reports an error result.
 
+## Token limits
+
+`max_iterations` bounds how many model calls a run makes. `limits` bounds what it spends:
+
+```rust
+let agent = Agent::builder("helper", model)
+    .instructions("Be concise.")
+    .limits(RunLimits::default().output_tokens(4_000).total_tokens(40_000))
+    .build()?;
+```
+
+- The count is this run's, delegated child runs included. Usage already in the `Context` from
+  earlier runs does not count. A run paused for approval keeps its count when it resumes.
+- It is checked before each model call, and a run that has used at least the limit ends with
+  `FinishReason::TokenLimit`. The tool calls of the last reply still run, so the history stays
+  valid and you can continue it with a new run. No extra final answer is asked for.
+- A child agent stops at its own limit or at any limit above it, so a child can only be held
+  tighter than its parent.
+- Usage is known only once a reply is in, so a run can overshoot by the calls in flight: one,
+  or one per child running at the same time.
+- A server that reports no usage cannot be limited; nothing is estimated.
+
+See [`examples/run_limits.rs`](../../../examples/run_limits.rs)
+(`cargo run --example run_limits`).
+
 ## Build, then run
 
 ```rust
@@ -46,6 +71,7 @@ All continuity lives in the `Context` you pass in and get back (`tati::runtime::
 | `instructions(s)` | required | system prompt, must be non-empty |
 | `tool(t)` / `tool_shared(arc)` | none | duplicate or empty names are reported by `build()` |
 | `max_iterations(n)` | 10 | model calls per run, at least 1 |
+| `limits(RunLimits)` | none | token caps per run (see Token limits) |
 | `finalize_on_exhaustion(bool)` | off | reserve the last call for a tool-free answer |
 | `stop_at_tools([names])` | none | end the run when one of these succeeds; names must exist |
 | `response_format(..)` | server default | applied to every model call. Sampling and thinking are not set here: put them on the client with `default_options` |
@@ -55,7 +81,7 @@ All continuity lives in the `Context` you pass in and get back (`tati::runtime::
 | `tool_repair(policy)` | off | bounded corrective turns for malformed tool calls ([guide 09](02-tool-call-repair.md)) |
 
 `build()` returns `AgentBuildError` (`EmptyName`, `EmptyInstructions`, `ZeroIterations`,
-`Tool(ToolSetError)`, `UnknownStopTool(name)`), which converts into `tati::Error::Agent`.
+`ZeroTokenLimit`, `Tool(ToolSetError)`, `UnknownStopTool(name)`), which converts into `tati::Error::Agent`.
 
 ## The loop
 
@@ -100,6 +126,7 @@ order**, exactly one per call id, so a slow first tool never reorders the transc
 | `EndTurn` (or `MaxTokens`, ...) | the model answered without tool calls |
 | `EndTurn` | a `stop_at_tools` tool succeeded, or a successful tool called `ctx.stop_run()`; `response.message` is its result |
 | `IterationLimit` | `max_iterations` model calls were used (the last tool batch still ran), or the finalization turn answered |
+| `TokenLimit` | the run, or a run above it, reached a [token limit](#token-limits) |
 | `Cancelled` | the cancellation token fired |
 | `Error` | the model call failed; `response.error` holds the `ModelError`, the context keeps the history up to the failure |
 

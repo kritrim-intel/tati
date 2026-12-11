@@ -193,6 +193,11 @@ impl StreamAccumulator {
         }
     }
 
+    /// Usage seen so far, so a reply that fails to build can still be counted.
+    pub(crate) fn usage(&self) -> Usage {
+        self.usage
+    }
+
     /// Build the response. Fails with [`ModelError::Decode`] if the stream never stopped,
     /// or with [`ModelError::InvalidToolCall`] if a tool call's arguments are not valid
     /// JSON. If the finish reason is

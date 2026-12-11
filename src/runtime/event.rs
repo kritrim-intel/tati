@@ -74,6 +74,14 @@ pub enum AgentEvent {
         /// What was wrong, as told to the model.
         problem: String,
     },
+    /// A final answer did not have the shape asked for with `output_checked`; the next model
+    /// call is the corrective turn. Discard the rejected text if you have shown it.
+    OutputRepair {
+        /// Iteration whose reply was rejected.
+        iteration: usize,
+        /// What was wrong, as told to the model.
+        problem: String,
+    },
     /// The request view of the history was trimmed to the context budget before a model
     /// call (see `ContextPolicy`). Canonical history is untouched. Emitted after
     /// `ModelCall`, once per attempt that trimmed anything.

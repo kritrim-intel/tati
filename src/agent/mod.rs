@@ -23,8 +23,8 @@ pub use subagent::{SubagentBuildError, SubagentTool, SubagentToolBuilder};
 pub use crate::runtime::{
     AgentEvent, AgentResponse, AgentStream, CancelPolicy, CharTokenEstimator, Context,
     ContextBudget, ContextPolicy, DenialReason, Hook, HookError, HookEvent, HookKind, HookOutcome,
-    Interrupt, ParentRef, Pause, ReplacementTool, ResumeError, SlidingWindow, TokenEstimator,
-    ToolDenial, ToolExecution, ToolRepairPolicy,
+    Interrupt, ParentRef, Pause, ReplacementTool, ResumeError, RunLimits, SlidingWindow,
+    TokenEstimator, ToolDenial, ToolExecution, ToolRepairPolicy,
 };
 
 use crate::error::{Error, Result};

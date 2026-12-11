@@ -175,6 +175,7 @@ pub(crate) fn error_kind(error: &ModelError) -> &'static str {
         ModelError::Decode(_) => "decode",
         ModelError::EmptyReply { .. } => "empty_reply",
         ModelError::InvalidToolCall { .. } => "invalid_tool_call",
+        ModelError::InvalidOutput { .. } => "invalid_output",
     }
 }
 
@@ -196,6 +197,9 @@ pub(crate) fn run_event(event: &AgentEvent) {
         ),
         AgentEvent::ToolRepair { iteration, .. } => {
             tracing::warn!(target: "tati", iteration, "tool call repair");
+        }
+        AgentEvent::OutputRepair { iteration, .. } => {
+            tracing::warn!(target: "tati", iteration, "output repair");
         }
         AgentEvent::EmptyReply { iteration } => {
             tracing::warn!(target: "tati", iteration, "empty reply");

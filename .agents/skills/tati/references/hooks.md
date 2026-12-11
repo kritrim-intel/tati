@@ -32,7 +32,7 @@ Exported from `tati::agent` and `tati::runtime`.
 `HookEvent { run_id, agent, turn, attempt, position, kind, parent }` (`parent` is `Some(ParentRef)` inside an `as_tool` child run); `kind` is the non-exhaustive
 `HookKind` (use a wildcard arm): `RunStart`, `PrepareRequest`, `BeforeModelCall { request }`
 (exactly what was sent), `AfterModelCall { finish_reason, usage, message, error }`,
-`Retry(RetryEvent)`, `ContextOverflow`, `ToolRepair`, `BeforeToolCall`, `AfterToolCall`,
+`Retry(RetryEvent)`, `ContextOverflow`, `ToolRepair`, `OutputRepair`, `BeforeToolCall`, `AfterToolCall`,
 `RunEnd`. `turn` is the iteration (1-based), `attempt` the request attempt within the turn
 (0 outside a model call; for tool events the retries so far), `position` the tool call's index in its batch. Provider call ids can
 repeat: do not key on them. `run` and `run_stream` fire the same events.

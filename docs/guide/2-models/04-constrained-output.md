@@ -60,6 +60,35 @@ to closed. A `finalize_on_exhaustion` turn cut off by the token limit keeps
 Streaming needs nothing extra: the agent always streams, and the completed message is
 decoded at the end. Never decode a partial stream.
 
+## Checked output: let the model correct itself
+
+`output` asks the server to enforce the shape and leaves checking to you.
+`output_checked(constraint, retries)` also checks the final answer inside the run:
+
+```rust
+let agent = Agent::builder("reviewer", model)
+    .instructions("Classify the sentiment of the user's text.")
+    .output_checked(constraint.clone(), 2)
+    .build()?;
+```
+
+- A reply that does not decode stays in the history, followed by a user message naming the
+  problem, and the model is asked again, at most `retries` times. Each corrective turn uses
+  an iteration; these retries are counted apart from tool-call repairs and are kept over a
+  pause. `AgentEvent::OutputRepair` tells a streaming consumer to discard the text shown.
+- With no retry or iteration left, the run ends with `FinishReason::Error` and
+  `ModelError::InvalidOutput { message, reply }`. A `finalize_on_exhaustion` turn does not
+  count as a retry.
+- Only a completed answer is checked. Tool turns are not, nor a run that ends on
+  `MaxTokens`, cancellation, an iteration or token limit, a pause, a `stop_at_tools` result
+  or a direct call. `decode_output` refuses a run that did not end `EndTurn`, but a
+  `stop_at_tools` or direct-call result does end that way: it is not checked in the run, and
+  decodes if it happens to match.
+- A blank answer is handled first, by `empty_reply_retries`, and ends as
+  `ModelError::EmptyReply`.
+- The call is the same as `output` otherwise; whichever of `output`, `output_checked` and
+  `response_format` you set last wins.
+
 ## Capabilities: unsupported is an error
 
 Servers differ, and tati cannot probe them reliably, so you declare what yours supports:

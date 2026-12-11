@@ -228,6 +228,8 @@ pub enum FinishReason {
     Cancelled,
     /// An agent run used all its iterations.
     IterationLimit,
+    /// An agent run reached one of its token limits (see `RunLimits`).
+    TokenLimit,
     /// The prompt overflowed the context window.
     ContextWindowExceeded,
     /// An agent run ended because a model call failed.
@@ -247,6 +249,7 @@ impl FinishReason {
             FinishReason::MaxTokens => "max_tokens",
             FinishReason::Cancelled => "cancelled",
             FinishReason::IterationLimit => "iteration_limit",
+            FinishReason::TokenLimit => "token_limit",
             FinishReason::ContextWindowExceeded => "context_window_exceeded",
             FinishReason::Error => "error",
             FinishReason::Interrupt => "interrupt",
@@ -262,6 +265,7 @@ impl FinishReason {
             "max_tokens" => FinishReason::MaxTokens,
             "cancelled" => FinishReason::Cancelled,
             "iteration_limit" => FinishReason::IterationLimit,
+            "token_limit" => FinishReason::TokenLimit,
             "context_window_exceeded" => FinishReason::ContextWindowExceeded,
             "error" => FinishReason::Error,
             "interrupt" => FinishReason::Interrupt,
@@ -387,6 +391,7 @@ mod tests {
             FinishReason::MaxTokens,
             FinishReason::Cancelled,
             FinishReason::IterationLimit,
+            FinishReason::TokenLimit,
             FinishReason::ContextWindowExceeded,
             FinishReason::Error,
             FinishReason::Other("content_filter".into()),

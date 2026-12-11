@@ -1,0 +1,381 @@
+//! Seam: `Agent::run`, `run_stream` and `resume` with `MockModel` turns that report usage.
+//! Asserts when a run stops, what it spent and what its history holds.
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use serde::Deserialize;
+use serde_json::json;
+use tati::agent::{
+    Agent, AgentBuildError, AgentEvent, Context, DelegateBudget, DelegateTool, RunLimits,
+};
+use tati::error::ModelError;
+use tati::message::{Message, ToolCall, Usage};
+use tati::model::{
+    BlockDelta, BlockStart, ChannelStream, ChatModel, ChatRequest, ChatResponse, ChatStream,
+    FinishReason, StreamEvent,
+};
+use tati::runtime::{Hook, HookError, HookEvent, HookKind, HookOutcome, ToolRepairPolicy};
+use tati::testing::{MockModel, Turn};
+use tati::tool::{Approval, FunctionTool, ToolOutput};
+use tokio::sync::Notify;
+
+#[derive(Deserialize, schemars::JsonSchema)]
+struct NoArgs {}
+
+fn noop() -> FunctionTool {
+    FunctionTool::new("noop", "Does nothing.", |_: NoArgs, _| async {
+        Ok(ToolOutput::new("ok"))
+    })
+}
+
+fn usage(input_tokens: u64, output_tokens: u64) -> Usage {
+    Usage {
+        input_tokens,
+        output_tokens,
+        cached_tokens: 0,
+    }
+}
+
+fn calls_noop(id: &str) -> Turn {
+    Turn::tool_calls(vec![ToolCall::new(id, "noop", json!({}))]).with_usage(usage(100, 10))
+}
+
+fn agent(model: &Arc<MockModel>, limits: RunLimits) -> Agent {
+    Agent::builder("helper", model.clone())
+        .instructions("Help.")
+        .tool(noop())
+        .limits(limits)
+        .build()
+        .unwrap()
+}
+
+/// Every tool call in `messages` has exactly one result.
+fn assert_paired(messages: &[Message]) {
+    for call in messages.iter().flat_map(Message::tool_calls) {
+        let results = messages
+            .iter()
+            .filter(|m| matches!(m, Message::Tool { call_id, .. } if *call_id == call.id))
+            .count();
+        assert_eq!(results, 1, "{messages:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_output_limit_ends_the_run_after_the_crossing_reply_has_had_its_tools_run() {
+    let model = Arc::new(MockModel::new([
+        calls_noop("a"),
+        calls_noop("b"),
+        Turn::text("never asked"),
+    ]));
+    let response = agent(&model, RunLimits::default().output_tokens(20))
+        .run("go", Context::new())
+        .await
+        .unwrap();
+
+    assert_eq!(response.finish_reason, FinishReason::TokenLimit);
+    assert_eq!(model.call_count(), 2);
+    assert_eq!(response.usage, usage(200, 20));
+    assert!(response.error.is_none());
+    assert!(matches!(
+        response.context.messages.last(),
+        Some(Message::Tool { .. })
+    ));
+    assert_paired(&response.context.messages);
+}
+
+#[tokio::test]
+async fn a_total_limit_counts_input_and_output_in_run_and_run_stream() {
+    let limits = RunLimits::default().total_tokens(150);
+    let turns = || [calls_noop("a"), calls_noop("b"), Turn::text("never asked")];
+
+    let model = Arc::new(MockModel::new(turns()));
+    let response = agent(&model, limits)
+        .run("go", Context::new())
+        .await
+        .unwrap();
+    assert_eq!(response.finish_reason, FinishReason::TokenLimit);
+    assert_eq!(model.call_count(), 2);
+
+    let model = Arc::new(MockModel::new(turns()));
+    let mut stream = agent(&model, limits).run_stream("go", Context::new());
+    let mut finish = None;
+    while let Some(event) = stream.next().await {
+        if let AgentEvent::Done(response) = event {
+            finish = Some(response.finish_reason);
+        }
+    }
+    assert_eq!(finish, Some(FinishReason::TokenLimit));
+}
+
+#[tokio::test]
+async fn a_limit_that_is_not_reached_changes_nothing_and_does_not_carry_over_runs() {
+    let model = Arc::new(MockModel::new([
+        Turn::text("one").with_usage(usage(10, 8)),
+        Turn::text("two").with_usage(usage(10, 8)),
+    ]));
+    let agent = agent(&model, RunLimits::default().output_tokens(10));
+    let first = agent.run("go", Context::new()).await.unwrap();
+    assert_eq!(first.finish_reason, FinishReason::EndTurn);
+    // The context now holds 8 output tokens; the next run still has its own 10.
+    let second = agent.run("again", first.context).await.unwrap();
+    assert_eq!(second.finish_reason, FinishReason::EndTurn);
+    assert_eq!(second.context.usage, usage(20, 16));
+}
+
+#[tokio::test]
+async fn a_server_that_reports_no_usage_is_not_limited() {
+    let model = Arc::new(MockModel::new([
+        Turn::tool_calls(vec![ToolCall::new("a", "noop", json!({}))]),
+        Turn::text("done"),
+    ]));
+    let response = agent(&model, RunLimits::default().total_tokens(1))
+        .run("go", Context::new())
+        .await
+        .unwrap();
+    assert_eq!(response.finish_reason, FinishReason::EndTurn);
+}
+
+#[test]
+fn a_zero_limit_is_refused() {
+    for limits in [
+        RunLimits::default().output_tokens(0),
+        RunLimits::default().total_tokens(0),
+    ] {
+        let error = Agent::builder("helper", Arc::new(MockModel::from_texts(["x"])))
+            .instructions("Help.")
+            .limits(limits)
+            .build()
+            .err();
+        assert_eq!(error, Some(AgentBuildError::ZeroTokenLimit));
+    }
+}
+
+/// A lead whose only tool is a specialist that keeps calling `noop`.
+fn lead(
+    lead_limits: RunLimits,
+    child_limits: RunLimits,
+) -> (Agent, Arc<MockModel>, Arc<MockModel>) {
+    let child_model = Arc::new(MockModel::new([
+        calls_noop("c1"),
+        calls_noop("c2"),
+        calls_noop("c3"),
+        Turn::text("child done"),
+    ]));
+    let child = agent(&child_model, child_limits);
+    let tool = DelegateTool::builder(DelegateBudget::new(1, 20))
+        .specialist("worker", "Works.", &child)
+        .build()
+        .unwrap();
+    let lead_model = Arc::new(MockModel::new([
+        Turn::tool_calls(vec![ToolCall::new(
+            "d",
+            "delegate",
+            json!({"role": "worker", "task": "work"}),
+        )])
+        .with_usage(usage(100, 10)),
+        Turn::text("lead done").with_usage(usage(100, 10)),
+    ]));
+    let lead = Agent::builder("lead", lead_model.clone())
+        .instructions("You lead.")
+        .tool(tool)
+        .limits(lead_limits)
+        .build()
+        .unwrap();
+    (lead, lead_model, child_model)
+}
+
+fn only_result(messages: &[Message]) -> (&str, bool) {
+    messages
+        .iter()
+        .find_map(|m| match m {
+            Message::Tool {
+                content, is_error, ..
+            } => Some((content.as_str(), *is_error)),
+            _ => None,
+        })
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_parent_limit_stops_a_child_during_the_parent_s_tool_batch() {
+    let (lead, lead_model, child_model) =
+        lead(RunLimits::default().output_tokens(30), RunLimits::default());
+    let response = lead.run("go", Context::new()).await.unwrap();
+
+    assert_eq!(response.finish_reason, FinishReason::TokenLimit);
+    // Lead 10, child 10 + 10: the third child call is never made, nor the lead's second.
+    assert_eq!(child_model.call_count(), 2);
+    assert_eq!(lead_model.call_count(), 1);
+    assert_eq!(response.usage.output_tokens, 30);
+    let (content, is_error) = only_result(&response.context.messages);
+    assert!(is_error && content.contains("token limit"), "{content}");
+    assert_paired(&response.context.messages);
+}
+
+#[tokio::test]
+async fn a_child_may_have_a_tighter_limit_of_its_own() {
+    let (lead, lead_model, child_model) = lead(
+        RunLimits::default().output_tokens(1000),
+        RunLimits::default().output_tokens(10),
+    );
+    let response = lead.run("go", Context::new()).await.unwrap();
+
+    assert_eq!(response.finish_reason, FinishReason::EndTurn);
+    assert_eq!(child_model.call_count(), 1);
+    assert_eq!(lead_model.call_count(), 2);
+}
+
+#[tokio::test]
+async fn a_resumed_run_keeps_what_it_had_spent() {
+    let model = Arc::new(MockModel::new([
+        Turn::tool_calls(vec![ToolCall::new("a", "guarded", json!({}))]).with_usage(usage(100, 10)),
+        Turn::text("never asked"),
+    ]));
+    let guarded = FunctionTool::new("guarded", "Needs approval.", |_: NoArgs, _| async {
+        Ok(ToolOutput::new("ok"))
+    })
+    .with_approval(Approval::Always);
+    let agent = Agent::builder("helper", model.clone())
+        .instructions("Help.")
+        .tool(guarded)
+        .limits(RunLimits::default().output_tokens(10))
+        .build()
+        .unwrap();
+    let paused = agent.run("go", Context::new()).await.unwrap();
+    assert_eq!(paused.finish_reason, FinishReason::Interrupt);
+
+    // The pause survives serialisation with its spend.
+    let saved = serde_json::to_string(&paused.context).unwrap();
+    let context: Context = serde_json::from_str(&saved).unwrap();
+    let answers: Vec<_> = paused
+        .interrupts()
+        .map(|i| (i.id.clone(), json!(true)))
+        .collect();
+    let done = agent.resume(context, answers).await.unwrap();
+
+    assert_eq!(done.finish_reason, FinishReason::TokenLimit);
+    assert_eq!(model.call_count(), 1);
+    assert_paired(&done.context.messages);
+}
+
+/// A server that reports usage and then ends a reply whose tool arguments are not JSON.
+struct Malformed(std::sync::atomic::AtomicUsize);
+
+#[async_trait::async_trait]
+impl ChatModel for Malformed {
+    async fn chat(&self, _: ChatRequest) -> Result<ChatResponse, ModelError> {
+        Err(ModelError::InvalidRequest("streaming only".into()))
+    }
+
+    async fn chat_stream(&self, _: ChatRequest) -> Result<ChatStream, ModelError> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        let (tx, stream) = ChannelStream::channel(8);
+        for event in [
+            StreamEvent::ContentStart {
+                index: 0,
+                block: BlockStart::ToolCall {
+                    id: "a".into(),
+                    name: "noop".into(),
+                },
+            },
+            StreamEvent::ContentDelta {
+                index: 0,
+                delta: BlockDelta::ToolArguments("{".into()),
+            },
+            StreamEvent::Usage(usage(100, 10)),
+            StreamEvent::MessageStop {
+                finish_reason: FinishReason::ToolUse,
+            },
+        ] {
+            tx.try_send(Ok(event)).unwrap();
+        }
+        Ok(stream.boxed())
+    }
+}
+
+#[tokio::test]
+async fn a_malformed_reply_spends_against_the_limit() {
+    let model = Arc::new(Malformed(std::sync::atomic::AtomicUsize::new(0)));
+    let agent = Agent::builder("helper", model.clone())
+        .instructions("Help.")
+        .tool(noop())
+        .tool_repair(ToolRepairPolicy::new(3))
+        .limits(RunLimits::default().output_tokens(10))
+        .build()
+        .unwrap();
+    let response = agent.run("go", Context::new()).await.unwrap();
+
+    assert_eq!(response.finish_reason, FinishReason::TokenLimit);
+    assert_eq!(model.0.load(Ordering::SeqCst), 1);
+    assert_eq!(response.usage, usage(100, 10));
+}
+
+/// Holds a run before its model call until another run has spent.
+struct Wait(Arc<Notify>);
+
+#[async_trait::async_trait]
+impl Hook for Wait {
+    async fn on_event(&self, event: &HookEvent) -> Result<HookOutcome, HookError> {
+        if matches!(event.kind, HookKind::BeforeModelCall { .. }) {
+            self.0.notified().await;
+        }
+        Ok(HookOutcome::Continue)
+    }
+}
+
+struct Signal(Arc<Notify>);
+
+#[async_trait::async_trait]
+impl Hook for Signal {
+    async fn on_event(&self, event: &HookEvent) -> Result<HookOutcome, HookError> {
+        if matches!(event.kind, HookKind::AfterModelCall { .. }) {
+            self.0.notify_one();
+        }
+        Ok(HookOutcome::Continue)
+    }
+}
+
+#[tokio::test]
+async fn a_child_still_waiting_to_call_does_not_call_once_a_sibling_has_spent_the_limit() {
+    let spent = Arc::new(Notify::new());
+    let reply = || {
+        Arc::new(MockModel::new(
+            [Turn::text("ok").with_usage(usage(100, 10))],
+        ))
+    };
+    let (slow_model, fast_model) = (reply(), reply());
+    let slow = Agent::builder("slow", slow_model.clone())
+        .instructions("Work.")
+        .hook(Wait(spent.clone()))
+        .build()
+        .unwrap();
+    let fast = Agent::builder("fast", fast_model.clone())
+        .instructions("Work.")
+        .hook(Signal(spent))
+        .build()
+        .unwrap();
+    let tool = DelegateTool::builder(DelegateBudget::new(1, 20))
+        .specialist("slow", "Works.", &slow)
+        .specialist("fast", "Works.", &fast)
+        .build()
+        .unwrap();
+    let delegate =
+        |id: &str, role: &str| ToolCall::new(id, "delegate", json!({"role": role, "task": "work"}));
+    let lead_model = Arc::new(MockModel::new([Turn::tool_calls(vec![
+        delegate("s", "slow"),
+        delegate("f", "fast"),
+    ])
+    .with_usage(usage(100, 10))]));
+    let lead = Agent::builder("lead", lead_model)
+        .instructions("You lead.")
+        .tool(tool)
+        .limits(RunLimits::default().output_tokens(20))
+        .build()
+        .unwrap();
+    let response = lead.run("go", Context::new()).await.unwrap();
+
+    assert_eq!(response.finish_reason, FinishReason::TokenLimit);
+    assert_eq!(fast_model.call_count(), 1);
+    assert_eq!(slow_model.call_count(), 0);
+}

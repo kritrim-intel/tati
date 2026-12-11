@@ -59,3 +59,12 @@ Typed fields own `model`, `stream`, `stream_options`, `messages`, `tools`, `temp
 - Declare capabilities per server; never rely on the server rejecting an unknown field.
 - Decode only completed output, never a partial stream.
 - Test with the stub server (`tests/constrained.rs`); live checks stay opt-in.
+
+## Checked output
+
+`AgentBuilder::output_checked(constraint, retries)` also decodes the final answer inside the run.
+A bad reply stays in history with a corrective user message and the model is asked again
+(`AgentEvent::OutputRepair`, `HookKind::OutputRepair`); each retry uses an iteration. Out of
+retries: `FinishReason::Error` with `ModelError::InvalidOutput { message, reply }`. Tool turns,
+`MaxTokens`, limits, cancellation, pauses and `stop_at_tools` results are not checked, so still
+use `decode_output`.

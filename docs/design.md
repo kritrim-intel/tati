@@ -318,12 +318,15 @@ completed text against the schema (the tool validator) before deserializing into
 is declared per client on the builder; a request that needs an undeclared capability fails
 with `ModelError::InvalidRequest` before any network call. Precedence: typed fields own
 their wire keys, and an `extra` key colliding with one is an `InvalidRequest` error, never a
-silent overwrite. The module sits above `tool` (it reuses `validate_args`). See
+silent overwrite. The module sits above `tool` (it reuses `validate_args`).
+`AgentBuilder::output_checked(constraint, retries)` also decodes the completed answer inside the
+loop: a rejected reply stays in history with a corrective user message (`AgentEvent::OutputRepair`),
+and with no retry or iteration left the run ends `Error` with `ModelError::InvalidOutput`. See
 `docs/guide/2-models/04-constrained-output.md`.
 
 **Errors** are a `thiserror` enum from the start, covering the cases agentbyte only
 documents: `RateLimit { retry_after, message }`, `ContextOverflow`, `Auth`, `InvalidRequest`,
-`Api { status, body, retry_after }`, `Transport`, `Decode`, `InvalidToolCall { message, reply }`. `ModelError::classify` (pure) and
+`Api { status, body, retry_after }`, `Transport`, `Decode`, `InvalidToolCall { message, reply }`, `InvalidOutput { message, reply }`. `ModelError::classify` (pure) and
 `ModelError::from_http` (reads the `{"error": {..}}` envelope) do the classification;
 `tati::Error::Model` wraps `ModelError`. Implemented.
 
@@ -387,6 +390,12 @@ let response = agent.run("task", &mut ctx).await?;
   answer. Tool calls in one model reply run concurrently by default;
   `ToolExecution::Sequential` runs them one at a time in the model's order, for tools that change
   shared state.
+- **Token limits.** `RunLimits { output_tokens, total_tokens }` (`AgentBuilder::limits`, none
+  by default) is checked before each model call and ends the run with
+  `FinishReason::TokenLimit`; tool calls of the last reply still run. Each run has a
+  `UsageSink` holding its limits under the sink of the call that started it, so a child sees
+  every limit above it, also while the parent waits for its tools. `Pause` keeps the tokens
+  spent. Guide: `docs/guide/4-agents/01-agent-loop.md`.
 - **Events.** The loop is written once and emits events (`ModelCall`, `ModelResponse`,
   `ToolCall`, `ToolProgress`, `ToolResult`, `Error`, `Done`) through a `tokio::sync::mpsc` channel.
   `run()` consumes them and returns the final `AgentResponse`; `run_stream()` hands the
@@ -412,7 +421,7 @@ let response = agent.run("task", &mut ctx).await?;
   in registration order inside the executor, so `run` and `run_stream` fire the same events.
   `HookEvent { run_id, agent, turn, attempt, position, kind }`; kinds: run start/end,
   prepare-request, before/after model call (the request exactly as sent, after projection;
-  finish reason, usage), `Retry`, `ContextOverflow`, `ToolRepair`, before/after tool call.
+  finish reason, usage), `Retry`, `ContextOverflow`, `ToolRepair`, `OutputRepair`, before/after tool call.
   A hook answers `HookOutcome::{Continue, DenyTool, ReplaceCall, RunTool, ReplaceResult,
   RetryTool, AddToRequest}`. The changes follow Strands Rust (edit the call, select a tool,
   replace the result, retry from the before-call hooks; history keeps the model's call). Unlike

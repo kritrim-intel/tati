@@ -147,6 +147,9 @@ impl AgentTool {
             FinishReason::IterationLimit => {
                 return incomplete("stopped at its iteration limit before finishing");
             }
+            FinishReason::TokenLimit => {
+                return incomplete("reached its token limit before finishing");
+            }
             FinishReason::MaxTokens => {
                 return incomplete("ran out of output tokens before finishing");
             }

@@ -294,6 +294,11 @@ pub enum HookKind {
         /// What was wrong, as told to the model.
         problem: String,
     },
+    /// A final answer did not have the checked shape; the next turn is the corrective one.
+    OutputRepair {
+        /// What was wrong, as told to the model.
+        problem: String,
+    },
     /// A tool call is about to be dispatched; a hook may deny it with
     /// [`HookOutcome::DenyTool`] or change it with [`HookOutcome::ReplaceCall`] or
     /// [`HookOutcome::RunTool`].

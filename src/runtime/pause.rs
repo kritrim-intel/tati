@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use thiserror::Error;
 
-use crate::message::{Message, ToolCall};
+use crate::message::{Message, ToolCall, Usage};
 use crate::tool::ToolOutput;
 
 /// The version of the [`Pause`] record this build writes and resumes.
@@ -94,6 +94,12 @@ pub struct Pause {
     /// The pause is of a direct tool call, which ends without a model call.
     #[serde(default)]
     pub(crate) direct: bool,
+    /// Tokens the run had spent, so a resume does not start its limits over.
+    #[serde(default)]
+    pub(crate) spent: Usage,
+    /// Corrective turns already used for a checked output.
+    #[serde(default)]
+    pub(crate) output_repairs: usize,
 }
 
 impl Pause {

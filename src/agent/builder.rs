@@ -8,8 +8,10 @@ use thiserror::Error;
 use super::Agent;
 use crate::memory::{Memory, Recall, RecallPolicy};
 use crate::model::{ChatModel, ResponseFormat};
+use crate::output::OutputConstraint;
 use crate::runtime::{
-    CancelPolicy, ContextBudget, ContextPolicy, Hook, LoopConfig, ToolExecution, ToolRepairPolicy,
+    CancelPolicy, ContextBudget, ContextPolicy, Hook, LoopConfig, RunLimits, ToolExecution,
+    ToolRepairPolicy,
 };
 use crate::tool::{LiveTools, Tool, ToolSet, ToolSetError, ToolSource};
 
@@ -26,6 +28,9 @@ pub enum AgentBuildError {
     /// `max_iterations` is zero.
     #[error("max_iterations must be at least 1")]
     ZeroIterations,
+    /// A token limit is zero.
+    #[error("token limits must be at least 1")]
+    ZeroTokenLimit,
     /// The context window is under the 32k floor and the budget did not opt out with
     /// `ContextBudget::below_floor`.
     #[error("context window of {window} tokens is below the {minimum}-token minimum")]
@@ -69,6 +74,7 @@ pub struct AgentBuilder {
     finalize_on_exhaustion: bool,
     stop_at_tools: Vec<String>,
     response_format: Option<ResponseFormat>,
+    checked_output: Option<(OutputConstraint, usize)>,
     cancel_policy: CancelPolicy,
     tool_execution: ToolExecution,
     cancel_message: Option<String>,
@@ -78,6 +84,7 @@ pub struct AgentBuilder {
     max_tool_retries: usize,
     empty_reply_retries: usize,
     recall: Option<Recall>,
+    limits: RunLimits,
 }
 
 impl AgentBuilder {
@@ -92,6 +99,7 @@ impl AgentBuilder {
             finalize_on_exhaustion: false,
             stop_at_tools: Vec::new(),
             response_format: None,
+            checked_output: None,
             cancel_policy: CancelPolicy::default(),
             tool_execution: ToolExecution::default(),
             cancel_message: None,
@@ -101,6 +109,7 @@ impl AgentBuilder {
             max_tool_retries: DEFAULT_MAX_TOOL_RETRIES,
             empty_reply_retries: 1,
             recall: None,
+            limits: RunLimits::default(),
         }
     }
 
@@ -160,6 +169,13 @@ impl AgentBuilder {
         self
     }
 
+    /// Most tokens one run may spend, delegated runs included (default: no limit). See
+    /// [`RunLimits`].
+    pub fn limits(mut self, limits: RunLimits) -> Self {
+        self.limits = limits;
+        self
+    }
+
     /// Reserve the last iteration for a tool-free answer, so a run that would run out of
     /// iterations ends with a message (finish reason `IterationLimit`). Needs
     /// `max_iterations >= 2` and at least one tool; otherwise it has no effect.
@@ -178,6 +194,7 @@ impl AgentBuilder {
     /// Required answer shape for every model call.
     pub fn response_format(mut self, format: ResponseFormat) -> Self {
         self.response_format = Some(format);
+        self.checked_output = None;
         self
     }
 
@@ -186,8 +203,23 @@ impl AgentBuilder {
     /// [`AgentResponse::decode_output`](crate::runtime::AgentResponse::decode_output).
     /// The constraint applies to every model call of the run, so use it on agents without
     /// tools or with a model whose server allows tools and constraints together.
-    pub fn output(self, constraint: crate::output::OutputConstraint) -> Self {
+    pub fn output(self, constraint: OutputConstraint) -> Self {
         self.response_format(constraint.response_format())
+    }
+
+    /// Like [`output`](Self::output), and also check the final answer inside the run: a reply
+    /// that does not decode is answered with what was wrong and asked for again, at most
+    /// `retries` times. Each corrective turn uses an iteration. With none left the run ends
+    /// with `FinishReason::Error` and `ModelError::InvalidOutput`.
+    ///
+    /// Only a completed answer is checked, so a run that ends another way (cancelled, a
+    /// limit, a `stop_at_tools` result) may hold something else: decode with
+    /// [`AgentResponse::decode_output`](crate::runtime::AgentResponse::decode_output). A
+    /// blank answer is handled first, by [`empty_reply_retries`](Self::empty_reply_retries).
+    pub fn output_checked(mut self, constraint: OutputConstraint, retries: usize) -> Self {
+        self = self.output(constraint.clone());
+        self.checked_output = Some((constraint, retries));
+        self
     }
 
     /// Run the tool calls of one reply together (the default) or one at a time. Use
@@ -268,6 +300,9 @@ impl AgentBuilder {
         if self.max_iterations == 0 {
             return Err(AgentBuildError::ZeroIterations);
         }
+        if self.limits.is_zero() {
+            return Err(AgentBuildError::ZeroTokenLimit);
+        }
         if let Some(policy) = &self.context_policy
             && !policy.budget().allows_small_window()
             && policy.budget().context_window() < ContextBudget::MIN_CONTEXT_WINDOW
@@ -310,6 +345,7 @@ impl AgentBuilder {
                 finalize_on_exhaustion: self.finalize_on_exhaustion,
                 stop_at_tools: self.stop_at_tools.into_iter().collect::<HashSet<_>>(),
                 response_format: self.response_format,
+                checked_output: self.checked_output,
                 cancel_policy: self.cancel_policy,
                 tool_execution: self.tool_execution,
                 cancel_message: self.cancel_message,
@@ -319,6 +355,7 @@ impl AgentBuilder {
                 max_tool_retries: self.max_tool_retries,
                 empty_reply_retries: self.empty_reply_retries,
                 recall: self.recall,
+                limits: self.limits,
             }),
         })
     }
