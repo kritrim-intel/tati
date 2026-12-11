@@ -147,6 +147,21 @@ impl fmt::Debug for ToolError {
     }
 }
 
+/// The parent conversation a delegating tool may hand to its child.
+pub(crate) struct ParentHistory {
+    /// The history before the reply whose calls are running.
+    pub messages: Vec<crate::message::Message>,
+    /// Where the run's task is in `messages`. `None` for a direct call, which has none.
+    pub task_index: Option<usize>,
+}
+
+/// A tool that logs its `ToolContext` must not log the conversation.
+impl fmt::Debug for ParentHistory {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "ParentHistory({} messages)", self.messages.len())
+    }
+}
+
 /// Per-call context handed to [`Tool::call`].
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
@@ -166,6 +181,7 @@ pub struct ToolContext {
     state: ToolState,
     stop: Arc<AtomicBool>,
     pause: CallLink,
+    history: Option<Arc<ParentHistory>>,
 }
 
 impl ToolContext {
@@ -173,6 +189,7 @@ impl ToolContext {
     pub fn new(call_id: impl Into<String>, cancellation: CancellationToken) -> Self {
         Self {
             pause: CallLink::default(),
+            history: None,
             call_id: call_id.into(),
             cancellation,
             agent_name: String::new(),
@@ -229,6 +246,15 @@ impl ToolContext {
         self.usage = usage;
         self.tree = Some(tree);
         self
+    }
+
+    pub(crate) fn with_parent_history(mut self, history: Arc<ParentHistory>) -> Self {
+        self.history = Some(history);
+        self
+    }
+
+    pub(crate) fn parent_history(&self) -> Option<&ParentHistory> {
+        self.history.as_deref()
     }
 
     /// Raise `flag` when the tool asks the run to stop.
@@ -424,6 +450,14 @@ pub trait Tool: Send + Sync {
     #[doc(hidden)]
     fn delegation_limits(&self) -> Option<(usize, usize)> {
         None
+    }
+
+    /// Framework use: whether the tool hands the conversation to a child agent, so the run
+    /// takes a copy for the call. A wrapper around such a tool should forward it. The default
+    /// is `false`.
+    #[doc(hidden)]
+    fn wants_history(&self) -> bool {
+        false
     }
 
     /// Run the tool.

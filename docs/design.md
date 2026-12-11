@@ -508,6 +508,11 @@ let response = agent.run("task", &mut ctx).await?;
   holds a `ConcurrencyLimit` permit only for the request and its stream, so the parent has
   released it before tools run and a shared one-permit endpoint cannot deadlock. Guide:
   `docs/guide/5-multi-agent/01-agent-as-a-tool.md`.
+- **History inheritance.** `agent::HistoryInheritance` (default `None`) on `AgentTool`, each
+  delegate specialist and `SubagentTool` seeds the child's context with the parent history from
+  before the calling reply, cleaned to a valid view; `HistorySelector` chooses by run metadata.
+  The loop copies the history only when a tool of the batch `wants_history`. A paused child
+  resumes from its saved context.
 - **`DelegateTool` (M3.5).** `agent/delegate.rs` builds one `delegate` tool over a named roster
   of `AgentTool`s (`DelegateTool::builder(budget).specialist(role, description, &agent)`). The
   schema is hand-written: `role` is an `enum` of the roster, `task` a string, both required;

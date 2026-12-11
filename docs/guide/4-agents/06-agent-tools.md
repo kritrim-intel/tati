@@ -78,7 +78,9 @@ let tool = SubagentTool::builder(DelegateBudget::new(1, 12), model)
   turns)`. Turns are reserved before the subagent starts, so concurrent calls never overspend
   and a refusal reaches the model as a readable error. A subagent cannot start another unless
   the pool holds a subagent tool, and then depth still limits it.
-- **Fresh context.** The subagent sees its instructions and the task, nothing else.
+- **Fresh context.** By default the subagent sees its instructions and the task, nothing else.
+  `SubagentToolBuilder::history` lets it start with
+  [some of the conversation](../5-multi-agent/01-agent-as-a-tool.md#what-the-child-inherits).
 - **The model's text is untrusted.** `instructions` is model-written, and a subagent runs with
   tools you chose. Keep powerful tools out of the pool, or put them behind `Approval::Always`:
   approval of a pooled tool pauses the whole run, subagent included.

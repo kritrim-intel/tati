@@ -8,6 +8,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::Value;
 
+use super::HistoryInheritance;
 use crate::message::result_text;
 use crate::model::FinishReason;
 use crate::runtime::{
@@ -32,6 +33,10 @@ pub(super) fn refused(refusal: Refusal) -> ToolOutput {
         Refusal::Closed => "Error: the run this call belongs to has already ended".into(),
     })
 }
+
+/// What `task` is for when the child also gets some of the conversation.
+pub(super) const TASK_WITH_HISTORY: &str = "What the specialist agent should do. It may see \
+    earlier messages of this conversation, but say everything it needs to know.";
 
 /// The one argument of an agent tool.
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -95,6 +100,7 @@ pub struct AgentTool {
     name: String,
     description: String,
     max_result_chars: usize,
+    history: HistoryInheritance,
 }
 
 impl AgentTool {
@@ -104,6 +110,7 @@ impl AgentTool {
             name,
             description,
             max_result_chars: DEFAULT_MAX_RESULT_CHARS,
+            history: HistoryInheritance::None,
         }
     }
 
@@ -114,6 +121,14 @@ impl AgentTool {
     #[must_use]
     pub fn max_result_chars(mut self, max: usize) -> Self {
         self.max_result_chars = max.max(1);
+        self
+    }
+
+    /// How much of the parent's conversation the child starts with (default none). See
+    /// [`HistoryInheritance`].
+    #[must_use]
+    pub fn history(mut self, history: HistoryInheritance) -> Self {
+        self.history = history;
         self
     }
 
@@ -217,10 +232,14 @@ impl AgentTool {
     }
 
     /// Start the child, or resume it when this call is resuming after a pause inside it.
-    fn start(ctx: &ToolContext, task: String) -> Result<(Context, Start), String> {
+    fn start(&self, ctx: &ToolContext, task: String) -> Result<(Context, Start), String> {
         let call = ctx.call_link().lock();
         let Some(saved) = &call.saved else {
-            return Ok((Context::new(), Start::Task(task)));
+            let inherited = ctx
+                .parent_history()
+                .map(|parent| self.history.inherit(parent, ctx.metadata()))
+                .unwrap_or_default();
+            return Ok((Context::with_messages(inherited), Start::Task(task)));
         };
         let mut context: Context =
             serde_json::from_value(saved.clone()).map_err(|e| e.to_string())?;
@@ -283,7 +302,7 @@ impl AgentTool {
         ctx: &ToolContext,
         reservation: Option<Reservation>,
     ) -> ToolOutput {
-        let (context, start) = match Self::start(ctx, task) {
+        let (context, start) = match self.start(ctx, task) {
             Ok(start) => start,
             Err(problem) => {
                 return ToolOutput::error(format!(
@@ -349,7 +368,15 @@ impl Tool for AgentTool {
     }
 
     fn parameters(&self) -> Value {
-        schema_for::<TaskArgs>()
+        let mut schema = schema_for::<TaskArgs>();
+        if !self.history.is_none() {
+            schema["properties"]["task"]["description"] = TASK_WITH_HISTORY.into();
+        }
+        schema
+    }
+
+    fn wants_history(&self) -> bool {
+        !self.history.is_none()
     }
 
     fn result_cap(&self) -> Option<usize> {

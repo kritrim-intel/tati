@@ -20,15 +20,70 @@ let lead = Agent::builder("lead", model)
 ```
 
 `Agent::as_tool(name, description)` returns an `AgentTool`, which implements `Tool`. Its
-argument schema has one required string field, `task`. Nothing else of the parent's
+argument schema has one required string field, `task`. By default nothing else of the parent's
 conversation is passed down, so the model must put everything the specialist needs into
-`task`. `AgentTool::max_result_chars(n)` sets the answer cap.
+`task`; see [what the child inherits](#what-the-child-inherits) to change that.
+`AgentTool::max_result_chars(n)` sets the answer cap.
+
+## What the child inherits
+
+A small model's task for its child often leaves out what the user said. `history` lets the
+application pass some of the conversation along:
+
+```rust
+let tool = researcher
+    .as_tool("ask_researcher", "Ask the researcher a focused question.")
+    .history(HistoryInheritance::LastUserTask);
+```
+
+| `HistoryInheritance` | The child starts with |
+| --- | --- |
+| `None` (default) | nothing |
+| `LastUserTask` | the task the parent run was given (a direct call has none) |
+| `Recent(n)` | at least the last `n` messages, more where needed to keep a call with its results |
+| `Full` | the whole conversation |
+| `Custom(selector)` | what your `HistorySelector` returns |
+
+The model never chooses. To choose per user or per request, read the run's
+`Context::metadata` in a selector, which saves building one agent per policy:
+
+```rust
+struct ByUser;
+
+impl HistorySelector for ByUser {
+    fn select(&self, history: &[Message], metadata: &Map<String, Value>) -> Vec<Message> {
+        match metadata.get("share_history") {
+            Some(Value::Bool(true)) => history.to_vec(),
+            _ => Vec::new(),
+        }
+    }
+}
+```
+
+- "History" is the parent's conversation **before** the reply that made the call, so a child
+  never sees its own call or its siblings'. The `task` follows it as a new user message.
+- System messages and reasoning are never passed, and neither is a tool call without its
+  result. The parent's system prompt, metadata and state stay with the parent.
+- What is inherited is not copied back into the parent's history.
+- A child paused for approval keeps the history it started with.
+- The child's own `ContextPolicy` trims what it received; the task is always sent.
+- Inherited user messages can sit right before the task, which is a user message too. A chat
+  template that insists on alternating roles may refuse that; try yours before relying on it.
+- The tool descriptions change so the model is not told the child sees nothing.
+
+**Security.** History can hold secrets, personal data and untrusted tool output, and it goes
+to whatever model the child uses. A child on another server, or one with powerful tools,
+should get as little as it needs.
+
+For specialists use `DelegateToolBuilder::specialist_with_history`, and for the `subagent`
+tool `SubagentToolBuilder::history`.
 
 ## What one call does
 
 1. The `task` is validated (a missing or blank `task` is an error result, and no model call
    is made).
-2. The wrapped agent runs once, on a **fresh `Context`**: empty history, empty metadata, its
+2. The wrapped agent runs once, on a **fresh `Context`**: no history unless you ask for it,
+   empty metadata, its
    own instructions and tools. Concurrent calls (several tool calls in one model reply) and
    repeated calls never share a history; nothing the child learns is kept for the next call.
 3. The child's final text becomes the tool result, capped.

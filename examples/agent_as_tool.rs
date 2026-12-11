@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use serde_json::json;
 use tati::{
-    agent::{Agent, Context},
+    agent::{Agent, Context, HistoryInheritance},
     message::{ToolCall, Usage},
     model::{ChatModel, OpenAiCompatClient},
     testing::{MockModel, Turn},
@@ -69,7 +69,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "ask_researcher",
             "Ask the researcher one focused factual question.",
         )
-        .max_result_chars(500);
+        .max_result_chars(500)
+        // The researcher also sees what the user asked, not only the lead's wording of it.
+        .history(HistoryInheritance::LastUserTask);
 
     let lead = Agent::builder("lead", lead_model)
         .instructions("For factual questions, call ask_researcher with a complete question.")

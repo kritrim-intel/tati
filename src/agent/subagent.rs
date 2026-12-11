@@ -8,6 +8,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use thiserror::Error;
 
+use super::HistoryInheritance;
 use super::as_tool::refused;
 use super::delegate::DelegateBudget;
 use super::{Agent, DEFAULT_MAX_RESULT_CHARS};
@@ -53,6 +54,7 @@ pub struct SubagentToolBuilder {
     pool: Vec<Arc<dyn Tool>>,
     max_iterations: usize,
     max_result_chars: usize,
+    history: HistoryInheritance,
 }
 
 impl SubagentToolBuilder {
@@ -93,6 +95,14 @@ impl SubagentToolBuilder {
         self
     }
 
+    /// How much of the caller's conversation the subagent starts with (default none). See
+    /// [`HistoryInheritance`].
+    #[must_use]
+    pub fn history(mut self, history: HistoryInheritance) -> Self {
+        self.history = history;
+        self
+    }
+
     /// Most characters of a subagent's answer handed to its parent (default
     /// [`DEFAULT_MAX_RESULT_CHARS`]).
     #[must_use]
@@ -117,6 +127,7 @@ impl SubagentToolBuilder {
             pool: self.pool,
             max_iterations: self.max_iterations,
             max_result_chars: self.max_result_chars,
+            history: self.history,
         };
         // Building once now means a bad pool fails here, not in the middle of a run.
         tool.child(&None, None).map_err(SubagentBuildError::Pool)?;
@@ -128,8 +139,9 @@ impl SubagentToolBuilder {
 /// [`SubagentTool::builder`].
 ///
 /// The model gives a `task` and may add `instructions` and choose which of the pooled
-/// `tools` the subagent gets (all of them by default). The subagent sees only that, on a
-/// fresh context, and draws its turns and depth from the run tree like a
+/// `tools` the subagent gets (all of them by default). By default the subagent sees only
+/// that, on a fresh context ([`history`](SubagentToolBuilder::history) adds some of the
+/// conversation), and draws its turns and depth from the run tree like a
 /// [`DelegateTool`](super::DelegateTool): it can never spend more than the tree holds. It
 /// has no tools but the pool's, so it cannot start another subagent unless the pool holds
 /// this tool. The model's instructions are untrusted input: keep powerful tools out of the
@@ -143,6 +155,7 @@ pub struct SubagentTool {
     pool: Vec<Arc<dyn Tool>>,
     max_iterations: usize,
     max_result_chars: usize,
+    history: HistoryInheritance,
 }
 
 impl SubagentTool {
@@ -156,6 +169,7 @@ impl SubagentTool {
             pool: Vec::new(),
             max_iterations: DEFAULT_SUBAGENT_TURNS,
             max_result_chars: DEFAULT_MAX_RESULT_CHARS,
+            history: HistoryInheritance::None,
         }
     }
 
@@ -219,7 +233,9 @@ impl SubagentTool {
             Ok(resolved) => resolved,
             Err(problem) => return ToolOutput::error(format!("Error: {problem}")),
         };
-        let tool = agent.as_tool(self.name.clone(), String::new());
+        let tool = agent
+            .as_tool(self.name.clone(), String::new())
+            .history(self.history.clone());
         let link = ctx.tree().cloned().unwrap_or_else(TreeLink::root);
         let reservation = match link.reserve_child(tool.turns_wanted(ctx), self.budget.limits()) {
             Ok(reservation) => reservation,
@@ -237,9 +253,19 @@ impl Tool for SubagentTool {
     }
 
     fn description(&self) -> &str {
-        "Start a new agent for one self-contained task and get its answer back. It sees only \
-         what you give it: the task, and optionally extra instructions and a choice of tools. \
-         Use it to keep a long side task out of your own conversation."
+        if self.history.is_none() {
+            "Start a new agent for one self-contained task and get its answer back. It sees only \
+             what you give it: the task, and optionally extra instructions and a choice of tools. \
+             Use it to keep a long side task out of your own conversation."
+        } else {
+            "Start a new agent for one self-contained task and get its answer back. It may see \
+             earlier messages; give it the task, and optionally extra instructions and a choice \
+             of tools. Use it to keep a long side task out of your own conversation."
+        }
+    }
+
+    fn wants_history(&self) -> bool {
+        !self.history.is_none()
     }
 
     fn parameters(&self) -> Value {

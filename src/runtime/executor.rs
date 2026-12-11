@@ -36,8 +36,8 @@ use crate::model::{
 use crate::output::OutputConstraint;
 use crate::tool::LiveTools;
 use crate::tool::{
-    Approval, CallLink, Claim, Limits, Raised, Reservation, ToolContext, ToolOutput, ToolSet,
-    ToolState, TreeLink, UsageSink, deferred_listing, loaded_tools,
+    Approval, CallLink, Claim, Limits, ParentHistory, Raised, Reservation, ToolContext, ToolOutput,
+    ToolSet, ToolState, TreeLink, UsageSink, deferred_listing, loaded_tools,
 };
 
 /// Events buffered between the loop and its consumer. A slow consumer slows the loop.
@@ -1432,6 +1432,9 @@ impl Run {
             CancellationToken::new()
         };
         let metadata = Arc::new(self.ctx.metadata.clone());
+        // Copied when the first call that delegates with history starts, and given only to
+        // such calls.
+        let mut history: Option<Arc<ParentHistory>> = None;
         let tool_usage = UsageSink::new(Some(self.meter.clone()));
         let (progress_tx, mut progress) = mpsc::channel(EVENT_BUFFER);
         let state = ToolState::new(self.ctx.state.clone());
@@ -1478,7 +1481,19 @@ impl Run {
                     .with_state(state.clone())
                     .with_stop_flag(stop_flags[i].clone());
                 links[i] = CallLink::new(states[i].answers.clone(), states[i].saved.clone());
-                let ctx = ctx.with_call_link(links[i].clone());
+                let mut ctx = ctx.with_call_link(links[i].clone());
+                // Decided by the tool that runs now: a hook may have swapped it on a retry.
+                if tools.get(&owned.name).is_some_and(|t| t.wants_history()) {
+                    let parent = history.get_or_insert_with(|| {
+                        // The reply that made the calls is last in the history and is left out.
+                        let before = self.ctx.messages.len().saturating_sub(1);
+                        Arc::new(ParentHistory {
+                            messages: self.ctx.messages[..before].to_vec(),
+                            task_index: (!self.direct).then_some(self.task_index),
+                        })
+                    });
+                    ctx = ctx.with_parent_history(parent.clone());
+                }
                 let known = tools.contains(&owned.name);
                 let name = if known { &owned.name } else { "unknown" };
                 let span = Span::tool(name, &call.id);

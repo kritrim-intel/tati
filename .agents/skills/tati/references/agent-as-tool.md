@@ -25,7 +25,11 @@ let lead = Agent::builder("lead", model).instructions("..").tool(tool).build()?;
 ## Per-call behavior
 
 - Each call runs the wrapped agent on a fresh `Context` (no shared history or metadata), so
-  concurrent and repeated calls are isolated. The child only sees `task`: write a full brief.
+  concurrent and repeated calls are isolated. By default the child only sees `task`.
+- `.history(HistoryInheritance::{LastUserTask, Recent(n), Full, Custom(selector)})` also gives it
+  the parent's conversation before the calling reply (no system messages, reasoning or unpaired
+  tool calls). `HistorySelector::select(history, metadata)` picks per run from `Context::metadata`.
+  History can carry secrets and untrusted text to the child's model.
 - The result is the child's final text, held to `max_result_chars` characters as a hard
   ceiling (the `[truncated: N more characters omitted]` note counts); error text is bounded too;
   an empty answer becomes a placeholder.

@@ -7,6 +7,7 @@
 mod as_tool;
 mod builder;
 mod delegate;
+mod history;
 #[cfg(feature = "tools")]
 mod subagent;
 
@@ -17,6 +18,7 @@ use tokio_util::sync::CancellationToken;
 pub use as_tool::{AgentTool, DEFAULT_MAX_RESULT_CHARS};
 pub use builder::{AgentBuildError, AgentBuilder};
 pub use delegate::{DelegateBudget, DelegateBuildError, DelegateTool, DelegateToolBuilder};
+pub use history::{HistoryInheritance, HistorySelector};
 #[cfg(feature = "tools")]
 pub use subagent::{SubagentBuildError, SubagentTool, SubagentToolBuilder};
 

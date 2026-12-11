@@ -6,6 +6,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use thiserror::Error;
 
+use super::HistoryInheritance;
 use super::as_tool::{AgentTool, refused};
 use super::{Agent, DEFAULT_MAX_RESULT_CHARS};
 use crate::tool::{Limits, Tool, ToolContext, ToolError, ToolOutput, TreeLink, cap_chars};
@@ -113,6 +114,22 @@ impl DelegateToolBuilder {
         self
     }
 
+    /// Like [`specialist`](Self::specialist), starting it with some of the lead's
+    /// conversation. See [`HistoryInheritance`].
+    #[must_use]
+    pub fn specialist_with_history(
+        mut self,
+        role: impl Into<String>,
+        description: impl Into<String>,
+        agent: &Agent,
+        history: HistoryInheritance,
+    ) -> Self {
+        let role = role.into();
+        let tool = agent.as_tool(role.clone(), String::new()).history(history);
+        self.specialists.push((role, description.into(), tool));
+        self
+    }
+
     /// Name of the tool (default `delegate`).
     #[must_use]
     pub fn name(mut self, name: impl Into<String>) -> Self {
@@ -157,9 +174,13 @@ impl DelegateToolBuilder {
             .iter()
             .map(|s| format!("- {}: {}", s.role, s.description))
             .collect();
+        let sees = if roster.iter().any(|s| s.tool.wants_history()) {
+            "A specialist may see earlier messages, but include everything it needs."
+        } else {
+            "The specialist sees only the task, so include everything it needs."
+        };
         let description = format!(
-            "Hand a self-contained task to a specialist and get its answer back. \
-             The specialist sees only the task, so include everything it needs. Roles:\n{}",
+            "Hand a self-contained task to a specialist and get its answer back. {sees} Roles:\n{}",
             lines.join("\n")
         );
         Ok(DelegateTool {
@@ -256,7 +277,11 @@ impl Tool for DelegateTool {
                 },
                 "task": {
                     "type": "string",
-                    "description": "What the specialist should do, with everything it needs to know: it sees nothing else of the conversation."
+                    "description": if self.wants_history() {
+                        super::as_tool::TASK_WITH_HISTORY
+                    } else {
+                        "What the specialist should do, with everything it needs to know: it sees nothing else of the conversation."
+                    }
                 }
             },
             "required": ["role", "task"],
@@ -266,6 +291,10 @@ impl Tool for DelegateTool {
 
     fn result_cap(&self) -> Option<usize> {
         Some(self.max_result_chars)
+    }
+
+    fn wants_history(&self) -> bool {
+        self.roster.iter().any(|s| s.tool.wants_history())
     }
 
     fn delegation_limits(&self) -> Option<(usize, usize)> {

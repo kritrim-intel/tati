@@ -30,7 +30,7 @@ the roster) and `task`.
 
 Unknown role, blank task, bad shape, depth reached, or no free turns each give an error
 `ToolOutput` paired with the call (all capped at `max_result_chars`). Otherwise the specialist
-runs on a fresh context with its own model and tools, its iteration limit lowered to the grant;
+runs on a fresh context (`specialist_with_history` adds some of the lead's) with its own model and tools, its iteration limit lowered to the grant;
 its capped final text is the result and unused turns come back. The lead writes the final answer.
 
 ## The shared budget
@@ -58,4 +58,4 @@ its capped final text is the result and unused turns come back. The lead writes 
 
 - Build every delegate tool of one tree from clones of one `DelegateBudget`.
 - Do not add dynamic roles at run time; the roster is fixed at `build()`.
-- Do not tell the model to delegate without writing a full task: the specialist sees only it.
+- Do not tell the model to delegate without writing a full task: by default the specialist sees only it.

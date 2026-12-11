@@ -18,7 +18,7 @@ Agent::builder("lead", model)
   `{"message": ..}`. The constant `HANDOFF_QUESTION` names the question.
 - `notebook`: notes live in `Context::state["notebooks"]` (`NOTEBOOK_STATE_KEY`), so they persist
   with sessions. `notebook_with(max_bytes)` sets the size cap (64 KiB default).
-- `SubagentTool::builder(DelegateBudget::new(depth, turns), model)` then `.instructions(..)`,
+- `SubagentTool::builder(DelegateBudget::new(depth, turns), model)` then `.history(HistoryInheritance::..)` (default none), `.instructions(..)`,
   `.tool(..)` (the pool), `.max_iterations(n)`, `.max_result_chars(n)`, `.name(..)`, `.build()?`.
   The model gives `task`, optional `instructions`, optional `tools` (names from the pool). It
   shares the run-tree budget with `DelegateTool`. Its instructions are model-written: keep

@@ -41,7 +41,8 @@ description lists each role with its description. Use your own role enum by pass
 2. The depth is checked: a run that is already `max_depth` levels deep gets an error.
 3. Turns are **reserved** out of the calling run's unspent turns: the specialist's
    `max_iterations`, or what is free if that is smaller. Nothing free gives an error result.
-4. The specialist runs on a fresh `Context` with its own model, instructions and tools, with
+4. The specialist runs on a fresh `Context` (add `specialist_with_history` to give it
+   [some of the lead's conversation](01-agent-as-a-tool.md#what-the-child-inherits)) with its own model, instructions and tools, with
    its iteration limit lowered to the grant. Its final text, capped, is the result.
 5. When the call ends, turns the specialist did not use are free again.
 
