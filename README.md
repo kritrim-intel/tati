@@ -55,6 +55,7 @@ The default build has no optional parts.
 | `mcp` | An [MCP client](docs/guide/1-tools/04-mcp.md): use the tools, prompts and resources of Model Context Protocol servers over stdio or streamable HTTP, configured with an `mcp.json` file. |
 | `macros` | The [`#[tool]` macro](docs/guide/1-tools/06-tool-macro.md): a tool from a plain `async fn`, with doc comments as descriptions and readable compile errors. Lives in the `tati-macros` crate of this workspace. |
 | *(core)* | [Deferred tool loading](docs/guide/4-agents/07-deferred-loading.md): list tools by name and let the model load a schema when it needs it, saving most of the schema tokens when many tools are offered. |
+| *(core)* | [Savings estimate](docs/guide/6-quality/04-observability.md#savings-estimate): `Usage::cost` prices a run's tokens at a hosted model's `TokenPrice`, so you can see what running locally saves. |
 | `web` | [Web tools](docs/guide/1-tools/05-web-tools.md): `web_fetch` reads a page as markdown, `http_request` calls an API; redirects, size and time are bounded and private addresses are refused. |
 | `tools` | [Ready-made tools](docs/guide/1-tools/03-ready-made-tools.md) for files and code (`read`, `write`, `edit`, `shell`, `python_repl`, `bash`) and the [sandbox](docs/guide/1-tools/02-sandbox.md) they run through, plus [agent tools](docs/guide/4-agents/06-agent-tools.md) (`sleep`, `stop`, `handoff_to_user`, `notebook`, `subagent`, and `mcp_router` with `mcp`). |
 

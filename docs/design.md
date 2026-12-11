@@ -356,7 +356,8 @@ does not use them yet.
 
 **Savings estimate (implemented).** `Usage::cost(&TokenPrice)` prices token counts at rates
 the caller gives, so a local run can be compared with a hosted one. There is no price table
-(it would go stale), no cost field on responses and no spending limit; token limits cover that.
+(it would go stale), no cost field on responses and no spending limit. Run token limits bound
+tokens, not money: they ignore prices, a call can overshoot and unreported usage is not counted.
 
 **Observability (implemented).** `ChatResponse::timing` (`Timing`, `ServerTiming`) is set by
 `OpenAiCompatClient` and travels a stream as `StreamEvent::Timing`; equality ignores it.

@@ -39,7 +39,7 @@ it is listed as planned, with no link.
 
 | Topic | When to read it | Reference path |
 | --- | --- | --- |
-| message, error, model types | `Message`, `ToolCall`, `Usage`, `ModelError` and its classifier, the `ChatModel` trait, `ChatRequest`/`ChatResponse`, `FinishReason`, stream events. Status: shipped (Milestone 1, core types). | [references/message-model-types.md](references/message-model-types.md) |
+| message, error, model types | `Message`, `ToolCall`, `Usage`, `TokenPrice` and `Usage::cost` (cost estimates), `ModelError` and its classifier, the `ChatModel` trait, `ChatRequest`/`ChatResponse`, `FinishReason`, stream events. Status: shipped (Milestone 1, core types). | [references/message-model-types.md](references/message-model-types.md) |
 | model-client | `OpenAiCompatClient`, Ollama and llama-server presets, non-streaming and streaming, the stub-server test helper. Status: shipped (Milestone 1). | [references/model-client.md](references/model-client.md) |
 | tool | `Tool`, `FunctionTool` (closure tools), `ToolSet` (portable names only), `ToolOutput` (text plus JSON, image and document blocks), `ToolError`, schema derivation, normalization and argument validation. Status: shipped (Milestone 1). | [references/tool.md](references/tool.md) |
 | testing | `MockModel` and `Turn`: scripted `ChatModel` that replays text, tool-call, reasoning, usage and error turns and records requests. Status: shipped (Milestone 1). | [references/testing.md](references/testing.md) |
