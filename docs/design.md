@@ -345,6 +345,15 @@ deterministic. `ConcurrencyLimit` (a shared semaphore) gates attempts per endpoi
 permit is held per attempt or open stream, never during backoff. Cancellation is the
 agent loop dropping the model future. See `docs/guide/2-models/03-retry.md`.
 
+**Embeddings (implemented).** `EmbeddingModel` (`model/embedding.rs`) is async and
+object-safe, with one method from texts to an `EmbeddingResponse`. `OpenAiCompatEmbedder` calls
+`/embeddings` on Ollama, `llama-server` or a compatible server; it is separate from the chat
+client because the model differs. Long lists are batched and sent one after another, since a
+local server often has one slot. A call returns every vector or an error: bad input is refused
+before any request, and a reply with a wrong count, index, length or value is a decode error.
+Vectors are not normalised. There is no retry wrapper for embeddings, and recall in `Memory`
+does not use them yet.
+
 **Observability (implemented).** `ChatResponse::timing` (`Timing`, `ServerTiming`) is set by
 `OpenAiCompatClient` and travels a stream as `StreamEvent::Timing`; equality ignores it.
 `AgentResponse::summary` (`RunSummary`) counts this run's model and tool calls and their time.
@@ -668,7 +677,7 @@ replaced (crate unreleased, no shim). Guide: `docs/guide/5-multi-agent/03-workfl
 ### Out of scope for the first version
 
 Middleware chain object, context providers, multimodal messages, orchestration patterns
-(round-robin, plan-based), agent-to-agent protocol, embeddings, pricing tables,
+(round-robin, plan-based), agent-to-agent protocol, pricing tables,
 evaluation, and the web UI. Workflow arrived after the agent loop (Milestone 3.6).
 
 ## 3. Build order

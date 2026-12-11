@@ -108,6 +108,8 @@ const OVERFLOW_TEXT: &[&str] = &[
     "prompt too long",
     "too many tokens",
     "input is too long",
+    // llama-server, for an embedding input over its batch size.
+    "is too large to process",
 ];
 
 impl ModelError {

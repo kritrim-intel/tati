@@ -2,6 +2,7 @@
 
 mod capabilities;
 mod dialect;
+mod embedding;
 #[cfg(feature = "tracing")]
 mod logged;
 mod openai;
@@ -18,6 +19,9 @@ pub use capabilities::ModelCapabilities;
 pub use dialect::{
     Dialect, GenericDialect, LlamaServerDialect, OllamaDialect, standard_sampling,
     standard_tool_choice,
+};
+pub use embedding::{
+    EmbeddingModel, EmbeddingResponse, OpenAiCompatEmbedder, OpenAiCompatEmbedderBuilder,
 };
 #[cfg(feature = "tracing")]
 pub use logged::Logged;

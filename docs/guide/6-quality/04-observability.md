@@ -61,4 +61,6 @@ For calls you make without an agent, wrap the model in `Logged`:
 let model = Logged::new(Arc::new(OpenAiCompatClient::ollama("qwen3.5:4b").build()?));
 ```
 
-A `Logged` model used by an agent still gets one span a call.
+A `Logged` model used by an agent still gets one span a call. An
+[embedding call](../2-models/06-embeddings.md) opens its own `embeddings` span, with the model,
+input tokens and duration and neither the texts nor the vectors.

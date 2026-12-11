@@ -163,7 +163,7 @@ mod spans {
     use std::fmt::Debug;
     use std::sync::Mutex;
 
-    use tati::model::{Logged, Retry, RetryPolicy};
+    use tati::model::{EmbeddingModel, Logged, OpenAiCompatEmbedder, Retry, RetryPolicy};
     use tracing::field::{Field, Visit};
     use tracing::span::{Attributes, Id, Record};
     use tracing::{Event, Metadata, Subscriber};
@@ -384,5 +384,34 @@ mod spans {
         assert_eq!(chats[0].fields["gen_ai.usage.input_tokens"], "3");
         assert_eq!(recorder.messages(), ["retrying the model call"]);
         assert!(!recorder.everything().contains("SECRET"));
+    }
+
+    #[tokio::test]
+    async fn an_embedding_call_has_a_span_without_content() {
+        let stub = StubServer::start(vec![
+            StubReply::json(json!({"model": "e", "usage": {"prompt_tokens": 5},
+                "data": [{"index": 0, "embedding": [0.125]}]})),
+            StubReply::text(401, "SECRET-BODY"),
+        ])
+        .await;
+        let recorder = Recorder::default();
+        let _guard = tracing::subscriber::set_default(recorder.clone());
+        let model = OpenAiCompatEmbedder::ollama("e")
+            .base_url(stub.base_url())
+            .build()
+            .unwrap();
+
+        model.embed(vec!["SECRET-TEXT".into()]).await.unwrap();
+        model.embed(vec!["SECRET-TEXT".into()]).await.unwrap_err();
+
+        let spans = recorder.named("embeddings");
+        assert_eq!(spans.len(), 2);
+        assert_eq!(spans[0].fields["gen_ai.operation.name"], "embeddings");
+        assert_eq!(spans[0].fields["gen_ai.response.model"], "e");
+        assert_eq!(spans[0].fields["gen_ai.usage.input_tokens"], "5");
+        assert!(spans[0].fields.contains_key("tati.duration_ms"));
+        assert_eq!(spans[1].fields["error.type"], "auth");
+        let all = recorder.everything();
+        assert!(!all.contains("SECRET") && !all.contains("0.125"), "{all}");
     }
 }

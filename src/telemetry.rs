@@ -49,6 +49,25 @@ impl Span {
         ))
     }
 
+    pub(crate) fn embeddings() -> Self {
+        Self(tracing::info_span!(
+            target: "tati",
+            "embeddings",
+            gen_ai.operation.name = "embeddings",
+            gen_ai.response.model = tracing::field::Empty,
+            gen_ai.usage.input_tokens = tracing::field::Empty,
+            tati.duration_ms = tracing::field::Empty,
+            error.type = tracing::field::Empty,
+        ))
+    }
+
+    pub(crate) fn embedded(&self, model: &str, input_tokens: u64, duration: std::time::Duration) {
+        self.model(model);
+        self.0.record("gen_ai.usage.input_tokens", input_tokens);
+        let millis = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
+        self.0.record("tati.duration_ms", millis);
+    }
+
     pub(crate) fn tool(name: &str, call_id: &str) -> Self {
         Self(tracing::info_span!(
             target: "tati",
@@ -131,6 +150,12 @@ impl Span {
     pub(crate) fn chat() -> Self {
         Self()
     }
+
+    pub(crate) fn embeddings() -> Self {
+        Self()
+    }
+
+    pub(crate) fn embedded(&self, _: &str, _: u64, _: std::time::Duration) {}
 
     pub(crate) fn tool(_: &str, _: &str) -> Self {
         Self()
