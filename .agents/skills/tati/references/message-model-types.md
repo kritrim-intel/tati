@@ -22,6 +22,9 @@ errors or process streamed model output.
 Constructors: `Message::system/user/assistant/assistant_with_tools/tool/tool_error`.
 Accessors: `content()`, `tool_calls()`. `ToolCall { id, name, arguments: serde_json::Value }`.
 `Usage { input_tokens, output_tokens, cached_tokens }` supports `+`, `+=`, `total_tokens()`.
+`usage.cost(&TokenPrice::new(input, output)?)` estimates what those tokens would cost at a
+hosted model's prices per million (`.cached_input(price)` for cache reads); tati ships no
+prices.
 
 ## Errors and classification
 

@@ -55,6 +55,8 @@ model calls, failed memory recall and failed hooks.
 error message or key. A tool name the model made up is recorded as `unknown`. To keep content,
 use a [hook](../4-agents/03-hooks.md), where you decide what is stored and where.
 
+For what a run saved, see [Savings estimate](#savings-estimate).
+
 For calls you make without an agent, wrap the model in `Logged`:
 
 ```rust
@@ -64,3 +66,23 @@ let model = Logged::new(Arc::new(OpenAiCompatClient::ollama("qwen3.5:4b").build(
 A `Logged` model used by an agent still gets one span a call. An
 [embedding call](../2-models/06-embeddings.md) opens its own `embeddings` span, with the model,
 input tokens and duration and neither the texts nor the vectors.
+
+## Savings estimate
+
+Give tati the prices of a hosted model you would otherwise use, and it prices any `Usage`:
+
+```rust
+use tati::message::TokenPrice;
+
+// Per million tokens, in any one currency. Take them from the provider's price page.
+let price = TokenPrice::new(2.0, 10.0)?.cached_input(0.5)?;
+let this_run = run.usage.cost(&price);
+let this_session = run.context.usage.cost(&price);
+```
+
+`run.usage` includes delegated agents. For [embeddings](../2-models/06-embeddings.md), pass
+`Usage { input_tokens: response.input_tokens, ..Default::default() }`.
+
+It is an estimate. A hosted model counts tokens differently and may need more or fewer calls,
+reasoning tokens are counted as output, and your electricity and hardware are not subtracted.
+tati ships no price table.

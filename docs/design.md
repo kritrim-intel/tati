@@ -354,6 +354,10 @@ before any request, and a reply with a wrong count, index, length or value is a 
 Vectors are not normalised. There is no retry wrapper for embeddings, and recall in `Memory`
 does not use them yet.
 
+**Savings estimate (implemented).** `Usage::cost(&TokenPrice)` prices token counts at rates
+the caller gives, so a local run can be compared with a hosted one. There is no price table
+(it would go stale), no cost field on responses and no spending limit; token limits cover that.
+
 **Observability (implemented).** `ChatResponse::timing` (`Timing`, `ServerTiming`) is set by
 `OpenAiCompatClient` and travels a stream as `StreamEvent::Timing`; equality ignores it.
 `AgentResponse::summary` (`RunSummary`) counts this run's model and tool calls and their time.
@@ -682,7 +686,7 @@ replaced (crate unreleased, no shim). Guide: `docs/guide/5-multi-agent/03-workfl
 ### Out of scope for the first version
 
 Middleware chain object, context providers, multimodal messages, orchestration patterns
-(round-robin, plan-based), agent-to-agent protocol, pricing tables,
+(round-robin, plan-based), agent-to-agent protocol, pricing tables (a caller's own prices are supported),
 evaluation, and the web UI. Workflow arrived after the agent loop (Milestone 3.6).
 
 ## 3. Build order

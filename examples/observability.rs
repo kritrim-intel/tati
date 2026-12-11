@@ -11,6 +11,7 @@ use std::sync::Arc;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use tati::agent::{Agent, AgentEvent, Context};
+use tati::message::TokenPrice;
 use tati::model::{OpenAiCompatClient, StreamEvent};
 use tati::tool::{FunctionTool, ToolError, ToolOutput};
 
@@ -42,6 +43,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ))
         .build()?;
 
+    // Example prices per million tokens; use those of the hosted model you compare with.
+    let price = TokenPrice::new(1.0, 4.0)?;
+
     let mut stream = agent.run_stream("What is 17 + 25?", Context::new());
     while let Some(event) = stream.next().await {
         match event {
@@ -59,6 +63,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     run.summary.model_calls,
                     run.summary.model_time,
                     run.usage.total_tokens()
+                );
+                println!(
+                    "hosted, at the example prices: {:.5}",
+                    run.usage.cost(&price)
                 );
                 for (name, tool) in &run.summary.tools {
                     println!(

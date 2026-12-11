@@ -23,7 +23,7 @@ Features add to each other without conflict, and `--all-features` builds all of 
 
 Everything in the [guide index](../README.md) that is not marked with a feature: the agent loop,
 hooks, approval and pause, sessions and memory, delegation, workflows, constrained output,
-embeddings, retry, context management and the mock model for tests.
+embeddings, savings estimates, retry, context management and the mock model for tests.
 
 ## When a feature is off
 

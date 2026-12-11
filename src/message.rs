@@ -1,6 +1,7 @@
 //! Conversation messages shared by every layer.
 
 mod content;
+mod price;
 
 use std::ops::{Add, AddAssign};
 
@@ -9,6 +10,7 @@ use serde_json::Value;
 
 pub(crate) use content::result_text;
 pub use content::{ContentBlock, DocumentFormat, DocumentSource, ImageFormat, ImageSource};
+pub use price::{PriceError, TokenPrice};
 
 /// A tool invocation requested by the model.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
