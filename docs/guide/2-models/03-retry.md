@@ -57,12 +57,18 @@ event arrives, so a connection that dies right after the headers is still retrie
 caller never sees a duplicate start. Once a content event is forwarded, later errors pass
 through as `Err` items and nothing is retried, because replaying would duplicate output.
 
+When the last attempt fails after the server reported usage, the call returns a stream that
+yields that `Usage` and then the error, instead of failing at once, so the tokens that attempt
+cost are not lost. Read the stream to the end. An attempt that is retried has its usage
+dropped.
+
 ## Admission and cancellation
 
 `ConcurrencyLimit` wraps a semaphore. Each attempt takes a permit and returns it when the
 attempt ends, so a call sleeping in backoff does not block other agents. A stream holds its
-permit until it finishes or the consumer drops it (a background task notices the closed
-channel). Share one limit across every `Retry` that targets the same server.
+permit until the consumer has read it to the end or drops it. The agent loop counts a call's
+usage as it reads it, so the next call waiting for the endpoint sees a token limit that call
+has just used up. Share one limit across every `Retry` that targets the same server.
 
 Retry has no cancellation parameter. The agent loop drops the model future when a run is
 cancelled, which drops the backoff sleep; no further attempt is made.

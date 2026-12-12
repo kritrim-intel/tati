@@ -8,8 +8,9 @@
 
 use std::future::{Future, poll_fn};
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
@@ -21,6 +22,7 @@ use super::{
     BlockStart, ChannelStream, ChatModel, ChatRequest, ChatResponse, ChatStream, StreamEvent,
 };
 use crate::error::ModelError;
+use crate::message::Usage;
 use crate::tool::usage::UsageSink;
 
 type StreamItem = Result<StreamEvent, ModelError>;
@@ -300,6 +302,8 @@ pub(crate) struct Gate {
     meter: UsageSink,
     sent: AtomicBool,
     blocked: AtomicBool,
+    /// Usage a wrapper has read from the attempt in progress but not yet handed on.
+    noted: Mutex<Usage>,
 }
 
 impl Gate {
@@ -310,12 +314,32 @@ impl Gate {
         }
     }
 
-    /// Whether an attempt may reach the model now.
-    fn pass(&self) -> bool {
+    /// Whether an attempt may reach the model now. A refusal is remembered.
+    fn admit(&self) -> bool {
         let open = !self.meter.exhausted();
-        let flag = if open { &self.sent } else { &self.blocked };
-        flag.store(true, Ordering::SeqCst);
+        if open {
+            *self.noted.lock().unwrap_or_else(PoisonError::into_inner) = Usage::default();
+        } else {
+            self.blocked.store(true, Ordering::SeqCst);
+        }
         open
+    }
+
+    /// An attempt came back from the model. A refusal by a wrapper further in does not
+    /// count: nothing reached the model then.
+    fn dispatched(&self) {
+        if !self.blocked() {
+            self.sent.store(true, Ordering::SeqCst);
+        }
+    }
+
+    fn note(&self, usage: Usage) {
+        *self.noted.lock().unwrap_or_else(PoisonError::into_inner) += usage;
+    }
+
+    /// Usage read from an attempt that the caller never received.
+    pub(crate) fn noted(&self) -> Usage {
+        *self.noted.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Whether an attempt was refused.
@@ -365,14 +389,30 @@ impl RequestObserver {
         self.gate = Some(gate);
     }
 
+    pub(crate) fn gate(&self) -> Option<Arc<Gate>> {
+        self.gate.clone()
+    }
+
     /// Refuse an attempt the run's token limit no longer allows.
     fn admit(&self) -> Result<(), ModelError> {
         match &self.gate {
             // Not retryable, so it ends the retry loop. The agent loop reports the limit.
-            Some(gate) if !gate.pass() => Err(ModelError::InvalidRequest(
+            Some(gate) if !gate.admit() => Err(ModelError::InvalidRequest(
                 "the run's token limit is spent".into(),
             )),
             _ => Ok(()),
+        }
+    }
+
+    fn dispatched(&self) {
+        if let Some(gate) = &self.gate {
+            gate.dispatched();
+        }
+    }
+
+    fn note(&self, usage: Usage) {
+        if let Some(gate) = &self.gate {
+            gate.note(usage);
         }
     }
 
@@ -621,7 +661,9 @@ impl Retry {
         let _permit = self.permit().await?;
         // After the wait for a permit: a sibling run may have spent meanwhile.
         request.observer.admit()?;
-        self.inner.chat(request.clone()).await
+        let reply = self.inner.chat(request.clone()).await;
+        request.observer.dispatched();
+        reply
     }
 
     async fn permit(&self) -> Result<Option<OwnedSemaphorePermit>, ModelError> {
@@ -631,10 +673,19 @@ impl Retry {
         }
     }
 
-    async fn open_once(&self, request: &ChatRequest) -> Result<Opened, ModelError> {
+    /// Open the stream and read up to the first output. `seen` keeps the usage read on the
+    /// way, so a failure that ends the retries can still report it.
+    async fn open_once(
+        &self,
+        request: &ChatRequest,
+        seen: &Mutex<Option<Usage>>,
+    ) -> Result<Opened, ModelError> {
+        *seen.lock().unwrap_or_else(PoisonError::into_inner) = None;
         let permit = self.permit().await?;
         request.observer.admit()?;
-        let mut stream = self.inner.chat_stream(request.clone()).await?;
+        let opened = self.inner.chat_stream(request.clone()).await;
+        request.observer.dispatched();
+        let mut stream = opened?;
         let mut held = Vec::new();
         let mut ended = false;
         loop {
@@ -643,18 +694,15 @@ impl Retry {
                     ended = true;
                     break;
                 }
-                // A failure that will not be retried, from a reply the server already
-                // charged for: hand it on behind the usage, or the usage is lost.
-                Some(Err(error))
-                    if !RetryPolicy::is_retryable(&error)
-                        && held.iter().any(|e| matches!(e, Ok(StreamEvent::Usage(_)))) =>
-                {
-                    held.push(Err(error));
-                    ended = true;
-                    break;
-                }
                 Some(Err(error)) => return Err(error),
-                Some(Ok(event)) if is_preamble(&event) => held.push(Ok(event)),
+                Some(Ok(event)) if is_preamble(&event) => {
+                    if let StreamEvent::Usage(usage) = &event {
+                        let mut seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
+                        *seen = Some(seen.unwrap_or_default() + *usage);
+                        request.observer.note(*usage);
+                    }
+                    held.push(Ok(event));
+                }
                 Some(Ok(event)) => {
                     held.push(Ok(event));
                     break;
@@ -668,6 +716,37 @@ impl Retry {
             ended,
         })
     }
+}
+
+/// The stream a caller gets. It holds the endpoint permit until the caller has read the end
+/// or dropped it, so the next call is admitted only after the usage of this one was read.
+struct Permitted {
+    inner: ChatStream,
+    permit: Option<OwnedSemaphorePermit>,
+}
+
+impl Stream for Permitted {
+    type Item = StreamItem;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let item = self.inner.as_mut().poll_next(cx);
+        if matches!(item, Poll::Ready(None)) {
+            self.permit = None;
+        }
+        item
+    }
+}
+
+/// What a failed open gives the caller: the error, behind the usage the failed reply cost
+/// when the server reported any.
+fn failed_open(error: ModelError, usage: Option<Usage>) -> Result<ChatStream, ModelError> {
+    let Some(usage) = usage.filter(|u| *u != Usage::default()) else {
+        return Err(error);
+    };
+    let (tx, stream) = ChannelStream::channel(2);
+    let _ = tx.try_send(Ok(StreamEvent::Usage(usage)));
+    let _ = tx.try_send(Err(error));
+    Ok(stream.boxed())
 }
 
 /// Events that carry no output the caller could see twice: the message start, usage
@@ -717,10 +796,20 @@ impl ChatModel for Retry {
 
     async fn chat_stream(&self, request: ChatRequest) -> Result<ChatStream, ModelError> {
         let mut state = self.attempts();
+        let seen = Mutex::new(None);
         let opened = loop {
-            match self.bounded(&mut state, self.open_once(&request)).await {
+            match self
+                .bounded(&mut state, self.open_once(&request, &seen))
+                .await
+            {
                 Ok(opened) => break opened,
-                Err(error) => self.backoff(&mut state, &request.observer, error).await?,
+                Err(error) => {
+                    if let Err(error) = self.backoff(&mut state, &request.observer, error).await {
+                        // No attempt follows: the usage of this one is all there is.
+                        let usage = seen.lock().unwrap_or_else(PoisonError::into_inner).take();
+                        return failed_open(error, usage);
+                    }
+                }
             }
         };
         let Opened {
@@ -730,10 +819,9 @@ impl ChatModel for Retry {
             ended,
         } = opened;
         let (tx, out) = ChannelStream::channel(held.len().max(1) + 16);
-        // The pump owns the permit: it ends, and frees the endpoint, when the consumer
-        // drops the stream or the upstream finishes.
+        // The pump ends when the consumer drops the stream or the upstream finishes. The
+        // permit stays with the stream the caller reads.
         tokio::spawn(async move {
-            let _permit = permit;
             for item in held {
                 if tx.send(item).await.is_err() {
                     return;
@@ -753,7 +841,10 @@ impl ChatModel for Retry {
                 }
             }
         });
-        Ok(out.boxed())
+        Ok(Box::pin(Permitted {
+            inner: out.boxed(),
+            permit,
+        }))
     }
 }
 
@@ -825,5 +916,83 @@ mod tests {
                 .map(|_| source.sample())
                 .all(|s| (0.0..1.0).contains(&s))
         );
+    }
+
+    /// A model that reports usage and then fails.
+    struct UsageThenFail;
+
+    #[async_trait]
+    impl ChatModel for UsageThenFail {
+        async fn chat(&self, _: ChatRequest) -> Result<ChatResponse, ModelError> {
+            Err(ModelError::Transport("cut".into()))
+        }
+
+        async fn chat_stream(&self, _: ChatRequest) -> Result<ChatStream, ModelError> {
+            let (tx, stream) = ChannelStream::channel(4);
+            let usage = Usage {
+                input_tokens: 7,
+                output_tokens: 3,
+                cached_tokens: 0,
+            };
+            tx.try_send(Ok(StreamEvent::Usage(usage))).unwrap();
+            tx.try_send(Err(ModelError::Transport("cut".into())))
+                .unwrap();
+            Ok(stream.boxed())
+        }
+    }
+
+    #[tokio::test]
+    async fn the_usage_of_a_last_failed_attempt_is_reported_behind_the_error() {
+        let retry = Retry::builder(Arc::new(UsageThenFail))
+            .policy(policy().with_max_attempts(1))
+            .build()
+            .unwrap();
+        let request = ChatRequest::new(vec![crate::message::Message::user("hi")]);
+        let mut stream = retry.chat_stream(request).await.unwrap();
+        let first = next(&mut stream).await;
+        assert!(matches!(first, Some(Ok(StreamEvent::Usage(u))) if u.output_tokens == 3));
+        let second = next(&mut stream).await;
+        assert!(matches!(second, Some(Err(ModelError::Transport(_)))));
+    }
+
+    #[tokio::test]
+    async fn an_outer_retry_does_not_mark_a_call_sent_that_an_inner_one_refused() {
+        use crate::runtime::RunLimits;
+        use crate::testing::{MockModel, Turn};
+
+        let meter = UsageSink::run(
+            None,
+            RunLimits::default().output_tokens(10),
+            Usage::default(),
+        );
+        let gate = Arc::new(Gate::new(meter.clone()));
+        let backend = Arc::new(MockModel::new([Turn::text("never asked for")]));
+        let limit = ConcurrencyLimit::new(1);
+        let inner = Retry::builder(backend.clone())
+            .limit(limit.clone())
+            .build()
+            .unwrap();
+        let outer = Arc::new(Retry::new(Arc::new(inner)));
+        let held = limit.acquire().await.unwrap();
+
+        let mut request = ChatRequest::new(vec![crate::message::Message::user("hi")]);
+        request.observer.set_gate(gate.clone());
+        let queued = tokio::spawn({
+            let outer = outer.clone();
+            async move { outer.chat_stream(request).await.map(|_| ()) }
+        });
+        tokio::task::yield_now().await;
+        // A sibling spends the limit while the call waits for the endpoint.
+        meter.add(Usage {
+            input_tokens: 1,
+            output_tokens: 10,
+            cached_tokens: 0,
+        });
+        drop(held);
+
+        assert!(queued.await.unwrap().is_err());
+        assert!(gate.blocked());
+        assert!(!gate.sent(), "nothing reached the model");
+        assert_eq!(backend.call_count(), 0);
     }
 }

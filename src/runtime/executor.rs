@@ -31,7 +31,7 @@ use crate::memory::{MemoryEntry, Recall, render};
 use crate::message::{Message, ToolCall, Usage, call_note, reply_text};
 use crate::model::{
     ChatModel, ChatRequest, ChatResponse, FinishReason, Gate as LimitGate, ResponseFormat,
-    RetryControl, RetryEvent, RetryObserver, StreamAccumulator, Thinking,
+    RetryControl, RetryEvent, RetryObserver, StreamAccumulator, StreamEvent, Thinking,
 };
 use crate::output::OutputConstraint;
 use crate::tool::LiveTools;
@@ -439,12 +439,11 @@ impl Run {
         self.tx.send(event).await.map_err(|_| Stop::Closed)
     }
 
-    /// Count model usage the moment the runtime receives it (before any hook can fail the
-    /// run), in this run and in every ancestor run, once.
+    /// Count model usage in the run and its context, once. The limit meter, which also
+    /// covers the ancestor runs, was fed as the usage events arrived.
     fn record(&mut self, usage: Usage) {
         self.usage += usage;
         self.ctx.usage += usage;
-        self.meter.add(usage);
     }
 
     /// End a run that stopped without a finish: tell the consumer about a hook fault.
@@ -1314,9 +1313,18 @@ impl Run {
         // The loop gives this call its span, so a `Logged` model adds none.
         #[cfg(feature = "tracing")]
         request.observer.mark_traced();
+        let gate = request.observer.gate();
         let opened = tokio::select! {
             biased;
-            () = self.cancel.cancelled() => return Ok(Call::Cancelled),
+            () = self.cancel.cancelled() => {
+                // A wrapper may have read usage the caller never got.
+                if let Some(gate) = &gate {
+                    let usage = gate.noted();
+                    self.meter.add(usage);
+                    *wasted = usage;
+                }
+                return Ok(Call::Cancelled);
+            }
             () = self.tx.closed() => return Err(Stop::Closed),
             opened = self.config.model.chat_stream(request) => opened,
         };
@@ -1348,6 +1356,11 @@ impl Run {
                     return Ok(Call::Failed(error));
                 }
                 Some(Ok(event)) => {
+                    if let StreamEvent::Usage(usage) = &event {
+                        // At once: a call waiting for its turn at the server checks the limit
+                        // against this total.
+                        self.meter.add(*usage);
+                    }
                     acc.push(&event);
                     *forwarded = true;
                     self.emit(AgentEvent::Model(event)).await?;

@@ -17,7 +17,8 @@ use tati::error::ModelError;
 use tati::message::{Message, ToolCall, Usage};
 use tati::model::{
     BlockDelta, BlockStart, ChannelStream, ChatModel, ChatRequest, ChatResponse, ChatStream,
-    FinishReason, Retry, RetryControl, RetryEvent, RetryObserver, RetryPolicy, StreamEvent,
+    ConcurrencyLimit, FinishReason, Retry, RetryControl, RetryEvent, RetryObserver, RetryPolicy,
+    StreamEvent,
 };
 use tati::runtime::{Hook, HookError, HookEvent, HookKind, HookOutcome, ToolRepairPolicy};
 use tati::testing::{MockModel, Turn};
@@ -567,4 +568,163 @@ async fn usage_reported_before_a_cancel_is_counted() {
     assert_eq!(response.finish_reason, FinishReason::Cancelled);
     assert_eq!(response.usage, usage(100, 10));
     assert_eq!(response.context.usage, usage(100, 10));
+}
+
+/// A model that holds the endpoint until told to go, then answers with usage.
+struct Slowly {
+    holding: Arc<Notify>,
+    go: Arc<Notify>,
+}
+
+#[async_trait::async_trait]
+impl ChatModel for Slowly {
+    async fn chat(&self, _: ChatRequest) -> Result<ChatResponse, ModelError> {
+        unreachable!("the loop streams")
+    }
+
+    async fn chat_stream(&self, _: ChatRequest) -> Result<ChatStream, ModelError> {
+        self.holding.notify_one();
+        self.go.notified().await;
+        // The sibling is now queued behind this call.
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let (tx, stream) = ChannelStream::channel(8);
+        for event in [
+            StreamEvent::ContentStart {
+                index: 0,
+                block: BlockStart::Text,
+            },
+            StreamEvent::ContentDelta {
+                index: 0,
+                delta: BlockDelta::Text("ok".into()),
+            },
+            StreamEvent::Usage(usage(100, 10)),
+            StreamEvent::MessageStop {
+                finish_reason: FinishReason::EndTurn,
+            },
+        ] {
+            tx.try_send(Ok(event)).unwrap();
+        }
+        Ok(stream.boxed())
+    }
+}
+
+/// Runs before the model call, once the other run holds the endpoint, and says it is queued.
+struct Queue {
+    holding: Arc<Notify>,
+    go: Arc<Notify>,
+}
+
+#[async_trait::async_trait]
+impl Hook for Queue {
+    async fn on_event(&self, event: &HookEvent) -> Result<HookOutcome, HookError> {
+        if matches!(event.kind, HookKind::BeforeModelCall { .. }) {
+            self.holding.notified().await;
+            self.go.notify_one();
+        }
+        Ok(HookOutcome::Continue)
+    }
+}
+
+#[tokio::test]
+async fn a_call_queued_for_the_endpoint_does_not_call_once_the_holder_has_spent_the_limit() {
+    let holding = Arc::new(Notify::new());
+    let go = Arc::new(Notify::new());
+    let endpoint = ConcurrencyLimit::new(1);
+    let queued_backend = Arc::new(MockModel::new(
+        [Turn::text("ok").with_usage(usage(100, 10))],
+    ));
+    let holder = Retry::builder(Arc::new(Slowly {
+        holding: holding.clone(),
+        go: go.clone(),
+    }))
+    .limit(endpoint.clone())
+    .build()
+    .unwrap();
+    let queued = Retry::builder(queued_backend.clone())
+        .limit(endpoint)
+        .build()
+        .unwrap();
+    let first = Agent::builder("first", Arc::new(holder))
+        .instructions("Work.")
+        .build()
+        .unwrap();
+    let second = Agent::builder("second", Arc::new(queued))
+        .instructions("Work.")
+        .hook(Queue { holding, go })
+        .build()
+        .unwrap();
+    let tool = DelegateTool::builder(DelegateBudget::new(1, 20))
+        .specialist("first", "Works.", &first)
+        .specialist("second", "Works.", &second)
+        .build()
+        .unwrap();
+    let model = Arc::new(MockModel::new([Turn::tool_calls(vec![
+        delegate("1", "first"),
+        delegate("2", "second"),
+    ])]));
+    let agent = Agent::builder("lead", model)
+        .instructions("Lead.")
+        .tool(tool)
+        .limits(RunLimits::default().output_tokens(10))
+        .build()
+        .unwrap();
+    let response = agent.run("go", Context::new()).await.unwrap();
+
+    assert_eq!(response.finish_reason, FinishReason::TokenLimit);
+    assert_eq!(
+        queued_backend.call_count(),
+        0,
+        "it was admitted after the wait"
+    );
+}
+
+/// Reports usage, then waits for the caller's first output; there is none.
+struct UsageThenSilence;
+
+#[async_trait::async_trait]
+impl ChatModel for UsageThenSilence {
+    async fn chat(&self, _: ChatRequest) -> Result<ChatResponse, ModelError> {
+        unreachable!("the loop streams")
+    }
+
+    async fn chat_stream(&self, _: ChatRequest) -> Result<ChatStream, ModelError> {
+        let (tx, stream) = ChannelStream::channel(2);
+        tx.try_send(Ok(StreamEvent::Usage(usage(100, 10)))).unwrap();
+        tokio::spawn(async move { tx.closed().await });
+        Ok(stream.boxed())
+    }
+}
+
+/// Cancels the run when the model call has been going for a moment.
+struct CancelSoon(CancellationToken);
+
+#[async_trait::async_trait]
+impl Hook for CancelSoon {
+    async fn on_event(&self, event: &HookEvent) -> Result<HookOutcome, HookError> {
+        if matches!(event.kind, HookKind::BeforeModelCall { .. }) {
+            let token = self.0.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                token.cancel();
+            });
+        }
+        Ok(HookOutcome::Continue)
+    }
+}
+
+#[tokio::test]
+async fn usage_read_by_a_retry_before_a_cancel_is_counted() {
+    let cancel = CancellationToken::new();
+    let agent = Agent::builder("helper", Arc::new(Retry::new(Arc::new(UsageThenSilence))))
+        .instructions("Help.")
+        .hook(CancelSoon(cancel.clone()))
+        .build()
+        .unwrap();
+    let response = agent
+        .run_with_cancel("go", Context::new(), cancel)
+        .await
+        .unwrap();
+
+    assert_eq!(response.finish_reason, FinishReason::Cancelled);
+    assert_eq!(response.usage, usage(100, 10));
 }
