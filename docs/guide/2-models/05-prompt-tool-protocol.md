@@ -64,8 +64,12 @@ before anything is sent. Tool-free turns may still use it.
 - `chat_stream` reads the whole upstream stream into a `StreamAccumulator` first (an
   envelope is meaningless half-written), decodes it, then replays the canonical response as
   events. So stream and non-stream always yield the same `ChatResponse`, and a malformed
-  envelope fails the `chat_stream` call before any event is forwarded. The cost: in
-  prompt mode a tool-offering turn does not stream tokens incrementally.
+  envelope forwards none of the model's output. How the failure arrives depends on usage: if
+  the server reported none, the `chat_stream` call itself returns the error; if it did, the
+  call succeeds and the stream yields `StreamEvent::Usage` and then the error, so the tokens
+  the reply cost are still counted. Read the stream to the end rather than relying on the
+  opening call alone. The cost: in prompt mode a tool-offering turn does not stream tokens
+  incrementally.
 
 Rules:
 
