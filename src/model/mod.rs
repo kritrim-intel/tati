@@ -28,6 +28,7 @@ pub use logged::Logged;
 pub use openai::{
     LLAMA_SERVER_URL, OLLAMA_URL, OpenAiCompatBuilder, OpenAiCompatClient, ToolCallMode,
 };
+pub(crate) use retry::Gate;
 pub use retry::{
     Clock, ConcurrencyLimit, JitterMode, JitterSource, RequestObserver, Retry, RetryBuilder,
     RetryControl, RetryEvent, RetryObserver, RetryPolicy, RetryPolicyError, SystemClock,

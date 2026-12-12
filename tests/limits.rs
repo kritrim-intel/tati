@@ -1,8 +1,12 @@
 //! Seam: `Agent::run`, `run_stream` and `resume` with `MockModel` turns that report usage.
 //! Asserts when a run stops, what it spent and what its history holds.
 
+use futures_core::Stream;
+use std::future::poll_fn;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::json;
@@ -13,12 +17,13 @@ use tati::error::ModelError;
 use tati::message::{Message, ToolCall, Usage};
 use tati::model::{
     BlockDelta, BlockStart, ChannelStream, ChatModel, ChatRequest, ChatResponse, ChatStream,
-    FinishReason, StreamEvent,
+    FinishReason, Retry, RetryControl, RetryEvent, RetryObserver, RetryPolicy, StreamEvent,
 };
 use tati::runtime::{Hook, HookError, HookEvent, HookKind, HookOutcome, ToolRepairPolicy};
 use tati::testing::{MockModel, Turn};
 use tati::tool::{Approval, FunctionTool, ToolOutput};
 use tokio::sync::Notify;
+use tokio_util::sync::CancellationToken;
 
 #[derive(Deserialize, schemars::JsonSchema)]
 struct NoArgs {}
@@ -311,26 +316,36 @@ async fn a_malformed_reply_spends_against_the_limit() {
     assert_eq!(response.usage, usage(100, 10));
 }
 
-/// Holds a run before its model call until another run has spent.
-struct Wait(Arc<Notify>);
+/// Holds a run before its model call until another run has spent, after saying it got there.
+struct Wait {
+    entered: Arc<Notify>,
+    spent: Arc<Notify>,
+}
 
 #[async_trait::async_trait]
 impl Hook for Wait {
     async fn on_event(&self, event: &HookEvent) -> Result<HookOutcome, HookError> {
         if matches!(event.kind, HookKind::BeforeModelCall { .. }) {
-            self.0.notified().await;
+            self.entered.notify_one();
+            self.spent.notified().await;
         }
         Ok(HookOutcome::Continue)
     }
 }
 
-struct Signal(Arc<Notify>);
+/// Waits for the other run to be about to call, then spends and says so.
+struct Signal {
+    entered: Arc<Notify>,
+    spent: Arc<Notify>,
+}
 
 #[async_trait::async_trait]
 impl Hook for Signal {
     async fn on_event(&self, event: &HookEvent) -> Result<HookOutcome, HookError> {
-        if matches!(event.kind, HookKind::AfterModelCall { .. }) {
-            self.0.notify_one();
+        match event.kind {
+            HookKind::BeforeModelCall { .. } => self.entered.notified().await,
+            HookKind::AfterModelCall { .. } => self.spent.notify_one(),
+            _ => {}
         }
         Ok(HookOutcome::Continue)
     }
@@ -338,6 +353,7 @@ impl Hook for Signal {
 
 #[tokio::test]
 async fn a_child_still_waiting_to_call_does_not_call_once_a_sibling_has_spent_the_limit() {
+    let entered = Arc::new(Notify::new());
     let spent = Arc::new(Notify::new());
     let reply = || {
         Arc::new(MockModel::new(
@@ -347,12 +363,15 @@ async fn a_child_still_waiting_to_call_does_not_call_once_a_sibling_has_spent_th
     let (slow_model, fast_model) = (reply(), reply());
     let slow = Agent::builder("slow", slow_model.clone())
         .instructions("Work.")
-        .hook(Wait(spent.clone()))
+        .hook(Wait {
+            entered: entered.clone(),
+            spent: spent.clone(),
+        })
         .build()
         .unwrap();
     let fast = Agent::builder("fast", fast_model.clone())
         .instructions("Work.")
-        .hook(Signal(spent))
+        .hook(Signal { entered, spent })
         .build()
         .unwrap();
     let tool = DelegateTool::builder(DelegateBudget::new(1, 20))
@@ -378,4 +397,174 @@ async fn a_child_still_waiting_to_call_does_not_call_once_a_sibling_has_spent_th
     assert_eq!(response.finish_reason, FinishReason::TokenLimit);
     assert_eq!(fast_model.call_count(), 1);
     assert_eq!(slow_model.call_count(), 0);
+}
+
+fn delegate(id: &str, role: &str) -> ToolCall {
+    ToolCall::new(id, "delegate", json!({"role": role, "task": "work"}))
+}
+
+/// Holds a retry until another run has spent, after saying it got there.
+struct HoldRetry {
+    entered: Arc<Notify>,
+    spent: Arc<Notify>,
+}
+
+#[async_trait::async_trait]
+impl RetryObserver for HoldRetry {
+    async fn on_retry(&self, _: &RetryEvent) -> RetryControl {
+        self.entered.notify_one();
+        self.spent.notified().await;
+        RetryControl::Continue
+    }
+}
+
+#[tokio::test]
+async fn a_retry_does_not_call_once_a_sibling_has_spent_the_limit() {
+    let entered = Arc::new(Notify::new());
+    let spent = Arc::new(Notify::new());
+    let slow_model = Arc::new(MockModel::new([
+        Turn::error(ModelError::Transport("reset".into())),
+        Turn::text("ok").with_usage(usage(100, 10)),
+    ]));
+    let retrying = Retry::builder(slow_model.clone())
+        .policy(RetryPolicy::default().with_initial_delay(Duration::from_millis(1)))
+        .observer(Arc::new(HoldRetry {
+            entered: entered.clone(),
+            spent: spent.clone(),
+        }))
+        .build()
+        .unwrap();
+    let fast_model = Arc::new(MockModel::new(
+        [Turn::text("ok").with_usage(usage(100, 10))],
+    ));
+    let slow = Agent::builder("slow", Arc::new(retrying))
+        .instructions("Work.")
+        .build()
+        .unwrap();
+    let fast = Agent::builder("fast", fast_model.clone())
+        .instructions("Work.")
+        .hook(Signal { entered, spent })
+        .build()
+        .unwrap();
+    let tool = DelegateTool::builder(DelegateBudget::new(1, 20))
+        .specialist("slow", "Works.", &slow)
+        .specialist("fast", "Works.", &fast)
+        .build()
+        .unwrap();
+    let model = Arc::new(MockModel::new([Turn::tool_calls(vec![
+        delegate("1", "slow"),
+        delegate("2", "fast"),
+    ])]));
+    let agent = Agent::builder("lead", model)
+        .instructions("Lead.")
+        .tool(tool)
+        .limits(RunLimits::default().output_tokens(10))
+        .build()
+        .unwrap();
+    let response = agent.run("go", Context::new()).await.unwrap();
+
+    assert_eq!(response.finish_reason, FinishReason::TokenLimit);
+    assert_eq!(fast_model.call_count(), 1);
+    assert_eq!(slow_model.call_count(), 1, "the retry was not made");
+}
+
+#[tokio::test]
+async fn a_blocked_call_gives_its_delegation_turn_back() {
+    let entered = Arc::new(Notify::new());
+    let spent = Arc::new(Notify::new());
+    let reply = || {
+        Arc::new(MockModel::new(
+            [Turn::text("ok").with_usage(usage(100, 10))],
+        ))
+    };
+    let slow = Agent::builder("slow", reply())
+        .instructions("Work.")
+        .max_iterations(1)
+        .hook(Wait {
+            entered: entered.clone(),
+            spent: spent.clone(),
+        })
+        .build()
+        .unwrap();
+    let fast = Agent::builder("fast", reply())
+        .instructions("Work.")
+        .max_iterations(1)
+        .hook(Signal { entered, spent })
+        .build()
+        .unwrap();
+    let leaves = DelegateTool::builder(DelegateBudget::new(2, 6))
+        .specialist("slow", "Works.", &slow)
+        .specialist("fast", "Works.", &fast)
+        .build()
+        .unwrap();
+    let mid_model = Arc::new(MockModel::new([Turn::tool_calls(vec![
+        delegate("1", "slow"),
+        delegate("2", "fast"),
+    ])]));
+    let mid = Agent::builder("mid", mid_model)
+        .instructions("Split the work.")
+        .tool(leaves)
+        .limits(RunLimits::default().output_tokens(10))
+        .build()
+        .unwrap();
+    let top = DelegateTool::builder(DelegateBudget::new(2, 6))
+        .specialist("mid", "Works.", &mid)
+        .build()
+        .unwrap();
+    let model = Arc::new(MockModel::new([
+        Turn::tool_calls(vec![delegate("a", "mid")]),
+        Turn::tool_calls(vec![ToolCall::new("b", "noop", json!({}))]),
+        Turn::text("done"),
+    ]));
+    let agent = Agent::builder("lead", model.clone())
+        .instructions("Lead.")
+        .tool(top)
+        .tool(noop())
+        .build()
+        .unwrap();
+    agent.run("go", Context::new()).await.unwrap();
+
+    // Six turns: lead 3, mid 1, fast 1. Had the blocked call kept its turn, the lead's
+    // third would be its last and offer no tools.
+    assert!(!model.requests()[2].tools.is_empty());
+}
+
+/// Reports its usage, then never finishes.
+struct Hangs;
+
+#[async_trait::async_trait]
+impl ChatModel for Hangs {
+    async fn chat(&self, _: ChatRequest) -> Result<ChatResponse, ModelError> {
+        unreachable!("the loop streams")
+    }
+
+    async fn chat_stream(&self, _: ChatRequest) -> Result<ChatStream, ModelError> {
+        let (tx, stream) = ChannelStream::channel(2);
+        tx.try_send(Ok(StreamEvent::Usage(usage(100, 10)))).unwrap();
+        tokio::spawn(async move { tx.closed().await });
+        Ok(stream.boxed())
+    }
+}
+
+#[tokio::test]
+async fn usage_reported_before_a_cancel_is_counted() {
+    let agent = Agent::builder("helper", Arc::new(Hangs))
+        .instructions("Help.")
+        .build()
+        .unwrap();
+    let cancel = CancellationToken::new();
+    let mut stream = agent.run_stream_with_cancel("go", Context::new(), cancel.clone());
+    let mut response = None;
+    while let Some(event) = poll_fn(|cx| Pin::new(&mut stream).poll_next(cx)).await {
+        match event {
+            AgentEvent::Model(StreamEvent::Usage(_)) => cancel.cancel(),
+            AgentEvent::Done(done) => response = Some(done),
+            _ => {}
+        }
+    }
+    let response = response.unwrap();
+
+    assert_eq!(response.finish_reason, FinishReason::Cancelled);
+    assert_eq!(response.usage, usage(100, 10));
+    assert_eq!(response.context.usage, usage(100, 10));
 }

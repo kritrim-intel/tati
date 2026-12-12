@@ -354,12 +354,34 @@ impl ChatModel for OpenAiCompatClient {
         }
         // The envelope is only meaningful whole: buffer the reply, decode it with the same
         // codec as `chat`, and replay the canonical response as events. A failure here is
-        // reported before any event is forwarded.
+        // reported before any generated output is forwarded.
         let mut acc = StreamAccumulator::new();
+        let mut failed = None;
         while let Some(event) = poll_fn(|cx| stream.as_mut().poll_next(cx)).await {
-            acc.push(&event?);
+            match event {
+                Ok(event) => acc.push(&event),
+                Err(error) => {
+                    failed = Some(error);
+                    break;
+                }
+            }
         }
-        let mut response = prompt_tools::decode(acc.finish()?)?;
+        let usage = acc.usage();
+        let decoded = match failed {
+            Some(error) => Err(error),
+            None => acc.finish().and_then(prompt_tools::decode),
+        };
+        let mut response = match decoded {
+            Ok(response) => response,
+            Err(error) if usage == Usage::default() => return Err(error),
+            // The server charged for this reply: report its usage ahead of the error.
+            Err(error) => {
+                let (tx, replay) = ChannelStream::channel(2);
+                let _ = tx.try_send(Ok(StreamEvent::Usage(usage)));
+                let _ = tx.try_send(Err(error));
+                return Ok(replay.boxed());
+            }
+        };
         if response.model.is_empty() {
             // Same fallback as the non-streaming parser.
             response.model.clone_from(&self.model);

@@ -30,7 +30,7 @@ use crate::error::ModelError;
 use crate::memory::{MemoryEntry, Recall, render};
 use crate::message::{Message, ToolCall, Usage, call_note, reply_text};
 use crate::model::{
-    ChatModel, ChatRequest, ChatResponse, FinishReason, RequestObserver, ResponseFormat,
+    ChatModel, ChatRequest, ChatResponse, FinishReason, Gate as LimitGate, ResponseFormat,
     RetryControl, RetryEvent, RetryObserver, StreamAccumulator, Thinking,
 };
 use crate::output::OutputConstraint;
@@ -390,8 +390,11 @@ enum Call {
     Cancelled,
     Failed(ModelError),
     Done(Box<ChatResponse>),
-    /// A token limit was reached after the turn started, so nothing was sent.
-    Limit,
+    /// A token limit was reached after the turn started. `sent` is whether an earlier
+    /// attempt of the turn reached the model.
+    Limit {
+        sent: bool,
+    },
 }
 
 struct Run {
@@ -635,9 +638,12 @@ impl Run {
 
             let response = match self.call_model(finalizing, &extra).await? {
                 Call::Cancelled => return Ok(self.cancelled()),
-                Call::Limit => {
-                    // The turn made no model call.
-                    self.iterations = iteration - 1;
+                Call::Limit { sent } => {
+                    // A turn that made no model call is given back.
+                    if !sent {
+                        self.iterations = iteration - 1;
+                        self.link.refund_turn();
+                    }
                     return Ok(Finish::new(FinishReason::TokenLimit, last_assistant));
                 }
                 Call::Failed(ModelError::InvalidToolCall { message, reply })
@@ -1187,23 +1193,30 @@ impl Run {
             let mut wasted = Usage::default();
             // Checked again here: a sibling run may have spent while the hooks ran.
             let call = if self.meter.exhausted() {
-                Call::Limit
+                Call::Limit { sent: attempt > 1 }
             } else {
                 self.summary.model_calls += 1;
                 let started = Instant::now();
                 let span = Span::chat();
-                let call = span
-                    .instrument(self.call_once(
-                        prepared.request,
-                        attempt,
-                        &mut forwarded,
-                        &mut wasted,
-                    ))
+                // `Retry` waits for permits and backs off inside the call, so the limit
+                // travels with the request.
+                let gate = Arc::new(LimitGate::new(self.meter.clone()));
+                let mut request = prepared.request;
+                request.observer.set_gate(gate.clone());
+                let mut call = span
+                    .instrument(self.call_once(request, attempt, &mut forwarded, &mut wasted))
                     .await?;
+                if matches!(call, Call::Failed(_)) && gate.blocked() {
+                    let sent = attempt > 1 || gate.sent();
+                    if !sent {
+                        self.summary.model_calls -= 1;
+                    }
+                    call = Call::Limit { sent };
+                }
                 match &call {
                     Call::Done(response) => span.reply(response),
                     Call::Failed(error) => span.failed(error),
-                    Call::Cancelled | Call::Limit => {}
+                    Call::Cancelled | Call::Limit { .. } => {}
                 }
                 self.summary.model_time += started.elapsed();
                 call
@@ -1227,7 +1240,7 @@ impl Run {
                     error: Some(error.clone()),
                     timing: None,
                 },
-                Call::Limit => HookKind::AfterModelCall {
+                Call::Limit { .. } => HookKind::AfterModelCall {
                     finish_reason: Some(FinishReason::TokenLimit),
                     usage: Usage::default(),
                     message: None,
@@ -1236,7 +1249,7 @@ impl Run {
                 },
                 Call::Cancelled => HookKind::AfterModelCall {
                     finish_reason: Some(FinishReason::Cancelled),
-                    usage: Usage::default(),
+                    usage: wasted,
                     message: None,
                     error: None,
                     timing: None,
@@ -1296,7 +1309,7 @@ impl Run {
             })
         });
         if let Some(observer) = &observer {
-            request.observer = RequestObserver::new(observer.clone());
+            request.observer.set_observer(observer.clone());
         }
         // The loop gives this call its span, so a `Logged` model adds none.
         #[cfg(feature = "tracing")]
@@ -1320,7 +1333,11 @@ impl Run {
         loop {
             let item = tokio::select! {
                 biased;
-                () = self.cancel.cancelled() => return Ok(Call::Cancelled),
+                () = self.cancel.cancelled() => {
+                    // Usage already reported was spent.
+                    *wasted = acc.usage();
+                    return Ok(Call::Cancelled);
+                }
                 () = self.tx.closed() => return Err(Stop::Closed),
                 item = poll_fn(|cx| stream.as_mut().poll_next(cx)) => item,
             };

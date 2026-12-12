@@ -148,6 +148,14 @@ impl TreeLink {
         if free == 1 { Claim::Last } else { Claim::Open }
     }
 
+    /// Give back a claimed turn that made no model call.
+    pub(crate) fn refund_turn(&self) {
+        let mut inner = self.tree.lock();
+        if let Some(account) = inner.accounts.get_mut(self.slot) {
+            account.turns = account.turns.saturating_sub(1);
+        }
+    }
+
     /// Turns this run could still claim.
     /// Turns this run has used or lent out.
     pub(crate) fn used(&self) -> usize {

@@ -9,7 +9,7 @@
 use std::future::{Future, poll_fn};
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
@@ -21,6 +21,7 @@ use super::{
     BlockStart, ChannelStream, ChatModel, ChatRequest, ChatResponse, ChatStream, StreamEvent,
 };
 use crate::error::ModelError;
+use crate::tool::usage::UsageSink;
 
 type StreamItem = Result<StreamEvent, ModelError>;
 
@@ -292,12 +293,50 @@ pub trait RetryObserver: Send + Sync {
     async fn on_retry(&self, event: &RetryEvent) -> RetryControl;
 }
 
+/// Stops a wrapper from reaching the model once the run's token limit is spent. The agent
+/// loop makes one per call.
+#[derive(Debug, Default)]
+pub(crate) struct Gate {
+    meter: UsageSink,
+    sent: AtomicBool,
+    blocked: AtomicBool,
+}
+
+impl Gate {
+    pub(crate) fn new(meter: UsageSink) -> Self {
+        Self {
+            meter,
+            ..Self::default()
+        }
+    }
+
+    /// Whether an attempt may reach the model now.
+    fn pass(&self) -> bool {
+        let open = !self.meter.exhausted();
+        let flag = if open { &self.sent } else { &self.blocked };
+        flag.store(true, Ordering::SeqCst);
+        open
+    }
+
+    /// Whether an attempt was refused.
+    pub(crate) fn blocked(&self) -> bool {
+        self.blocked.load(Ordering::SeqCst)
+    }
+
+    /// Whether an attempt reached the model.
+    pub(crate) fn sent(&self) -> bool {
+        self.sent.load(Ordering::SeqCst)
+    }
+}
+
 /// The observer a request carries, if any. It travels with the request through every
 /// wrapper, so it follows the call, not the task that polls it. It is not part of the
 /// request's identity: equality and serialization ignore it.
 #[derive(Clone, Default)]
 pub struct RequestObserver {
     observer: Option<Arc<dyn RetryObserver>>,
+    /// The token limit of the run that sends the request.
+    gate: Option<Arc<Gate>>,
     /// The call already has its `tracing` span.
     #[cfg(feature = "tracing")]
     traced: bool,
@@ -308,6 +347,7 @@ impl RequestObserver {
     pub fn new(observer: Arc<dyn RetryObserver>) -> Self {
         Self {
             observer: Some(observer),
+            gate: None,
             #[cfg(feature = "tracing")]
             traced: false,
         }
@@ -315,6 +355,25 @@ impl RequestObserver {
 
     pub(crate) fn get(&self) -> Option<&Arc<dyn RetryObserver>> {
         self.observer.as_ref()
+    }
+
+    pub(crate) fn set_observer(&mut self, observer: Arc<dyn RetryObserver>) {
+        self.observer = Some(observer);
+    }
+
+    pub(crate) fn set_gate(&mut self, gate: Arc<Gate>) {
+        self.gate = Some(gate);
+    }
+
+    /// Refuse an attempt the run's token limit no longer allows.
+    fn admit(&self) -> Result<(), ModelError> {
+        match &self.gate {
+            // Not retryable, so it ends the retry loop. The agent loop reports the limit.
+            Some(gate) if !gate.pass() => Err(ModelError::InvalidRequest(
+                "the run's token limit is spent".into(),
+            )),
+            _ => Ok(()),
+        }
     }
 
     #[cfg(feature = "tracing")]
@@ -560,6 +619,8 @@ impl Retry {
 
     async fn chat_once(&self, request: &ChatRequest) -> Result<ChatResponse, ModelError> {
         let _permit = self.permit().await?;
+        // After the wait for a permit: a sibling run may have spent meanwhile.
+        request.observer.admit()?;
         self.inner.chat(request.clone()).await
     }
 
@@ -572,12 +633,23 @@ impl Retry {
 
     async fn open_once(&self, request: &ChatRequest) -> Result<Opened, ModelError> {
         let permit = self.permit().await?;
+        request.observer.admit()?;
         let mut stream = self.inner.chat_stream(request.clone()).await?;
         let mut held = Vec::new();
         let mut ended = false;
         loop {
             match next(&mut stream).await {
                 None => {
+                    ended = true;
+                    break;
+                }
+                // A failure that will not be retried, from a reply the server already
+                // charged for: hand it on behind the usage, or the usage is lost.
+                Some(Err(error))
+                    if !RetryPolicy::is_retryable(&error)
+                        && held.iter().any(|e| matches!(e, Ok(StreamEvent::Usage(_)))) =>
+                {
+                    held.push(Err(error));
                     ended = true;
                     break;
                 }

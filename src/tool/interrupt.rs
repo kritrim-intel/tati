@@ -1,5 +1,6 @@
 //! What one tool call knows about pausing: the answers it was given and what it asks for.
 
+use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde_json::{Map, Value};
@@ -20,7 +21,7 @@ pub(crate) struct Raised {
     pub shown: Option<String>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(crate) struct CallState {
     pub answers: Map<String, Value>,
     /// What the call kept when it paused before.
@@ -28,6 +29,19 @@ pub(crate) struct CallState {
     pub raised: Vec<Raised>,
     /// What to hand back as `saved` on resume.
     pub keep: Option<Value>,
+}
+
+/// `saved` and `keep` can hold a child's whole conversation, inherited history included, and
+/// a tool that logs its `ToolContext` must not log that.
+impl fmt::Debug for CallState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CallState")
+            .field("answers", &self.answers)
+            .field("saved", &self.saved.is_some())
+            .field("raised", &self.raised)
+            .field("keep", &self.keep.is_some())
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -44,5 +58,19 @@ impl CallLink {
 
     pub(crate) fn lock(&self) -> MutexGuard<'_, CallState> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn debug_does_not_print_the_saved_conversation() {
+        let link = CallLink::new(Map::new(), Some(json!({"context": "inherited secret"})));
+        link.lock().keep = Some(json!("kept secret"));
+        assert!(!format!("{link:?}").contains("secret"));
     }
 }

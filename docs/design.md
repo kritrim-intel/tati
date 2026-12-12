@@ -268,7 +268,9 @@ for both paths: `chat` decodes the response, `chat_stream` buffers the upstream 
 the envelope is complete, decodes, and replays canonical events. Calls get positional ids
 (`call_0`, ...). Prose without an envelope is a plain answer; a malformed envelope is
 `ModelError::InvalidToolCall` and dispatches nothing (repairable, see below); a
-`MaxTokens` cut-off keeps `MaxTokens` and makes no call. The agent loop never dispatches any reply that finished with `MaxTokens` (even with parsed calls): the run ends `MaxTokens` with the partial text kept and its calls dropped from history. A tool-offering request with a `response_format` is rejected (`InvalidRequest`). Tool-free turns (no tools offered)
+`MaxTokens` cut-off keeps `MaxTokens` and makes no call. When a streamed reply that reported
+usage fails to decode, the stream yields that usage and then the error, so it is still counted;
+without usage `chat_stream` itself returns the error. The agent loop never dispatches any reply that finished with `MaxTokens` (even with parsed calls): the run ends `MaxTokens` with the partial text kept and its calls dropped from history. A tool-offering request with a `response_format` is rejected (`InvalidRequest`). Tool-free turns (no tools offered)
 get no protocol and are not decoded. See `docs/guide/2-models/05-prompt-tool-protocol.md`.
 
 **Tool-call repair (M2.4, implemented).** `runtime::ToolRepairPolicy` (default off;

@@ -9,13 +9,14 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
-use tati::agent::{Agent, AgentEvent, Context};
+use tati::agent::{Agent, AgentEvent, Context, RunLimits};
 use tati::error::ModelError;
 use tati::message::{Message, ToolCall};
 use tati::model::{
-    ChatModel, ChatRequest, FinishReason, OpenAiCompatClient, StreamAccumulator, StreamEvent,
-    ToolCallMode, ToolSpec,
+    ChatModel, ChatRequest, FinishReason, OpenAiCompatClient, Retry, StreamAccumulator,
+    StreamEvent, ToolCallMode, ToolSpec,
 };
+use tati::runtime::ToolRepairPolicy;
 use tati::tool::{Tool, ToolContext, ToolError, ToolOutput};
 
 use common::{StubReply, StubServer, chunk, completion};
@@ -406,11 +407,19 @@ async fn a_malformed_envelope_is_a_decode_error_and_dispatches_nothing() {
         );
 
         let stub = StubServer::start(vec![sse_text(bad, "stop")]).await;
-        let err = client_for(&stub)
+        // The reply was charged for, so its usage comes first, then the error and nothing
+        // the model generated.
+        let mut stream = client_for(&stub)
             .chat_stream(request_with_tool())
             .await
-            .err()
             .unwrap();
+        let first = poll_fn(|cx| stream.as_mut().poll_next(cx)).await;
+        assert!(
+            matches!(first, Some(Ok(StreamEvent::Usage(_)))),
+            "{bad}: {first:?}"
+        );
+        let second = poll_fn(|cx| stream.as_mut().poll_next(cx)).await;
+        let err = second.unwrap().unwrap_err();
         assert!(
             matches!(err, ModelError::InvalidToolCall { .. }),
             "{bad}: {err:?}"
@@ -580,4 +589,33 @@ async fn replay_does_not_invent_a_model_name_or_usage_the_provider_omitted() {
         e,
         StreamEvent::MessageStart { model: Some(m) } if m.is_empty()
     )));
+}
+
+#[tokio::test]
+async fn a_malformed_envelope_spends_against_the_token_limit() {
+    // With and without the `Retry` wrapper, which holds a stream back until it has output.
+    for wrapped in [false, true] {
+        let stub = StubServer::start(vec![
+            sse_text(r#"{"tool_calls": ["#, "stop"),
+            sse_text(r#"{"answer":"never asked for"}"#, "stop"),
+        ])
+        .await;
+        let model: Arc<dyn ChatModel> = if wrapped {
+            Arc::new(Retry::new(model_for(&stub)))
+        } else {
+            model_for(&stub)
+        };
+        let agent = Agent::builder("helper", model)
+            .instructions("Be brief.")
+            .tool(Add)
+            .tool_repair(ToolRepairPolicy::new(3))
+            .limits(RunLimits::default().output_tokens(2))
+            .build()
+            .unwrap();
+
+        let response = agent.run("add", Context::new()).await.unwrap();
+
+        assert_eq!(response.finish_reason, FinishReason::TokenLimit);
+        assert_eq!(response.usage.output_tokens, 2, "wrapped: {wrapped}");
+    }
 }

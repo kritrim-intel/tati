@@ -15,7 +15,7 @@ mod set;
 mod source;
 mod state;
 mod tree;
-mod usage;
+pub(crate) mod usage;
 mod validate;
 
 use std::error::Error as StdError;
