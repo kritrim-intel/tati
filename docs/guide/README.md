@@ -48,6 +48,7 @@ What the model is shown, and what is kept between runs.
 | [Context management](3-context/01-context-management.md) | Budgeting and overflow recovery |
 | [Sessions](3-context/02-sessions.md) | Save and resume a conversation |
 | [Memory](3-context/03-memory.md) | Bounded recall of stored facts |
+| [Offloading](3-context/05-offloading.md) | Keep large tool results out of the context; the model reads ranges by id |
 | [Token counts](3-context/04-token-counts.md) | What usage numbers mean, a context gauge, Ollama and `llama-server` differences |
 
 ## 4. Agents

@@ -17,6 +17,7 @@ pub mod mcp;
 pub mod memory;
 pub mod message;
 pub mod model;
+pub mod offload;
 pub mod output;
 pub mod runtime;
 #[cfg(feature = "tools")]

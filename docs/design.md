@@ -352,6 +352,12 @@ a time, including retries and direct calls, not the wait for an answer). A plugi
 tools, hooks, middleware and instructions are added in call order; a bad name is
 `AgentBuildError::Plugin`. Guide: `docs/guide/4-agents/08-extension-points.md`.
 
+**Offloading.** `offload::Offload` is a `Plugin` built on tool middleware: a successful result
+over a threshold is written to an `OffloadStore` (`InMemoryOffloadStore`, `FileOffloadStore`, or
+your own) and the history gets a preview and an id; a `read_offloaded` tool returns character
+ranges. The history is written once with the preview, never rewritten. Errors, reads and a failed
+write are left whole. After-call hooks see the preview. Guide: `docs/guide/3-context/05-offloading.md`.
+
 **Skills (feature `skills`).** `skills::Skills` is a `Plugin`: a directory of `SKILL.md` files
 (plain `name` and `description` header, no YAML parser) read once at build time, a listing in the
 instructions and a `skill` tool that returns one body; loaded names are kept in
