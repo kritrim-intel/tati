@@ -82,7 +82,7 @@ the internals guides, and `AGENTS.md` holds the repository rules.
 | [security](references/security.md) | Decide what an agent may do before adding shell, file, web or MCP tools |
 | [interrupts](references/interrupts.md) | Pause a run for approval or input and resume it |
 | [sessions](references/sessions.md) | Save and resume a conversation by id: `SessionStore`, `FileSessionStore` |
-| [memory](references/memory.md) | Remember facts across runs: `Memory`, `InMemoryStore`, `RecallPolicy` |
+| [memory](references/memory.md) | Remember facts across runs: `Memory`, `InMemoryStore`, `FileStore`, `RecallPolicy` |
 | [embeddings](references/embeddings.md) | Turn text into vectors: `EmbeddingModel`, `OpenAiCompatEmbedder` |
 | [agent-as-tool](references/agent-as-tool.md) | Expose an agent as a tool of another agent (`Agent::as_tool`) |
 | [delegation](references/delegation.md) | One `delegate` tool over a roster of specialist agents, with a budget |

@@ -25,6 +25,7 @@ let agent = Agent::builder("helper", model)
 | `Memory` | async, object-safe trait: `write(scope, text) -> MemoryEntry`, `recall(scope, query, limit) -> Vec<MemoryEntry>` |
 | `MemoryScope` | a named partition (a user, a project); writes and recalls never cross scopes |
 | `InMemoryStore` | the scoped in-process implementation; inject your own `Memory` for a database |
+| `FileStore` | the same, kept in a JSONL file so facts survive a restart (see below) |
 | `RecallPolicy` | scope, `max_entries` (default 5) and `max_tokens` (default 1,024) |
 | `AgentBuilder::recall` | opt-in; an agent without it behaves exactly as before |
 
@@ -92,14 +93,42 @@ Entries longer than `max_entry_chars` (default 4,000) are rejected with
 1,000) and evicts the oldest on overflow. Set both with `InMemoryStore::with_limits`. Recall
 ranks a snapshot of one scope outside the lock and keeps only the best `limit` entries.
 
+## FileStore: memory that survives a restart
+
+`FileStore` is a `Memory` that keeps its entries in a file. Open it with a path; give it to
+`AgentBuilder::recall` like any other memory. Companion program: `cargo run --example
+file_memory` ([`examples/file_memory.rs`](../../../examples/file_memory.rs)).
+
+```rust
+let store = Arc::new(FileStore::open("memory.jsonl").await?);
+store.write(&MemoryScope::new("alice"), "Alice prefers short answers.").await?;
+```
+
+- **Format:** one JSON object per line, appended on write: `{"scope":"alice","id":1,"text":".."}`.
+  It is plain text; read it, edit it or delete the file to reset memory.
+- **Recall is the same code** as `InMemoryStore`: scoped, term-overlap ranked, ties to the newer
+  entry. Opening the file loads it once into that structure.
+- **Durable writes:** each write is appended, flushed and synced before `write` returns, and
+  writes of one store are serialized. If the write to disk fails, `write` returns
+  `MemoryError::Backend`, the entry is not kept and the line is taken back out of the file. A
+  write finishes even when the caller stops waiting for it, and recall never waits for a write.
+- **Ids continue** from the highest id in the file.
+- **Limits** are those of `InMemoryStore` (`FileStore::open_with_limits`). An evicted entry stays
+  in the file until the next open applies the limit again.
+- **Damage:** a line that is not valid, or whose text the limits refuse, is skipped and counted;
+  `skipped_lines()` tells the harness so it can warn. The line stays in the file. A file that
+  cannot be opened is `MemoryError::Backend`.
+- **One store owns the file.** Open a path once, in one process; nothing guards against a second
+  store or process on the same file.
+
 ## Not included
 
-Vector stores, embeddings, automatic extraction of facts, persistence (the in-memory store is
-process-local; implement `Memory` over your own store for that) and per-turn re-recall.
+Vector stores, embeddings, automatic extraction of facts, deleting or editing a fact, and
+per-turn re-recall. For a database, implement `Memory` over your own store.
 
 ## Testing
 
-Seam: `Agent::run` with `MockModel` and an `InMemoryStore` (`tests/memory.rs`). Assert on
+Seam: `Agent::run` with `MockModel` and an `InMemoryStore` (`tests/memory.rs`); `FileStore` is tested the same way plus reopen cases (`tests/file_memory.rs`). Assert on
 `mock.requests()[0].messages[0]` for the recall block and on `response.context.messages` for
 the clean history; use `ContextBudget::below_floor` with a small window to exercise the
 tight-budget path.

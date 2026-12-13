@@ -542,7 +542,9 @@ let response = agent.run("task", &mut ctx).await?;
   without recall first and recall gets only the leftover, so it never evicts history or
   protected content (the adapter's wire view is re-checked; recall is raced against
   cancellation). Entries are single JSON-string records. `InMemoryStore` is bounded (entry size,
-  entries per scope, oldest evicted). A failing store emits `AgentEvent::MemoryFailed` and the run continues. Guide:
+  entries per scope, oldest evicted). `FileStore` is the same store kept in a JSONL file
+  (`{scope,id,text}` per line, appended and synced per write, loaded once on open into
+  `InMemoryStore`'s structure; damaged lines skipped and counted; one process owns the file). A failing store emits `AgentEvent::MemoryFailed` and the run continues. Guide:
   `docs/guide/3-context/03-memory.md`.
 - **`Agent::as_tool` (M3.4).** `AgentTool` (in `agent/as_tool.rs`) wraps an agent's `LoopConfig`
   as a `Tool` with one required `task` string. Each call spawns a child run on a fresh

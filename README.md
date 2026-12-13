@@ -34,7 +34,7 @@ configure a policy, and `.context_policy(ContextPolicy::default())` is the small
 
 Milestone 1 is in progress. Shipped: core types, the OpenAI-compatible client for Ollama and
 llama.cpp, tools, the agent loop, retry, constrained output, context management, hooks,
-approval and resume, sessions, memory, agents as tools, delegation, workflows, and optional
+approval and resume, sessions, memory (in RAM or in a file), agents as tools, delegation, workflows, and optional
 sandboxed tools and an MCP client. Configuration comes later. The guides cover each topic.
 
 ## Documentation

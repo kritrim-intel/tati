@@ -2,6 +2,8 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, BinaryHeap, HashMap, VecDeque};
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -26,6 +28,9 @@ use super::{Memory, MemoryEntry, MemoryError, MemoryScope};
 pub struct InMemoryStore {
     max_entry_chars: usize,
     max_entries_per_scope: usize,
+    /// Held for the whole of a write, so that writes do not interleave while `persist` runs;
+    /// `state` is locked only for short steps, so recall never waits for a disk.
+    writer: Mutex<()>,
     state: Mutex<State>,
 }
 
@@ -73,6 +78,7 @@ impl InMemoryStore {
         Self {
             max_entry_chars: max_entry_chars.max(1),
             max_entries_per_scope: max_entries_per_scope.max(1),
+            writer: Mutex::new(()),
             state: Mutex::new(State::default()),
         }
     }
@@ -93,9 +99,8 @@ impl InMemoryStore {
     }
 }
 
-#[async_trait]
-impl Memory for InMemoryStore {
-    async fn write(&self, scope: &MemoryScope, text: &str) -> Result<MemoryEntry, MemoryError> {
+impl InMemoryStore {
+    fn check(&self, text: &str) -> Result<String, MemoryError> {
         let text = text.trim();
         if text.is_empty() {
             return Err(MemoryError::EmptyText);
@@ -105,22 +110,81 @@ impl Memory for InMemoryStore {
                 max_chars: self.max_entry_chars,
             });
         }
-        let terms = terms(text);
+        Ok(text.to_owned())
+    }
+
+    /// Write `text`, calling `persist` with the new entry first. The entry is kept only if
+    /// `persist` succeeds, and writes do not interleave, so what `persist` stores is in the
+    /// order of the ids.
+    pub(crate) async fn write_with<F>(
+        &self,
+        scope: &MemoryScope,
+        text: &str,
+        persist: F,
+    ) -> Result<MemoryEntry, MemoryError>
+    where
+        F: for<'a> FnOnce(
+            &'a MemoryEntry,
+        )
+            -> Pin<Box<dyn Future<Output = Result<(), MemoryError>> + Send + 'a>>,
+    {
+        let text = self.check(text)?;
+        let terms = terms(&text);
+        let _writing = self.writer.lock().await;
+        let id = self
+            .state
+            .lock()
+            .await
+            .next_id
+            .checked_add(1)
+            .ok_or_else(|| MemoryError::Backend("memory ids are used up".into()))?;
+        let entry = MemoryEntry { id, text };
+        persist(&entry).await?;
         let mut state = self.state.lock().await;
-        state.next_id += 1;
-        let entry = MemoryEntry {
-            id: state.next_id,
-            text: text.to_owned(),
-        };
+        state.next_id = entry.id;
+        self.push(&mut state, scope, entry.clone(), terms);
+        Ok(entry)
+    }
+
+    /// Never hand out `id` or a smaller one again (for an entry the store does not keep).
+    pub(crate) async fn reserve_id(&self, id: u64) {
+        let mut state = self.state.lock().await;
+        state.next_id = state.next_id.max(id);
+    }
+
+    /// Put back an entry that was stored earlier, with its id.
+    pub(crate) async fn restore(&self, scope: &MemoryScope, entry: MemoryEntry) {
+        let terms = terms(&entry.text);
+        let mut state = self.state.lock().await;
+        state.next_id = state.next_id.max(entry.id);
+        self.push(&mut state, scope, entry, terms);
+    }
+
+    fn push(
+        &self,
+        state: &mut State,
+        scope: &MemoryScope,
+        entry: MemoryEntry,
+        terms: BTreeSet<String>,
+    ) {
         let entries = state.scopes.entry(scope.clone()).or_default();
-        entries.push_back(Arc::new(Stored {
-            entry: entry.clone(),
-            terms,
-        }));
+        entries.push_back(Arc::new(Stored { entry, terms }));
         while entries.len() > self.max_entries_per_scope {
             entries.pop_front();
         }
-        Ok(entry)
+    }
+
+    /// Whether `text` would be accepted, and the text as it is stored.
+    pub(crate) fn accepts(&self, text: &str) -> Option<String> {
+        self.check(text).ok()
+    }
+}
+
+#[async_trait]
+impl Memory for InMemoryStore {
+    async fn write(&self, scope: &MemoryScope, text: &str) -> Result<MemoryEntry, MemoryError> {
+        self.write_with(scope, text, |_| Box::pin(async { Ok(()) }))
+            .await
     }
 
     async fn recall(

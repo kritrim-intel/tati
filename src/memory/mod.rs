@@ -2,12 +2,14 @@
 //!
 //! [`Memory`] is an injected async trait: explicit [`write`](Memory::write)s and a
 //! [`recall`](Memory::recall) of the entries that match a query inside one
-//! [`MemoryScope`]. [`InMemoryStore`] is the scoped in-memory implementation. Recall is
+//! [`MemoryScope`]. [`InMemoryStore`] is the scoped in-memory implementation and [`FileStore`] the same
+//! kept in a file. Recall is
 //! opt-in per agent through
 //! [`AgentBuilder::recall`](crate::agent::AgentBuilder::recall) with a [`RecallPolicy`]; the
 //! recalled text is added to the request only (never to the conversation history) as a
 //! delimited block of task data, within a token cap that sits inside the context budget.
 
+mod file;
 mod render;
 mod store;
 
@@ -16,6 +18,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use thiserror::Error;
 
+pub use file::FileStore;
 pub(crate) use render::render;
 pub use render::{RECALL_CLOSE, RECALL_OPEN};
 pub use store::InMemoryStore;
