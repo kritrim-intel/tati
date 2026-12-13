@@ -152,7 +152,19 @@ Approved set: `tokio`, `reqwest`, `serde`, `serde_json`, `thiserror`, `async-tra
 ## Repository Rules
 
 - Do not create or switch branches unless the user asks.
-- Commit only when the user asks. Use a single short one-line commit message.
+- Every ticket (feature, bug or task) is finished by this cycle, in this order. The ticket
+  counts as complete only after the last step:
+  1. Write the code and tests (the ticket exists first).
+  2. Have Codex review it (`codex exec`, read-only), then fix what holds up. Re-review when the
+     fixes were large.
+  3. Update the docs and skills the change touches: guide, `docs/design.md`, `README.md`, the
+     repo skill and its references, an example.
+  4. Commit and push to `main`.
+  5. Close the ticket (`glab api -X PUT projects/:id/issues/<n> -f state_event=close` when
+     `glab issue close` is rate limited).
+  Starting a ticket means the user wants this cycle: commit, push and close then need no
+  separate ask. Without a ticket or a go-ahead, still commit and push only when asked.
+- Use a single short one-line commit message.
 - Remote: `origin` is `git@gitlab.com:kritrim-intelligence/core-libs/tati.git` (private, SSH),
   default branch `main`. Push only when the user asks; never force-push.
 - Do not add tool-specific instruction files that duplicate this one.
