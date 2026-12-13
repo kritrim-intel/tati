@@ -100,6 +100,10 @@ pub struct Pause {
     /// Corrective turns already used for a checked output.
     #[serde(default)]
     pub(crate) output_repairs: usize,
+    /// Background results that arrived while the run waited to pause. They join the history
+    /// after the reply's results, when the run resumes.
+    #[serde(default)]
+    pub(crate) late: Vec<Message>,
 }
 
 impl Pause {

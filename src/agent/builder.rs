@@ -64,6 +64,17 @@ pub enum AgentBuildError {
     /// `stop_at_tools` names a tool that is not registered.
     #[error("stop_at_tools names unknown tool `{0}`")]
     UnknownStopTool(String),
+    /// `background` names a tool that is not registered.
+    #[error("background names unknown tool `{0}`")]
+    UnknownBackgroundTool(String),
+    /// A tool is both a `stop_at_tools` tool and a background tool: its acknowledgement
+    /// would end the run before the tool ran.
+    #[error("tool `{0}` cannot be both a stop tool and a background tool")]
+    BackgroundStopTool(String),
+    /// Background tools need `ToolExecution::Concurrent`: sequential execution runs one
+    /// tool at a time, which a task that goes on would break.
+    #[error("background tools cannot be combined with sequential tool execution")]
+    BackgroundSequential,
 }
 
 impl From<AgentBuildError> for crate::Error {
@@ -101,6 +112,7 @@ pub struct AgentBuilder {
     recall: Option<Recall>,
     limits: RunLimits,
     checkpoints: bool,
+    background: Option<crate::runtime::BackgroundPolicy>,
 }
 
 impl AgentBuilder {
@@ -131,6 +143,7 @@ impl AgentBuilder {
             recall: None,
             limits: RunLimits::default(),
             checkpoints: false,
+            background: None,
         }
     }
 
@@ -139,6 +152,16 @@ impl AgentBuilder {
     /// costs; a session that saves after each batch needs it.
     pub fn checkpoints(mut self, on: bool) -> Self {
         self.checkpoints = on;
+        self
+    }
+
+    /// Run the named tools in the background: a call returns an acknowledgement at once, the
+    /// tool goes on, and its result is added to the history, as a `task_result` call and
+    /// result, before a later model call. The run does not end while tasks run. See
+    /// [`BackgroundPolicy`](crate::runtime::BackgroundPolicy). Build fails for a name that is
+    /// not a registered tool.
+    pub fn background(mut self, policy: crate::runtime::BackgroundPolicy) -> Self {
+        self.background = Some(policy);
         self
     }
 
@@ -429,6 +452,19 @@ impl AgentBuilder {
         }) {
             return Err(AgentBuildError::UnknownStopTool(unknown.clone()));
         }
+        if let Some(policy) = &self.background
+            && let Some(unknown) = policy.names().find(|n| !tools.contains(n))
+        {
+            return Err(AgentBuildError::UnknownBackgroundTool(unknown.clone()));
+        }
+        if let Some(policy) = &self.background {
+            if let Some(stop) = self.stop_at_tools.iter().find(|n| policy.contains(n)) {
+                return Err(AgentBuildError::BackgroundStopTool(stop.clone()));
+            }
+            if self.tool_execution == crate::runtime::ToolExecution::Sequential {
+                return Err(AgentBuildError::BackgroundSequential);
+            }
+        }
         Ok(Agent {
             name: self.name.clone(),
             config: Arc::new(LoopConfig {
@@ -453,6 +489,7 @@ impl AgentBuilder {
                 recall: self.recall,
                 limits: self.limits,
                 checkpoints: self.checkpoints,
+                background: self.background,
             }),
         })
     }

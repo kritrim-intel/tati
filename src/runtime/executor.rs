@@ -23,9 +23,10 @@ use super::hook::{MAX_CONTRIBUTION_CHARS, ParentRef, next_run_id};
 use super::projection::{Preflight, fixed_tokens, history_tokens, project};
 use super::summary;
 use super::{
-    AgentEvent, AgentResponse, CharTokenEstimator, Context, ContextPolicy, DenialReason, Hook,
-    HookError, HookEvent, HookKind, HookOutcome, Interrupt, PAUSE_VERSION, Pause, PausedCall,
-    ReplacementTool, ResumeError, RunLimits, Summary, TokenEstimator, ToolDenial, ToolRepairPolicy,
+    AgentEvent, AgentResponse, BackgroundPolicy, CharTokenEstimator, Context, ContextPolicy,
+    DenialReason, Hook, HookError, HookEvent, HookKind, HookOutcome, Interrupt, PAUSE_VERSION,
+    Pause, PausedCall, ReplacementTool, ResumeError, RunLimits, Summary, TokenEstimator,
+    ToolDenial, ToolRepairPolicy,
 };
 use crate::error::ModelError;
 use crate::memory::{MemoryEntry, Recall, render};
@@ -53,6 +54,9 @@ const SETTLE: Duration = Duration::from_millis(100);
 /// The result of a call that a cancel kept from finishing.
 /// Name of the built-in question of a tool that always needs approval.
 const APPROVAL: &str = "approval";
+/// The name of the call that shows a finished background task to the model.
+const TASK_RESULT: &str = "task_result";
+
 const CANCELLED: &str = "Error: cancelled before the tool finished";
 
 /// How the tool calls of one model reply are run. Results are stored in call order either way.
@@ -101,6 +105,7 @@ pub(crate) struct LoopConfig {
     pub hooks: Vec<Arc<dyn Hook>>,
     pub tool_middleware: Vec<Arc<dyn ToolMiddleware>>,
     pub checkpoints: bool,
+    pub background: Option<super::BackgroundPolicy>,
     pub max_tool_retries: usize,
     pub empty_reply_retries: usize,
     pub recall: Option<Recall>,
@@ -264,11 +269,17 @@ pub(crate) fn spawn_child(
             meter: UsageSink::run(ancestor, config_limits, spent),
             link,
             recalled: Vec::new(),
+            tasks: JoinSet::new(),
+            task_calls: HashMap::new(),
+            started: 0,
+            carried: Vec::new(),
         };
         let finish = match run.drive(start).await {
             Ok(finish) => finish,
             Err(stop) => return run.abandon(stop).await,
         };
+        // Tasks that are still out are over with the run, before its end hooks look at it.
+        run.tasks.abort_all();
         let ended = run
             .fire(0, None, || HookKind::RunEnd {
                 finish_reason: finish.reason.clone(),
@@ -438,6 +449,16 @@ struct Run {
     link: TreeLink,
     /// Entries recalled for this run's task, best first (empty without recall).
     recalled: Vec<MemoryEntry>,
+    /// Background tasks: running, or finished and not yet delivered. Dropping the run
+    /// aborts them.
+    tasks: JoinSet<ToolOutput>,
+    /// The call each task serves, by task id.
+    task_calls: HashMap<Id, (String, ToolCall)>,
+    /// Tasks started so far, for unique task ids.
+    started: usize,
+    /// Background results from before a pause, to join the history after the resumed
+    /// batch's results.
+    carried: Vec<Message>,
 }
 
 impl Run {
@@ -572,9 +593,12 @@ impl Run {
                 self.recall(&task).await?;
             }
             last_assistant = Some(pause.message.clone());
+            self.carried = pause.late;
             if let Some(finish) = self.batch(pause.message, pause.calls).await? {
                 return Ok(finish);
             }
+            let carried = std::mem::take(&mut self.carried);
+            self.ctx.messages.extend(carried);
             if self.direct {
                 return Ok(self.answered_directly());
             }
@@ -639,6 +663,8 @@ impl Run {
             self.iterations = iteration;
             // Changes to the agent's tools take effect here, between batches.
             self.tools = self.config.tools.snapshot();
+            // Background tasks that finished are shown to the model on this turn.
+            self.deliver(false).await?;
             self.emit(AgentEvent::ModelCall { iteration }).await?;
             let extra = self.contribution().await?;
             self.compact(iteration, finalizing, &extra).await?;
@@ -713,6 +739,28 @@ impl Run {
             .await?;
 
             let calls: Vec<ToolCall> = message.tool_calls().to_vec();
+            if calls.is_empty()
+                && !finalizing
+                && !self.tasks.is_empty()
+                && iteration < max
+                && self.link.remaining() > 0
+                && !self.meter.exhausted()
+                && matches!(
+                    response.finish_reason,
+                    FinishReason::EndTurn | FinishReason::ToolUse
+                )
+            {
+                // The model would end while background work is still out: wait for it, show
+                // it, and ask again. A reply with no text is not kept.
+                if !message.content().trim().is_empty() {
+                    self.ctx.messages.push(message.clone());
+                    last_assistant = Some(message);
+                }
+                if self.deliver(true).await? {
+                    continue;
+                }
+                return Ok(self.cancelled());
+            }
             if calls.is_empty() || finalizing {
                 if let Message::Assistant { tool_calls, .. } = &mut message {
                     // Calls the model made without being offered tools are dropped: the
@@ -832,6 +880,148 @@ impl Run {
         Ok(Finish::new(FinishReason::IterationLimit, last_assistant))
     }
 
+    /// Start `call` on the run's background tasks. Returns what the batch answers at once:
+    /// an acknowledgement, or an error when the cap is reached.
+    fn start_background(
+        &mut self,
+        call: &ToolCall,
+        tools: &Arc<ToolSet>,
+        metadata: &Arc<Map<String, Value>>,
+        state: &ToolState,
+        usage: &UsageSink,
+        span: Span,
+    ) -> ToolOutput {
+        let max = self
+            .config
+            .background
+            .as_ref()
+            .map_or(1, BackgroundPolicy::max_concurrent);
+        if self.tasks.len() >= max {
+            return ToolOutput::error(format!(
+                "Error: `{}` was not started: {max} background tasks are already running or \
+                 waiting to be delivered. Wait for one to finish.",
+                call.name
+            ));
+        }
+        if self.cancel.is_cancelled() {
+            return ToolOutput::error(CANCELLED);
+        }
+        self.started += 1;
+        let task = format!("t{}", self.started);
+        let ctx = ToolContext::new(call.id.clone(), self.cancel.clone())
+            .with_agent_name(self.config.agent_name.clone())
+            .with_shared_metadata(metadata.clone())
+            .with_run(
+                self.run_id,
+                self.iterations,
+                0,
+                usage.clone(),
+                self.link.clone(),
+            )
+            .with_state(state.clone());
+        let middleware = self.config.tool_middleware.clone();
+        let (tools, owned) = (tools.clone(), call.clone());
+        let handle = self.tasks.spawn(span.clone().instrument(async move {
+            if ctx.cancellation.is_cancelled() {
+                return ToolOutput::error(CANCELLED);
+            }
+            let output = run_chain(&middleware, &tools, &owned, &ctx).await;
+            span.tool_ended(output.is_error);
+            output
+        }));
+        self.task_calls
+            .insert(handle.id(), (task.clone(), call.clone()));
+        ToolOutput::new(format!(
+            "Started `{}` in the background (task {task}). Its result will arrive later as a \
+             `task_result` call. Do not wait for it or guess it; carry on, or answer if \
+             nothing else is left.",
+            call.name
+        ))
+    }
+
+    /// Take the background tasks that have finished, in completion order. With `wait`, first
+    /// waits for one when none has. Empty with `wait` means the run was cancelled.
+    async fn collect(&mut self, wait: bool) -> Result<Vec<(String, ToolCall, ToolOutput)>, Stop> {
+        let mut done = Vec::new();
+        loop {
+            let next = if done.is_empty() && wait && !self.tasks.is_empty() {
+                tokio::select! {
+                    () = self.tx.closed() => return Err(Stop::Closed),
+                    () = self.cancel.cancelled() => break,
+                    joined = self.tasks.join_next_with_id() => joined,
+                }
+            } else {
+                self.tasks.try_join_next_with_id()
+            };
+            let Some(joined) = next else { break };
+            let (id, output) = match joined {
+                Ok((id, output)) => (id, output),
+                Err(error) => {
+                    let id = error.id();
+                    let name = self
+                        .task_calls
+                        .get(&id)
+                        .map_or("", |(_, c)| c.name.as_str());
+                    (
+                        id,
+                        ToolOutput::error(format!("Error: tool `{name}` panicked")),
+                    )
+                }
+            };
+            if let Some((task, call)) = self.task_calls.remove(&id) {
+                done.push((task, call, output));
+            }
+        }
+        Ok(done)
+    }
+
+    /// The history messages that show `done` to the model: one assistant message with a
+    /// `task_result` call each, then the results.
+    fn render(&self, done: Vec<(String, ToolCall, ToolOutput)>) -> Vec<Message> {
+        if done.is_empty() {
+            return Vec::new();
+        }
+        let calls: Vec<ToolCall> = done
+            .iter()
+            .map(|(task, origin, _)| ToolCall {
+                id: format!("task-{task}"),
+                name: TASK_RESULT.to_owned(),
+                arguments: json!({"task": task, "call_id": origin.id, "tool": origin.name}),
+            })
+            .collect();
+        let mut messages = vec![Message::assistant_with_tools("", calls.clone())];
+        for (call, (_, _, output)) in calls.iter().zip(&done) {
+            messages.push(Message::Tool {
+                call_id: call.id.clone(),
+                tool_name: call.name.clone(),
+                content: output.content.clone(),
+                is_error: output.is_error,
+                blocks: output.blocks.clone(),
+            });
+        }
+        messages
+    }
+
+    /// Add finished background tasks to the history. With `wait`, first waits for one when
+    /// none has finished. Returns whether anything was added; `false` with `wait` means the
+    /// run was cancelled.
+    async fn deliver(&mut self, wait: bool) -> Result<bool, Stop> {
+        let done = self.collect(wait).await?;
+        let messages = self.render(done.clone());
+        if messages.is_empty() {
+            return Ok(false);
+        }
+        let calls = messages[0].tool_calls().to_vec();
+        self.ctx.messages.extend(messages);
+        for call in &calls {
+            self.emit(AgentEvent::ToolCall(call.clone())).await?;
+        }
+        for (call, (_, _, output)) in calls.iter().zip(&done) {
+            self.emit_result(call, output).await?;
+        }
+        Ok(true)
+    }
+
     /// Tell the caller the history is whole after a batch, when the agent was asked to.
     async fn checkpoint(&self) -> Result<(), Stop> {
         if self.config.checkpoints {
@@ -856,6 +1046,20 @@ impl Run {
                 // The reply waits with its calls, so the history never holds a call without
                 // a result.
                 if let Some(message) = self.ctx.messages.pop() {
+                    // A pause never leaves tasks running: they finish and are shown first.
+                    let mut done = Vec::new();
+                    while !self.tasks.is_empty() {
+                        let finished = self.collect(true).await?;
+                        if finished.is_empty() {
+                            break;
+                        }
+                        done.extend(finished);
+                    }
+                    if self.cancel.is_cancelled() {
+                        return Ok(Some(self.cancelled()));
+                    }
+                    let mut late = std::mem::take(&mut self.carried);
+                    late.extend(self.render(done));
                     self.ctx.pause = Some(Pause {
                         version: PAUSE_VERSION,
                         message,
@@ -870,6 +1074,7 @@ impl Run {
                         direct: self.direct,
                         spent: self.meter.total(),
                         output_repairs: self.output_repairs,
+                        late,
                     });
                 }
                 return Ok(Some(Finish::new(FinishReason::Interrupt, None)));
@@ -1721,14 +1926,34 @@ impl Run {
                 let name = if known { &owned.name } else { "unknown" };
                 let span = Span::tool(name, &call.id);
                 let tool_span = span.clone();
-                let handle = set.spawn(span.instrument(async move {
-                    if ctx.cancellation.is_cancelled() {
-                        return ToolOutput::error(CANCELLED);
-                    }
-                    let output = run_chain(&middleware, &tools, &owned, &ctx).await;
-                    tool_span.tool_ended(output.is_error);
-                    output
-                }));
+                let background = known
+                    && !self.direct
+                    && self
+                        .config
+                        .background
+                        .as_ref()
+                        .is_some_and(|b| b.contains(&owned.name));
+                let handle = if background {
+                    // The tool runs on the run's own tasks; the batch gets an answer now.
+                    let answer = self.start_background(
+                        &owned,
+                        &tools,
+                        &metadata,
+                        &state,
+                        &tool_usage,
+                        span.clone(),
+                    );
+                    set.spawn(async move { answer })
+                } else {
+                    set.spawn(span.instrument(async move {
+                        if ctx.cancellation.is_cancelled() {
+                            return ToolOutput::error(CANCELLED);
+                        }
+                        let output = run_chain(&middleware, &tools, &owned, &ctx).await;
+                        tool_span.tool_ended(output.is_error);
+                        output
+                    }))
+                };
                 slot_of.insert(handle.id(), i);
                 running.insert(i, Instant::now());
             }

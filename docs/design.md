@@ -352,6 +352,13 @@ a time, including retries and direct calls, not the wait for an answer). A plugi
 tools, hooks, middleware and instructions are added in call order; a bad name is
 `AgentBuildError::Plugin`. Guide: `docs/guide/4-agents/08-extension-points.md`.
 
+**Background tasks (G9).** `AgentBuilder::background(BackgroundPolicy)` names tools (the application's
+choice) that run on the run's own `JoinSet`. The batch gets an acknowledgement at once; a finished
+task is added to the history as an assistant message with `task_result` calls plus their results, in
+completion order, at the start of each model turn and when the model would end or a batch would
+pause (both wait). A run with a turn left never ends with tasks out; without one, the tasks are
+aborted. Dropping the run aborts them. Cap: `max_concurrent`. Guide: `docs/guide/4-agents/10-background-tasks.md`.
+
 **Routing (G8).** `model::Router` is a `ChatModel` over named `Candidate`s and a
 `RoutingStrategy` (`Fallback`, `Classified`, or your own: `order` and `falls_back_on`). A call goes
 to the next candidate on transport, rate limit, auth, decode, context overflow, 5xx and 408 errors,

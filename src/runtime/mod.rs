@@ -2,6 +2,7 @@
 //! emits, the [`AgentResponse`] it ends with, and the loop itself (private; reach it through
 //! [`Agent`](crate::agent::Agent)).
 
+mod background;
 mod budget;
 mod context;
 mod event;
@@ -13,6 +14,7 @@ mod projection;
 mod repair;
 mod summary;
 
+pub use background::BackgroundPolicy;
 pub use budget::{CharTokenEstimator, ContextBudget, ContextPolicy, SlidingWindow, TokenEstimator};
 pub use context::Context;
 pub use event::{AgentEvent, AgentResponse, RunSummary, ToolStats};
