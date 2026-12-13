@@ -12,7 +12,7 @@ use tokio::io::AsyncWriteExt;
 use super::groups;
 use super::{SNAPSHOT_VERSION, SessionError, SessionId, SessionSnapshot, SessionStore};
 use crate::message::{Message, Usage};
-use crate::runtime::{Context, Pause};
+use crate::runtime::{Context, Pause, Summary};
 
 const TEMP_ATTEMPTS: usize = 32;
 /// How often a save waiting for another process's commit tries the lock again.
@@ -30,6 +30,8 @@ struct WireOut<'a> {
     #[serde(skip_serializing_if = "Map::is_empty")]
     state: &'a Map<String, Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    summary: &'a Option<Summary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pause: &'a Option<Pause>,
 }
 
@@ -44,6 +46,8 @@ struct WireIn {
     metadata: Map<String, Value>,
     #[serde(default)]
     state: Map<String, Value>,
+    #[serde(default)]
+    summary: Option<Summary>,
     #[serde(default)]
     pause: Option<Pause>,
 }
@@ -221,6 +225,7 @@ impl Inner {
             usage: context.usage,
             metadata: &context.metadata,
             state: &context.state,
+            summary: &context.summary,
             pause: &context.pause,
         };
         let bytes = serde_json::to_vec_pretty(&wire).map_err(|e| SessionError::Corrupt {
@@ -387,6 +392,7 @@ fn decode(id: &SessionId, bytes: &[u8]) -> Result<SessionSnapshot, SessionError>
             usage: wire.usage,
             metadata: wire.metadata,
             state: wire.state,
+            summary: wire.summary,
             pause: wire.pause,
         },
     })

@@ -220,6 +220,23 @@ pub(crate) fn run_event(event: &AgentEvent) {
             shortened_results,
             "context trimmed"
         ),
+        AgentEvent::ContextSummarized {
+            iteration,
+            summarised_messages,
+            summary_tokens,
+        } => tracing::info!(
+            target: "tati",
+            iteration,
+            summarised_messages,
+            summary_tokens,
+            "context summarised"
+        ),
+        AgentEvent::ContextSummaryFailed { iteration, error } => tracing::warn!(
+            target: "tati",
+            iteration,
+            error.type = error_kind(error),
+            "context summary failed"
+        ),
         AgentEvent::ToolRepair { iteration, .. } => {
             tracing::warn!(target: "tati", iteration, "tool call repair");
         }

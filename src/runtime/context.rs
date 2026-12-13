@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use super::Pause;
+use super::{Pause, Summary};
 use crate::message::{Message, Usage};
 
 /// Conversation history and running totals, passed into a run and handed back in the
@@ -24,6 +24,10 @@ pub struct Context {
     /// What tools keep for the conversation (see `ToolContext::state`). Written back after
     /// each tool batch and saved with a session. The model never sees it.
     pub state: Map<String, Value>,
+    /// A summary of the first messages of the conversation, made by an agent whose
+    /// `ContextPolicy` has a summarizer. Requests send it in place of those messages; the
+    /// messages themselves stay here.
+    pub summary: Option<Summary>,
     /// Set while a run waits for answers (`FinishReason::Interrupt`). Resume it with
     /// `Agent::resume`, or give up with [`abandon_pause`](Context::abandon_pause).
     pub pause: Option<Pause>,

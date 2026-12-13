@@ -82,6 +82,60 @@ The chat template adds text the agent never sees; with tools Qwen3.5 adds about 
 `ContextBudget::default` reserves 256 for it. A budget made with `ContextBudget::new` reserves
 none: add `.with_protocol_overhead(256)`.
 
+## Summaries
+
+Trimming drops old turns, and the model forgets what was in them. A summary keeps the gist.
+Runnable: [`examples/context_summary.rs`](../../../examples/context_summary.rs).
+
+```rust
+let policy = ContextPolicy::new(ContextBudget::new(32_768, 4_096)).with_summarizer(
+    summarizer_model, // a small local model is enough
+    SummaryPolicy::new(24_000, 12_000), // summarise above 24k, come down to about 12k
+);
+```
+
+When the estimated request is above the threshold, the agent writes a summary of the turns
+before this run's task, oldest first, and stores it in `Context::summary`. Requests then send
+the summary in place of the turns it covers, followed by the turns after them. Rules:
+
+- **History stays whole.** `Context::messages` is not changed; `summary.covers` says how many
+  of its first messages the summary stands for.
+- **Once, then extended.** The summary is saved with the context (and with a session). When
+  more turns fall out, the next call is given the old summary and only the new turns.
+- **Fewest turns.** Whole turns are folded, a tool call with its results together, until the
+  estimate reaches the target. The task of the current run is never folded, and a run's own tool
+  turns are left to trimming.
+- **Data, not instructions.** The summary goes in a user message that says so. It is never
+  a system message.
+- **It costs tokens.** The summary call counts in `AgentResponse::usage` and in run limits. With
+  a token limit already reached, no summary is made. It is not a loop iteration and fires no
+  `BeforeModelCall` hook.
+- **It can fail.** An error, an empty reply or a reply cut off by `max_summary_tokens` leaves the
+  old turns to be trimmed, with `AgentEvent::ContextSummaryFailed`.
+- **Checked at build.** `build()` refuses a threshold above the available tokens, a target not
+  below the threshold, or a largest summary (default 1,024 tokens) not below the target
+  (`AgentBuildError::InvalidSummaryPolicy`).
+
+Events for a UI: `ContextSummarized { summarised_messages, summary_tokens }` (and the hook kind
+of the same name) and `RequestSized { estimated_tokens, available }` before every model call.
+Sizes are estimates; keep the threshold well below the window. See
+[Token counts](04-token-counts.md) for why, and for what Ollama does with a prompt that is
+too long.
+
+The summary is a user message, so it can sit next to another user message; a server with a
+strict chat template that insists on alternating roles may refuse that. Test it with yours.
+
+A summary applies only while the messages it was made from are unchanged: it keeps a
+fingerprint of them, and one that no longer matches (you cut or edited the history, or it would
+end between a tool call and its result) is ignored and, when the request is large, made again.
+It is read when the agent has a `ContextPolicy`, whether or not that policy has a summarizer.
+
+Notes on the summary call: it is given the turns as one JSON object per line, so a message
+cannot pass for another speaker; tool results are cut to a short length, and images are named,
+not sent. A summary much longer than `max_summary_tokens` counts as a failure. After a failure
+the same turns are not tried again in that run. One call takes at most `max_input_tokens`
+(default: the budget); a single turn larger than that is not summarised.
+
 ## Two ways a run ends on context
 
 | Situation | When | Finish reason | `response.error` |

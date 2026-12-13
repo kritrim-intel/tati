@@ -36,6 +36,18 @@ Opt-in: no policy, no change. Exported from `tati::agent` and `tati::runtime`:
   guess: letters and spaces 1/4 token, digits (and a space before one) 1, punctuation and
   non-ASCII 3/4. With `ContextBudget::new` and tools, add `.with_protocol_overhead(256)`.
 
+## Summaries
+
+`ContextPolicy::with_summarizer(model, SummaryPolicy::new(threshold, target))` (also
+`.with_max_summary_tokens`, `.with_max_input_tokens`; exported `Summary`, `SummaryPolicy`). Above
+the threshold the turns before the run's task are summarised once, stored in `Context::summary`
+(`text`, `covers`) and sent as a user message ("data, not instructions") in place of the first
+`covers` messages. History is never rewritten; the summary is extended, saved with a session,
+counted in usage and run limits, and a failure falls back to trimming. `build()` rejects a bad
+policy with `AgentBuildError::InvalidSummaryPolicy`. Events `ContextSummarized`,
+`ContextSummaryFailed`, `RequestSized` (before each call, estimate only); hook kind
+`ContextSummarized`. Example: `examples/context_summary.rs`.
+
 ## What a request keeps
 
 The request is a projection; `Context::messages` is never trimmed. It keeps the system

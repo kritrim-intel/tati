@@ -3,6 +3,9 @@
 use std::fmt;
 use std::sync::Arc;
 
+use super::summary::SummaryPolicy;
+use crate::model::ChatModel;
+
 /// Counts the tokens a piece of text costs. Injectable so a caller with a real tokenizer
 /// can replace the default character-based guess.
 pub trait TokenEstimator: Send + Sync {
@@ -193,6 +196,14 @@ pub struct ContextPolicy {
     estimator: Arc<dyn TokenEstimator>,
     window: SlidingWindow,
     max_overflow_retries: usize,
+    summarizer: Option<Summarizer>,
+}
+
+/// The model that writes summaries, and when.
+#[derive(Clone)]
+pub(crate) struct Summarizer {
+    pub model: Arc<dyn ChatModel>,
+    pub policy: SummaryPolicy,
 }
 
 impl ContextPolicy {
@@ -204,7 +215,27 @@ impl ContextPolicy {
             estimator: Arc::new(CharTokenEstimator::default()),
             window: SlidingWindow::default(),
             max_overflow_retries: 2,
+            summarizer: None,
         }
+    }
+
+    /// Summarise the turns a request would drop, with `model`, when the request grows past
+    /// `policy`'s threshold. The summary is made once, kept in `Context::summary` and sent
+    /// ahead of the newest turns; the history is not changed. A summary that cannot be made
+    /// leaves the old turns to be dropped as before. A cheaper model than the agent's own
+    /// is a good choice.
+    pub fn with_summarizer(mut self, model: Arc<dyn ChatModel>, policy: SummaryPolicy) -> Self {
+        self.summarizer = Some(Summarizer { model, policy });
+        self
+    }
+
+    /// The summary policy, if a summarizer is set.
+    pub fn summary_policy(&self) -> Option<&SummaryPolicy> {
+        self.summarizer.as_ref().map(|s| &s.policy)
+    }
+
+    pub(crate) fn summarizer(&self) -> Option<&Summarizer> {
+        self.summarizer.as_ref()
     }
 
     /// Count tokens with `estimator` instead of the character-based default.
@@ -261,6 +292,7 @@ impl fmt::Debug for ContextPolicy {
             .field("budget", &self.budget)
             .field("window", &self.window)
             .field("max_overflow_retries", &self.max_overflow_retries)
+            .field("summary", &self.summary_policy())
             .finish_non_exhaustive()
     }
 }

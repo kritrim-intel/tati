@@ -289,6 +289,13 @@ pub enum HookKind {
         /// request cannot shrink).
         recovering: bool,
     },
+    /// Old turns were summarised before this model call.
+    ContextSummarized {
+        /// Messages the summary newly covers.
+        summarised_messages: usize,
+        /// Estimated tokens of the summary.
+        summary_tokens: usize,
+    },
     /// A malformed tool call was rejected; the next turn is the corrective one.
     ToolRepair {
         /// What was wrong, as told to the model.

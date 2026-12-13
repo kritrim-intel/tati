@@ -21,23 +21,25 @@ use tokio_util::sync::CancellationToken;
 
 use super::hook::{MAX_CONTRIBUTION_CHARS, ParentRef, next_run_id};
 use super::projection::{Preflight, fixed_tokens, history_tokens, project};
+use super::summary;
 use super::{
     AgentEvent, AgentResponse, CharTokenEstimator, Context, ContextPolicy, DenialReason, Hook,
     HookError, HookEvent, HookKind, HookOutcome, Interrupt, PAUSE_VERSION, Pause, PausedCall,
-    ReplacementTool, ResumeError, RunLimits, TokenEstimator, ToolDenial, ToolRepairPolicy,
+    ReplacementTool, ResumeError, RunLimits, Summary, TokenEstimator, ToolDenial, ToolRepairPolicy,
 };
 use crate::error::ModelError;
 use crate::memory::{MemoryEntry, Recall, render};
 use crate::message::{Message, ToolCall, Usage, call_note, reply_text};
 use crate::model::{
     ChatModel, ChatRequest, ChatResponse, FinishReason, Gate as LimitGate, ResponseFormat,
-    RetryControl, RetryEvent, RetryObserver, StreamAccumulator, StreamEvent, Thinking,
+    RetryControl, RetryEvent, RetryObserver, StreamAccumulator, StreamEvent, Thinking, ToolSpec,
 };
 use crate::output::OutputConstraint;
 use crate::tool::LiveTools;
 use crate::tool::{
-    Approval, CallLink, Claim, Limits, ParentHistory, Raised, Reservation, ToolContext, ToolOutput,
-    ToolSet, ToolState, TreeLink, UsageSink, deferred_listing, loaded_tools,
+    Approval, CallLink, Claim, Limits, ParentHistory, Raised, Reservation, ToolContext,
+    ToolMiddleware, ToolOutput, ToolSet, ToolState, TreeLink, UsageSink, deferred_listing,
+    loaded_tools, run_chain,
 };
 
 /// Events buffered between the loop and its consumer. A slow consumer slows the loop.
@@ -97,6 +99,7 @@ pub(crate) struct LoopConfig {
     pub tool_repair: ToolRepairPolicy,
     pub context_policy: Option<ContextPolicy>,
     pub hooks: Vec<Arc<dyn Hook>>,
+    pub tool_middleware: Vec<Arc<dyn ToolMiddleware>>,
     pub max_tool_retries: usize,
     pub empty_reply_retries: usize,
     pub recall: Option<Recall>,
@@ -248,6 +251,7 @@ pub(crate) fn spawn_child(
             iterations: 0,
             repairs: 0,
             output_repairs: 0,
+            summary_failed: Vec::new(),
             tool_retries: 0,
             tools: config.tools.snapshot(),
             config,
@@ -410,6 +414,8 @@ struct Run {
     repairs: usize,
     /// Corrective turns used for a checked output.
     output_repairs: usize,
+    /// The coverage of a summary that failed in this run, so it is not tried again.
+    summary_failed: Vec<usize>,
     /// The tools offered to the current model call and used for its batch.
     tools: Arc<ToolSet>,
     /// Tool calls hooks have had run again so far.
@@ -631,8 +637,19 @@ impl Run {
             self.tools = self.config.tools.snapshot();
             self.emit(AgentEvent::ModelCall { iteration }).await?;
             let extra = self.contribution().await?;
+            self.compact(iteration, finalizing, &extra).await?;
             if self.cancel.is_cancelled() {
+                // The main call never starts: give back its turn.
+                self.iterations = iteration - 1;
+                self.link.refund_turn();
                 return Ok(self.cancelled());
+            }
+            // The summary may have used up the limit: no model call then, and the turn is
+            // given back.
+            if self.meter.exhausted() {
+                self.iterations = iteration - 1;
+                self.link.refund_turn();
+                return Ok(Finish::new(FinishReason::TokenLimit, last_assistant));
             }
 
             let response = match self.call_model(finalizing, &extra).await? {
@@ -965,18 +982,142 @@ impl Run {
         render(&self.recalled, estimator, cap)
     }
 
-    /// The request for one model call. With a context policy the history is projected
-    /// (trimmed) to the budget at overflow-recovery `level`; the canonical history is not
-    /// touched. `Err` means the protected payload alone exceeds the budget.
-    fn request(
-        &self,
+    /// Summarise the turns before this run's task when the request has grown past the
+    /// policy's threshold. A summary that cannot be made leaves the old turns to be dropped.
+    async fn compact(
+        &mut self,
+        iteration: usize,
         finalizing: bool,
         extra: &str,
-        level: u32,
-        cap: Option<usize>,
-        adapter: usize,
-        with_recall: bool,
-    ) -> Result<Prepared, Preflight> {
+    ) -> Result<(), Stop> {
+        let Some(policy) = self.config.context_policy.clone() else {
+            return Ok(());
+        };
+        let Some(summarizer) = policy.summarizer().cloned() else {
+            return Ok(());
+        };
+        if self.direct || self.meter.exhausted() || self.cancel.is_cancelled() {
+            return Ok(());
+        }
+        let estimator = policy.estimator();
+        let (instructions, tools) = self.fixed_parts(finalizing, extra);
+        let sizing = summary::Sizing {
+            estimator,
+            fixed: fixed_tokens(
+                estimator,
+                &instructions,
+                &tools,
+                self.config.response_format.as_ref(),
+            ),
+            reasoning: self.config.model.sends_reasoning(),
+            default_input: policy.budget().available(),
+        };
+        let Some(covers) = summary::plan(
+            &summarizer.policy,
+            &sizing,
+            &self.ctx.messages,
+            self.ctx.summary.as_ref(),
+            self.task_index,
+        ) else {
+            return Ok(());
+        };
+        // The same prefix failed before in this run: it would fail the same way.
+        if self.summary_failed.contains(&covers) {
+            return Ok(());
+        }
+        let applicable = summary::applicable(
+            self.ctx.summary.as_ref(),
+            &self.ctx.messages,
+            self.task_index,
+        );
+        let start = applicable.map_or(0, |s| s.covers);
+        let mut prompt = String::new();
+        if let Some(previous) = applicable {
+            prompt.push_str("Summary so far:\n");
+            prompt.push_str(&previous.text);
+            prompt.push_str("\n\n");
+        }
+        prompt.push_str("New part of the conversation to add to the summary:\n");
+        prompt.push_str(&summary::transcript(
+            &self.ctx.messages[start..covers],
+            estimator,
+            summarizer.policy.item_tokens(),
+        ));
+        let mut request = ChatRequest::new(vec![
+            Message::system(summary::SUMMARY_SYSTEM),
+            Message::user(prompt),
+        ]);
+        request.options.max_tokens =
+            Some(u32::try_from(summarizer.policy.max_summary_tokens()).unwrap_or(u32::MAX));
+        // A `Retry` waiting for an endpoint admits the call only while the limit allows it.
+        let gate = Arc::new(LimitGate::new(self.meter.clone()));
+        request.observer.set_gate(gate.clone());
+        let reply = tokio::select! {
+            biased;
+            () = self.cancel.cancelled() => return Ok(()),
+            reply = summarizer.model.chat(request) => reply,
+        };
+        if gate.blocked() {
+            // The limit was reached while the call waited: nothing was sent.
+            return Ok(());
+        }
+        let outcome = match reply {
+            Ok(response) => {
+                // The server spent these tokens whatever the reply is worth.
+                self.record(response.usage);
+                self.meter.add(response.usage);
+                let text = response.message.content().trim().to_owned();
+                let cap = summarizer.policy.max_summary_tokens_allowed();
+                if response.finish_reason != FinishReason::EndTurn
+                    || text.is_empty()
+                    || !response.message.tool_calls().is_empty()
+                {
+                    Err(ModelError::Decode(
+                        "the summary was empty or cut off".into(),
+                    ))
+                } else if estimator.count(&text) > cap {
+                    // It would take up more of the request than it was allowed to.
+                    Err(ModelError::Decode(
+                        "the summary was longer than allowed".into(),
+                    ))
+                } else {
+                    Ok(text)
+                }
+            }
+            Err(error) => Err(error),
+        };
+        match outcome {
+            Ok(text) => {
+                let summary_tokens = estimator.count(&text);
+                let fingerprint = summary::fingerprint(&self.ctx.messages[..covers]);
+                self.ctx.summary = Some(Summary {
+                    text,
+                    covers,
+                    fingerprint,
+                });
+                self.emit(AgentEvent::ContextSummarized {
+                    iteration,
+                    summarised_messages: covers - start,
+                    summary_tokens,
+                })
+                .await?;
+                self.fire(0, None, || HookKind::ContextSummarized {
+                    summarised_messages: covers - start,
+                    summary_tokens,
+                })
+                .await?;
+            }
+            Err(error) => {
+                self.summary_failed.push(covers);
+                self.emit(AgentEvent::ContextSummaryFailed { iteration, error })
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The system prompt and the tools a request carries.
+    fn fixed_parts(&self, finalizing: bool, extra: &str) -> (String, Vec<ToolSpec>) {
         // Hook text is part of the protected system prompt, so the budget check sees it.
         let mut instructions = if extra.is_empty() {
             self.config.instructions.clone()
@@ -994,6 +1135,22 @@ impl Run {
         } else {
             self.tools.specs_loaded(&loaded)
         };
+        (instructions, tools)
+    }
+
+    /// The request for one model call. With a context policy the history is projected
+    /// (trimmed) to the budget at overflow-recovery `level`; the canonical history is not
+    /// touched. `Err` means the protected payload alone exceeds the budget.
+    fn request(
+        &self,
+        finalizing: bool,
+        extra: &str,
+        level: u32,
+        cap: Option<usize>,
+        adapter: usize,
+        with_recall: bool,
+    ) -> Result<Prepared, Preflight> {
+        let (mut instructions, tools) = self.fixed_parts(finalizing, extra);
         let mut trimmed = None;
         let mut tokens = 0;
         let mut limit = usize::MAX;
@@ -1009,6 +1166,16 @@ impl Run {
             }
             Some(policy) => {
                 // `adapter` is what the model adds on the wire (prompt-protocol text).
+                // A summary stands in for the turns it covers.
+                let (view, task_index) = summary::view(
+                    &self.ctx.messages,
+                    // A summary is used only by an agent set up to make them.
+                    self.ctx
+                        .summary
+                        .as_ref()
+                        .filter(|_| policy.summarizer().is_some()),
+                    self.task_index,
+                );
                 let fit = |instructions: &str| {
                     let fixed = adapter
                         + fixed_tokens(
@@ -1021,8 +1188,8 @@ impl Run {
                         policy,
                         self.config.model.sends_reasoning(),
                         fixed,
-                        &self.ctx.messages,
-                        self.task_index,
+                        &view,
+                        task_index,
                         level,
                         cap,
                     )
@@ -1174,6 +1341,14 @@ impl Run {
             };
             if let Some(error) = overflow.take_if(|_| prepared.tokens >= sent) {
                 return Ok(Call::Failed(error));
+            }
+            if self.config.context_policy.is_some() {
+                self.emit(AgentEvent::RequestSized {
+                    iteration: self.iterations,
+                    estimated_tokens: prepared.tokens,
+                    available: prepared.limit,
+                })
+                .await?;
             }
             if let Some((dropped_messages, shortened_results)) = prepared.trimmed {
                 self.emit(AgentEvent::ContextTrimmed {
@@ -1524,6 +1699,7 @@ impl Run {
                     });
                     ctx = ctx.with_parent_history(parent.clone());
                 }
+                let middleware = self.config.tool_middleware.clone();
                 let known = tools.contains(&owned.name);
                 let name = if known { &owned.name } else { "unknown" };
                 let span = Span::tool(name, &call.id);
@@ -1532,7 +1708,7 @@ impl Run {
                     if ctx.cancellation.is_cancelled() {
                         return ToolOutput::error(CANCELLED);
                     }
-                    let output = tools.execute(&owned, &ctx).await;
+                    let output = run_chain(&middleware, &tools, &owned, &ctx).await;
                     tool_span.tool_ended(output.is_error);
                     output
                 }));

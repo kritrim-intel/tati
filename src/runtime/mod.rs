@@ -11,6 +11,7 @@ mod limits;
 mod pause;
 mod projection;
 mod repair;
+mod summary;
 
 pub use budget::{CharTokenEstimator, ContextBudget, ContextPolicy, SlidingWindow, TokenEstimator};
 pub use context::Context;
@@ -28,3 +29,4 @@ pub(crate) use pause::INTERRUPTED;
 pub(crate) use pause::PausedCall;
 pub use pause::{Interrupt, PAUSE_VERSION, Pause, ResumeError};
 pub use repair::ToolRepairPolicy;
+pub use summary::{Summary, SummaryPolicy};

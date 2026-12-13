@@ -93,6 +93,35 @@ pub enum AgentEvent {
         /// Tool results shortened in the request.
         shortened_results: usize,
     },
+    /// Old turns were summarised (see `ContextPolicy::with_summarizer`). Canonical history is
+    /// untouched; requests now send the summary in place of those messages. Emitted before
+    /// the model call it was made for.
+    ContextSummarized {
+        /// Iteration of the model call.
+        iteration: usize,
+        /// Messages the summary newly covers.
+        summarised_messages: usize,
+        /// Estimated tokens of the summary.
+        summary_tokens: usize,
+    },
+    /// A summary could not be made; old turns are dropped as without a summarizer.
+    ContextSummaryFailed {
+        /// Iteration of the model call.
+        iteration: usize,
+        /// Why.
+        error: ModelError,
+    },
+    /// The estimated size of the request about to be sent, for a gauge. Emitted before each
+    /// model call when the agent has a `ContextPolicy`. It is an estimate; the server
+    /// reports the real count with the reply.
+    RequestSized {
+        /// Iteration of the model call.
+        iteration: usize,
+        /// Estimated tokens of the whole request.
+        estimated_tokens: usize,
+        /// Tokens the budget allows a request.
+        available: usize,
+    },
     /// Recalling from the agent's memory failed. The run continues without recall.
     MemoryFailed(crate::memory::MemoryError),
     /// The model call failed; the run ends next.

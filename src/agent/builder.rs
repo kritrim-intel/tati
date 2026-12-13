@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use thiserror::Error;
 
-use super::Agent;
+use super::{Agent, Plugin};
 use crate::memory::{Memory, Recall, RecallPolicy};
 use crate::model::{ChatModel, ResponseFormat};
 use crate::output::OutputConstraint;
@@ -13,7 +13,7 @@ use crate::runtime::{
     CancelPolicy, ContextBudget, ContextPolicy, Hook, LoopConfig, RunLimits, ToolExecution,
     ToolRepairPolicy,
 };
-use crate::tool::{LiveTools, Tool, ToolSet, ToolSetError, ToolSource};
+use crate::tool::{LiveTools, Tool, ToolMiddleware, ToolSet, ToolSetError, ToolSource};
 
 /// Why [`AgentBuilder::build`] refused a configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -44,6 +44,17 @@ pub enum AgentBuildError {
     /// window).
     #[error("context budget leaves no tokens for the request")]
     EmptyContextBudget,
+    /// The summary policy of the context policy cannot work with the budget.
+    #[error("invalid summary policy: {0}")]
+    InvalidSummaryPolicy(String),
+    /// A plugin has no name, repeats the name of another, or adds a tool that cannot be added.
+    #[error("plugin `{plugin}`: {reason}")]
+    Plugin {
+        /// The plugin's name (empty when it has none).
+        plugin: String,
+        /// What was wrong.
+        reason: String,
+    },
     /// A tool was rejected (duplicate or empty name).
     #[error(transparent)]
     Tool(#[from] ToolSetError),
@@ -81,6 +92,10 @@ pub struct AgentBuilder {
     tool_repair: ToolRepairPolicy,
     context_policy: Option<ContextPolicy>,
     hooks: Vec<Arc<dyn Hook>>,
+    tool_middleware: Vec<Arc<dyn ToolMiddleware>>,
+    plugin_names: Vec<String>,
+    plugin_instructions: Vec<String>,
+    plugin_error: Option<AgentBuildError>,
     max_tool_retries: usize,
     empty_reply_retries: usize,
     recall: Option<Recall>,
@@ -106,6 +121,10 @@ impl AgentBuilder {
             tool_repair: ToolRepairPolicy::disabled(),
             context_policy: None,
             hooks: Vec::new(),
+            tool_middleware: Vec::new(),
+            plugin_names: Vec::new(),
+            plugin_instructions: Vec::new(),
+            plugin_error: None,
             max_tool_retries: DEFAULT_MAX_TOOL_RETRIES,
             empty_reply_retries: 1,
             recall: None,
@@ -275,6 +294,57 @@ impl AgentBuilder {
         self.hook_shared(Arc::new(hook))
     }
 
+    /// Wrap the execution of every tool call. The first one added is the outermost. See
+    /// [`ToolMiddleware`] for where it sits among hooks and approval.
+    pub fn tool_middleware(self, middleware: impl ToolMiddleware + 'static) -> Self {
+        self.tool_middleware_shared(Arc::new(middleware))
+    }
+
+    /// Add already shared tool middleware.
+    pub fn tool_middleware_shared(mut self, middleware: Arc<dyn ToolMiddleware>) -> Self {
+        self.tool_middleware.push(middleware);
+        self
+    }
+
+    /// Add a [`Plugin`]: its tools, hooks, middleware and instructions. A problem with it is
+    /// reported by `build()` and names the plugin.
+    pub fn plugin(mut self, plugin: impl Plugin) -> Self {
+        let name = plugin.name().to_owned();
+        let mut fail = |reason: String| {
+            self.plugin_error.get_or_insert(AgentBuildError::Plugin {
+                plugin: name.clone(),
+                reason,
+            });
+        };
+        if name.trim().is_empty() {
+            fail("the name must not be empty".into());
+        } else if self.plugin_names.contains(&name) {
+            fail("another plugin has this name".into());
+        }
+        // Add the tools to a copy and keep it only if all of them fit.
+        let mut staged = self.tools.clone();
+        let failure = plugin
+            .tools()
+            .into_iter()
+            .find_map(|tool| staged.add_shared(tool).err());
+        match failure {
+            None => self.tools = staged,
+            Some(error) => {
+                self.plugin_error.get_or_insert(AgentBuildError::Plugin {
+                    plugin: name.clone(),
+                    reason: error.to_string(),
+                });
+            }
+        }
+        self.hooks.extend(plugin.hooks());
+        self.tool_middleware.extend(plugin.tool_middleware());
+        if let Some(text) = plugin.instructions().filter(|t| !t.trim().is_empty()) {
+            self.plugin_instructions.push(text);
+        }
+        self.plugin_names.push(name);
+        self
+    }
+
     /// Add an already shared hook.
     pub fn hook_shared(mut self, hook: Arc<dyn Hook>) -> Self {
         self.hooks.push(hook);
@@ -317,6 +387,12 @@ impl AgentBuilder {
         {
             return Err(AgentBuildError::EmptyContextBudget);
         }
+        if let Some(policy) = &self.context_policy
+            && let Some(summary) = policy.summary_policy()
+            && let Some(problem) = summary.problem(policy.budget().available())
+        {
+            return Err(AgentBuildError::InvalidSummaryPolicy(problem));
+        }
         if self
             .recall
             .as_ref()
@@ -327,7 +403,16 @@ impl AgentBuilder {
         if let Some(e) = self.tool_error {
             return Err(e.into());
         }
+        if let Some(e) = self.plugin_error {
+            return Err(e);
+        }
         let tools = self.tools;
+        // What plugins add to the system prompt comes after the agent's own instructions.
+        let mut instructions = self.instructions;
+        for text in self.plugin_instructions {
+            instructions.push_str("\n\n");
+            instructions.push_str(&text);
+        }
         if let Some(unknown) = self.stop_at_tools.iter().find(|n| {
             // The loader is not registered; the set supplies it while a tool is deferred.
             !(tools.contains(n) || (tools.has_deferred() && n.as_str() == crate::tool::LOAD_TOOLS))
@@ -338,7 +423,7 @@ impl AgentBuilder {
             name: self.name.clone(),
             config: Arc::new(LoopConfig {
                 agent_name: self.name,
-                instructions: self.instructions,
+                instructions,
                 model: self.model,
                 tools: LiveTools::new(tools),
                 max_iterations: self.max_iterations,
@@ -352,6 +437,7 @@ impl AgentBuilder {
                 tool_repair: self.tool_repair,
                 context_policy: self.context_policy,
                 hooks: self.hooks,
+                tool_middleware: self.tool_middleware,
                 max_tool_retries: self.max_tool_retries,
                 empty_reply_retries: self.empty_reply_retries,
                 recall: self.recall,

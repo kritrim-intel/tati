@@ -298,7 +298,13 @@ and its results are one group. Canonical `Context::messages` is never trimmed. A
 payload over the budget fails before any request with `ModelError::ContextBudgetExceeded {
 required, available }`; on `ModelError::ContextOverflow` the same call is retried with a
 smaller projection only if it shrank, up to `max_overflow_retries`; both end with
-`FinishReason::ContextWindowExceeded`. `AgentEvent::ContextTrimmed` reports trims. Hand-written;
+`FinishReason::ContextWindowExceeded`. `AgentEvent::ContextTrimmed` reports trims. Opt-in
+summaries (`ContextPolicy::with_summarizer`, `runtime/summary.rs`): above a threshold the turns
+before the run's task are summarised once by a second model, stored in `Context::summary`
+(serde default, saved by `FileSessionStore`, snapshot version unchanged) and sent as a labelled
+user message in place of the messages it covers (`summary.covers`); a run's own turns are left to
+trimming; the call counts in usage and run limits and is not a loop iteration; failure falls back
+to trimming. `AgentEvent::{ContextSummarized, ContextSummaryFailed, RequestSized}`. Hand-written;
 `rust-anything` is not required. See `docs/guide/3-context/01-context-management.md`.
 
 **Small-model readiness (M2.7, implemented).** Tati targets Qwen3.5 4B and 9B served by
@@ -337,7 +343,16 @@ documents: `RateLimit { retry_after, message }`, `ContextOverflow`, `Auth`, `Inv
 text, reasoning and tool-call blocks; `ChannelStream` (channel-to-`Stream`, no
 `tokio-stream`); `StreamAccumulator` (events back to a `ChatResponse`).
 
-**Middleware** becomes wrapper types that implement `ChatModel` (for example
+**Tool middleware and plugins (implemented).** `tool::ToolMiddleware` (`call(call, ctx, next)`,
+`Next::run`) wraps the execution of a tool call; `agent::Plugin` bundles tools, hooks, middleware
+and instructions behind `AgentBuilder::plugin`. Order of one call: before-call hooks, approval,
+middleware (first registered outermost), the tool (the one a hook chose), after-call hooks, so
+middleware cannot get around a denial or an approval. It runs on the tool's task (one execution at
+a time, including retries and direct calls, not the wait for an answer). A plugin is static: its
+tools, hooks, middleware and instructions are added in call order; a bad name is
+`AgentBuildError::Plugin`. Guide: `docs/guide/4-agents/08-extension-points.md`.
+
+**Model middleware** becomes wrapper types that implement `ChatModel` (for example
 `Retry`, `Logged`), not a chain object. `Retry` is implemented (`model/retry.rs`): it
 wraps an injected `Arc<dyn ChatModel>`, retries `Transport`, `RateLimit`, 408 and 5xx `Api`
 errors with capped exponential backoff and jitter, honors `Retry-After` (integer seconds or HTTP date, `model/retry_after.rs`) within an overall
@@ -688,7 +703,7 @@ replaced (crate unreleased, no shim). Guide: `docs/guide/5-multi-agent/03-workfl
 
 ### Out of scope for the first version
 
-Middleware chain object, context providers, multimodal messages, orchestration patterns
+A middleware chain for model calls (wrappers are the answer), context providers, multimodal messages, orchestration patterns
 (round-robin, plan-based), agent-to-agent protocol, pricing tables (a caller's own prices are supported),
 evaluation, and the web UI. Workflow arrived after the agent loop (Milestone 3.6).
 

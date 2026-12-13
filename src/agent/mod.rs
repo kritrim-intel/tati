@@ -8,6 +8,7 @@ mod as_tool;
 mod builder;
 mod delegate;
 mod history;
+mod plugin;
 #[cfg(feature = "tools")]
 mod subagent;
 
@@ -19,6 +20,7 @@ pub use as_tool::{AgentTool, DEFAULT_MAX_RESULT_CHARS};
 pub use builder::{AgentBuildError, AgentBuilder};
 pub use delegate::{DelegateBudget, DelegateBuildError, DelegateTool, DelegateToolBuilder};
 pub use history::{HistoryInheritance, HistorySelector};
+pub use plugin::Plugin;
 #[cfg(feature = "tools")]
 pub use subagent::{SubagentBuildError, SubagentTool, SubagentToolBuilder};
 

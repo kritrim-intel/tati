@@ -1,6 +1,6 @@
 # Agent layer gap plan
 
-Status: proposed, not started. G1, G2 and G3 are committed. G1, G2 and G3 are specified in GitLab issues #48, #49 and #50; where they differ from this plan, the issues are right. The plan comes from comparing tati's agent layer with agentbyte and the
+Status: proposed. G1, G2 and G3 are done (GitLab issues #48, #49 and #50, closed). G6a is specified in issue #52 and G4 in issue #53. Where an issue differs from this plan, the issue is right. The plan comes from comparing tati's agent layer with agentbyte and the
 Strands Rust SDK. It does not replace the open Milestone 4 work (config, M4.2, open-source
 readiness).
 

@@ -260,7 +260,11 @@ pub(crate) fn shorten_tool_results(
 }
 
 /// `text` cut to about `limit` tokens plus a marker, or `None` when it already fits.
-fn shorten_text(text: &str, limit: usize, estimator: &dyn TokenEstimator) -> Option<String> {
+pub(crate) fn shorten_text(
+    text: &str,
+    limit: usize,
+    estimator: &dyn TokenEstimator,
+) -> Option<String> {
     let total = estimator.count(text);
     if total <= limit {
         return None;

@@ -10,6 +10,7 @@ mod function;
 mod interrupt;
 #[cfg(feature = "macros")]
 pub(crate) mod macro_support;
+mod middleware;
 mod schema;
 mod set;
 mod source;
@@ -36,6 +37,8 @@ pub(crate) use deferred::{
 };
 pub use function::FunctionTool;
 pub(crate) use interrupt::{CallLink, Raised};
+pub(crate) use middleware::run_chain;
+pub use middleware::{Next, ToolMiddleware};
 pub(crate) use schema::{normalize_output_schema, schema_for_output};
 pub use schema::{normalize_schema, schema_for};
 pub use set::{ToolSet, ToolSetError};
