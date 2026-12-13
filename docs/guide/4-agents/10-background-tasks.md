@@ -71,8 +71,8 @@ the run or survive a restart (resume starts with none).
   budget, or `finalize_on_exhaustion`), the run waits for every task and shows the results,
   so the final turn can use them. A task that never finishes holds the run until it is
   cancelled; give background tools their own timeouts.
-  Inside a delegation tree, a sibling that reserves the last turns between that check and the
-  claim can still leave a task out for a turn; its result is then lost if the run ends.
+  Inside a delegation tree the balance can change between that check and the claim; the claim
+  decides, so a turn the tree only gives as its last one waits for the tasks too.
 - **Context budget.** Each result is its own call and result pair, so a tight context budget
   can keep some and leave others out.
 - **Stats.** The tool's statistics count the acknowledgement, not the work.

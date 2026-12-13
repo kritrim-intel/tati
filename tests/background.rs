@@ -474,3 +474,41 @@ async fn the_last_turn_waits_for_the_tasks_so_it_can_show_them() {
         "the last request did not carry the result"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_tree_claimed_last_turn_still_shows_the_tasks_that_are_out() {
+    use tati::agent::{DelegateBudget, DelegateTool};
+    // Children reserve turns from the root while the root loops, so the balance the loop
+    // checked can be gone by the time it claims. Whatever the interleaving, every task that
+    // was started is shown to the model before the run ends.
+    for round in 0..40 {
+        let researcher =
+            Agent::builder("researcher", Arc::new(MockModel::from_texts(["found it"])))
+                .instructions("You research.")
+                .build()
+                .unwrap();
+        let delegate = DelegateTool::builder(DelegateBudget::new(1, 4))
+            .specialist("researcher", "Finds facts.", &researcher)
+            .build()
+            .unwrap();
+        let (b, _) = builder([
+            Turn::tool_calls(vec![
+                ToolCall::new("d1", "delegate", json!({"role": "researcher", "task": "a"})),
+                ToolCall::new("d2", "delegate", json!({"role": "researcher", "task": "b"})),
+            ]),
+            Turn::text("waiting"),
+            Turn::text("final"),
+        ]);
+        let agent = b
+            .tool(delegate)
+            .background(BackgroundPolicy::new(["delegate"]))
+            .build()
+            .unwrap();
+        let response = agent.run("go", Context::new()).await.unwrap();
+        let shown = results(&response.context.messages)
+            .iter()
+            .filter(|(n, _)| n == "task_result")
+            .count();
+        assert_eq!(shown, 2, "round {round}: a task result was lost");
+    }
+}

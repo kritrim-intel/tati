@@ -681,12 +681,34 @@ impl Run {
             let configured = self.is_finalizing(iteration);
             // The turn is claimed against the live tree balance before it is used. The
             // last turn the tree can give this run is a tool-free answer.
-            let last = match self.link.claim_turn() {
-                Claim::Denied => {
-                    return Ok(Finish::new(FinishReason::IterationLimit, last_assistant));
+            let mut waited = false;
+            let last = loop {
+                match self.link.claim_turn() {
+                    Claim::Denied => {
+                        return Ok(Finish::new(FinishReason::IterationLimit, last_assistant));
+                    }
+                    // The loop-top check can miss a last turn that the tree only gave on the
+                    // claim (a child returned or a sibling took turns in between): the claim
+                    // is the authority. The turn is given back, the tasks that are out finish
+                    // and are shown, and the turn is claimed again against the new balance.
+                    Claim::Last
+                        if !waited
+                            && !configured
+                            && iteration != max
+                            && !self.tasks.is_empty()
+                            && !self.meter.exhausted() =>
+                    {
+                        self.link.refund_turn();
+                        while !self.tasks.is_empty() {
+                            if !self.deliver(true).await? {
+                                return Ok(self.cancelled());
+                            }
+                        }
+                        waited = true;
+                    }
+                    Claim::Last => break true,
+                    Claim::Open => break false,
                 }
-                Claim::Last => true,
-                Claim::Open => false,
             };
             let finalizing = configured || last;
             self.iterations = iteration;
