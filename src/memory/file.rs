@@ -1,10 +1,11 @@
 //! A [`Memory`] that keeps its entries in a file.
 
+use std::collections::BTreeSet;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -29,12 +30,70 @@ fn task_failed(error: &tokio::task::JoinError) -> MemoryError {
 
 /// What reading the file found.
 struct Loaded {
+    claim: Claim,
     file: File,
     lines: Vec<Line>,
     skipped: usize,
 }
 
+/// Paths a store of this process has open.
+static OPEN: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+
+/// Holds a path in [`OPEN`] for as long as its store lives.
+#[derive(Debug)]
+struct Claim(PathBuf);
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        OPEN.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.0);
+    }
+}
+
+/// Claim `path` for one store, and make sure the file exists and survives a power cut: a new
+/// file is only in its directory once the directory is synced too.
+fn claim(path: &Path) -> Result<Claim, MemoryError> {
+    let existed = path.exists();
+    let file = OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(path)
+        .map_err(|e| backend("cannot open the memory file", &e))?;
+    if !existed {
+        file.sync_all()
+            .map_err(|e| backend("cannot write the memory file", &e))?;
+        if let Some(dir) = path.parent().map(|d| {
+            if d.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                d
+            }
+        }) {
+            // Some platforms cannot open a directory; the file is created either way.
+            if let Ok(dir) = File::open(dir) {
+                let _ = dir.sync_all();
+            }
+        }
+    }
+    let canonical = path
+        .canonicalize()
+        .map_err(|e| backend("cannot resolve the memory file path", &e))?;
+    if !OPEN
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(canonical.clone())
+    {
+        return Err(MemoryError::Backend(format!(
+            "the memory file {} is already open in this process",
+            canonical.display()
+        )));
+    }
+    Ok(Claim(canonical))
+}
+
 fn load(path: &Path) -> Result<Loaded, MemoryError> {
+    let claim = claim(path)?;
     let mut file = OpenOptions::new()
         .read(true)
         .append(true)
@@ -64,6 +123,7 @@ fn load(path: &Path) -> Result<Loaded, MemoryError> {
         }
     }
     Ok(Loaded {
+        claim,
         file,
         lines,
         skipped,
@@ -74,6 +134,8 @@ fn load(path: &Path) -> Result<Loaded, MemoryError> {
 struct Shared {
     inner: InMemoryStore,
     file: Mutex<File>,
+    /// Keeps the path claimed until the last handle of the store is gone.
+    _claim: Claim,
     /// A write that failed could not be taken back out of the file.
     broken: AtomicBool,
 }
@@ -118,8 +180,9 @@ impl Shared {
 /// taken back out of the file. A write runs to the end even if the caller stops waiting for
 /// it. Writes of one store are serialized, and recall does not wait for them.
 ///
-/// One store owns the file: open a path once per process, and not from two processes.
-/// Nothing guards against it. Entries a scope's limit evicted stay in the file; they are
+/// One store owns the file. Opening a path that another store of this process holds is a
+/// [`MemoryError::Backend`] until that store (and its clones) is dropped; nothing guards against
+/// a second process. Entries a scope's limit evicted stay in the file; they are
 /// gone again after the next open applies the limit.
 #[derive(Debug, Clone)]
 pub struct FileStore {
@@ -169,6 +232,7 @@ impl FileStore {
             shared: Arc::new(Shared {
                 inner,
                 file: Mutex::new(loaded.file),
+                _claim: loaded.claim,
                 broken: AtomicBool::new(false),
             }),
             skipped,

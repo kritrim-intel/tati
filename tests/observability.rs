@@ -579,6 +579,74 @@ mod spans {
         }
 
         #[tokio::test]
+        async fn a_stream_dropped_during_recall_ends_the_span_as_cancelled() {
+            let recorder = Recorder::default();
+            let _guard = tracing::subscriber::set_default(recorder.clone());
+            let polled = Arc::new(tokio::sync::Notify::new());
+            let agent = run_with(Arc::new(Stuck(polled.clone())), RecallPolicy::new("s"));
+            let run = agent.run_stream("go", Context::new());
+            polled.notified().await;
+            drop(run);
+            // The run's task is aborted; give it the turn it needs to unwind.
+            for _ in 0..20 {
+                tokio::task::yield_now().await;
+            }
+
+            let span = &recorder.named("recall")[0];
+            assert_eq!(span.fields["tati.recall.outcome"], "cancelled");
+        }
+
+        /// A model whose wire view is larger when the request carries recall, so that recall is
+        /// dropped after the request was first built with it.
+        struct Padded(MockModel);
+
+        #[async_trait]
+        impl tati::model::ChatModel for Padded {
+            async fn chat(
+                &self,
+                request: tati::model::ChatRequest,
+            ) -> Result<tati::model::ChatResponse, tati::error::ModelError> {
+                self.0.chat(request).await
+            }
+
+            fn wire_request(
+                &self,
+                request: &tati::model::ChatRequest,
+            ) -> Result<tati::model::ChatRequest, tati::error::ModelError> {
+                let recalled = request.messages[0]
+                    .content()
+                    .contains(tati::memory::RECALL_OPEN);
+                let mut wire = request.clone();
+                wire.messages
+                    .push(Message::user("p".repeat(if recalled { 48 } else { 192 })));
+                Ok(wire)
+            }
+        }
+
+        #[tokio::test]
+        async fn recall_dropped_after_the_wire_check_shows_none_inserted() {
+            use tati::runtime::{ContextBudget, ContextPolicy};
+            let recorder = Recorder::default();
+            let _guard = tracing::subscriber::set_default(recorder.clone());
+            let memory = store(&["budget note"]).await;
+            let model = Arc::new(Padded(MockModel::from_texts(["ok"])));
+
+            Agent::builder("a", model)
+                .instructions("Be brief.")
+                .context_policy(ContextPolicy::new(ContextBudget::below_floor(62, 0)))
+                .recall(memory, RecallPolicy::new("s"))
+                .build()
+                .unwrap()
+                .run("budget", Context::new())
+                .await
+                .unwrap();
+
+            let span = &recorder.named("recall")[0];
+            assert_eq!(span.fields["tati.recall.retrieved"], "1");
+            assert_eq!(span.fields["tati.recall.inserted"], "0");
+        }
+
+        #[tokio::test]
         async fn an_agent_without_recall_has_no_recall_span() {
             let recorder = Recorder::default();
             let _guard = tracing::subscriber::set_default(recorder.clone());

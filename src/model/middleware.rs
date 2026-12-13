@@ -196,17 +196,44 @@ where
     async fn call(&self, ctx: ModelContext, next: Next<'_>) -> Result<ChatStream, ModelError> {
         let mut stream = next.run(ctx.request).await?;
         let mut reply = StreamAccumulator::new();
+        let mut seen = Vec::new();
+        let mut failure = None;
         while let Some(event) = poll_fn(|cx| stream.as_mut().poll_next(cx)).await {
-            reply.push(&event?);
+            match event {
+                Ok(event) => {
+                    reply.push(&event);
+                    seen.push(event);
+                }
+                Err(error) => {
+                    failure = Some(error);
+                    break;
+                }
+            }
         }
-        Ok(reply_stream(&(self.0)(reply.finish()?)))
+        // A reply that cannot be completed goes on as it came, events and error, so that the
+        // usage already seen is still counted.
+        let failure = match failure {
+            Some(error) => Some(error),
+            None => match reply.finish() {
+                Ok(response) => return Ok(reply_stream(&(self.0)(response))),
+                Err(error) => Some(error),
+            },
+        };
+        let (tx, stream) = ChannelStream::channel(seen.len() + 1);
+        for event in seen {
+            let _ = tx.try_send(Ok(event));
+        }
+        if let Some(error) = failure {
+            let _ = tx.try_send(Err(error));
+        }
+        Ok(stream.boxed())
     }
 }
 
 /// A middleware that changes the final reply of every call with `change`.
 ///
 /// The whole reply is collected first and replayed, so a call through it does not stream, and
-/// an error while collecting is the call's error. For a reply that streams, write a
+/// an error while collecting reaches the loop after the events seen so far. For a reply that streams, write a
 /// [`ModelMiddleware`].
 pub fn map_reply(
     change: impl Fn(ChatResponse) -> ChatResponse + Send + Sync + 'static,

@@ -118,8 +118,10 @@ store.write(&MemoryScope::new("alice"), "Alice prefers short answers.").await?;
 - **Damage:** a line that is not valid, or whose text the limits refuse, is skipped and counted;
   `skipped_lines()` tells the harness so it can warn. The line stays in the file. A file that
   cannot be opened is `MemoryError::Backend`.
-- **One store owns the file.** Open a path once, in one process; nothing guards against a second
-  store or process on the same file.
+- **One store owns the file.** Opening a path that another store of the same process still holds
+  is `MemoryError::Backend`; drop the first (and its clones) to open it again. Nothing guards
+  against a second process on the same file. A new file is synced into its directory, so a power cut
+  right after the first write does not lose it.
 
 ## Not included
 

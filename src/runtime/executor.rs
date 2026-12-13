@@ -269,7 +269,7 @@ pub(crate) fn spawn_child(
             meter: UsageSink::run(ancestor, config_limits, spent),
             link,
             recalled: Vec::new(),
-            recall_span: Mutex::new(None),
+            recall_span: Mutex::new(PendingRecall(None)),
             tasks: JoinSet::new(),
             task_calls: HashMap::new(),
             started: 0,
@@ -412,6 +412,29 @@ impl Finish {
 }
 
 /// A request ready to send, with what projecting it cost.
+/// A recall span waiting for the first request to say how many entries fit. If the run is
+/// dropped before that, the span closes with none inserted.
+struct PendingRecall(Option<Span>);
+
+impl Drop for PendingRecall {
+    fn drop(&mut self) {
+        if let Some(span) = self.0.take() {
+            span.recall_inserted(0);
+        }
+    }
+}
+
+/// A recall that has not finished: if it is dropped, the span ends as cancelled.
+struct CancelledRecall(Option<(Span, Instant)>);
+
+impl Drop for CancelledRecall {
+    fn drop(&mut self) {
+        if let Some((span, started)) = self.0.take() {
+            span.recall_ended(RecallOutcome::Cancelled, 0, started.elapsed());
+        }
+    }
+}
+
 struct Prepared {
     request: ChatRequest,
     /// Estimated tokens of the whole request (zero without a context policy).
@@ -474,7 +497,7 @@ struct Run {
     /// Entries recalled for this run's task, best first (empty without recall).
     recalled: Vec<MemoryEntry>,
     /// The recall span, kept open until the first request shows how many entries fit.
-    recall_span: Mutex<Option<Span>>,
+    recall_span: Mutex<PendingRecall>,
     /// Background tasks: running, or finished and not yet delivered. Dropping the run
     /// aborts them.
     tasks: JoinSet<ToolOutput>,
@@ -564,9 +587,11 @@ impl Run {
         };
         let span = Span::recall();
         let started = Instant::now();
+        // Whatever ends this function early, or drops it while it waits for the store, the
+        // span says the recall was cancelled.
+        let mut open = CancelledRecall(Some((span.clone(), started)));
         let policy = &recall.policy;
         if self.cancel.is_cancelled() {
-            span.recall_ended(RecallOutcome::Cancelled, 0, started.elapsed());
             return Ok(());
         }
         let lookup = recall
@@ -574,13 +599,11 @@ impl Run {
             .recall(policy.scope(), task, policy.max_entries());
         let result = tokio::select! {
             biased;
-            () = self.cancel.cancelled() => {
-                span.recall_ended(RecallOutcome::Cancelled, 0, started.elapsed());
-                return Ok(());
-            }
+            () = self.cancel.cancelled() => return Ok(()),
             () = self.tx.closed() => return Err(Stop::Closed),
             result = span.instrument(lookup) => result,
         };
+        open.0 = None;
         match result {
             Ok(mut entries) => {
                 entries.truncate(policy.max_entries());
@@ -594,7 +617,7 @@ impl Run {
                     span.recall_inserted(0);
                 } else {
                     // Closed by the first request, which knows how many entries fit.
-                    *self.recall_span.lock().unwrap_or_else(|e| e.into_inner()) = Some(span);
+                    self.recall_span.lock().unwrap_or_else(|e| e.into_inner()).0 = Some(span);
                 }
                 self.recalled = entries;
             }
@@ -1610,6 +1633,7 @@ impl Run {
             .recall_span
             .lock()
             .unwrap_or_else(|e| e.into_inner())
+            .0
             .take();
         if let Some(span) = span {
             span.recall_inserted(inserted);

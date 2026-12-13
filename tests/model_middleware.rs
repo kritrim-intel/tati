@@ -462,3 +462,54 @@ async fn a_second_try_after_a_hook_veto_does_not_reach_the_model_again() {
     assert!(matches!(error, tati::Error::Hook(_)), "{error:?}");
     assert_eq!(flaky.call_count(), 1, "the veto ended the call");
 }
+
+/// Reports its usage, then fails before the reply is complete.
+struct UsageThenFail;
+
+#[async_trait]
+impl tati::model::ChatModel for UsageThenFail {
+    async fn chat(&self, _: ChatRequest) -> Result<ChatResponse, ModelError> {
+        Err(ModelError::Transport("cut".into()))
+    }
+
+    async fn chat_stream(&self, _: ChatRequest) -> Result<ChatStream, ModelError> {
+        use tati::message::Usage;
+        use tati::model::{ChannelStream, StreamEvent};
+        let (tx, stream) = ChannelStream::channel(4);
+        let usage = Usage {
+            input_tokens: 11,
+            output_tokens: 3,
+            cached_tokens: 0,
+        };
+        tx.try_send(Ok(StreamEvent::MessageStart { model: None }))
+            .unwrap();
+        tx.try_send(Ok(StreamEvent::Usage(usage))).unwrap();
+        tx.try_send(Err(ModelError::Transport("cut".into())))
+            .unwrap();
+        Ok(stream.boxed())
+    }
+}
+
+#[tokio::test]
+async fn map_reply_keeps_the_usage_of_a_reply_that_fails_midway() {
+    for mapped in [false, true] {
+        let builder = Agent::builder("helper", Arc::new(UsageThenFail)).instructions("Be brief.");
+        let builder = if mapped {
+            builder.model_middleware(map_reply(|reply| reply))
+        } else {
+            builder
+        };
+        let response = builder
+            .build()
+            .unwrap()
+            .run("go", Context::new())
+            .await
+            .unwrap();
+        assert_eq!(response.finish_reason, FinishReason::Error);
+        assert_eq!(response.error, Some(ModelError::Transport("cut".into())));
+        assert_eq!(
+            response.usage.input_tokens, 11,
+            "usage is counted (middleware: {mapped})"
+        );
+    }
+}

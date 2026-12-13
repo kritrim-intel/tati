@@ -299,3 +299,20 @@ async fn a_write_whose_caller_gives_up_still_finishes_and_is_published() {
     assert_eq!(second.id, lines);
     assert_eq!(store.len(&scope("a")).await as u64, lines);
 }
+
+#[tokio::test]
+async fn a_path_is_open_once_per_process_until_the_store_is_dropped() {
+    let dir = Dir::new();
+    let first = FileStore::open(dir.file()).await.unwrap();
+    let error = FileStore::open(dir.file()).await.unwrap_err();
+    assert!(
+        matches!(error, MemoryError::Backend(ref m) if m.contains("already open")),
+        "{error:?}"
+    );
+    // A clone keeps the path claimed.
+    let clone = first.clone();
+    drop(first);
+    assert!(FileStore::open(dir.file()).await.is_err());
+    drop(clone);
+    FileStore::open(dir.file()).await.unwrap();
+}

@@ -23,7 +23,7 @@ Agent::builder("a", model).instructions("..")
 in-process implementation (term-overlap ranking, ties to the newer entry, no model calls).
 Inject your own `Memory` for a real store. `FileStore::open(path).await?` is the same store kept in a
 JSONL file (`{"scope","id","text"}` per line): writes are synced before `write` returns, ids continue
-after a restart, a damaged line is skipped and counted (`skipped_lines()`), one process owns the file.
+after a restart, a damaged line is skipped and counted (`skipped_lines()`), one store per path per process (a second open is `MemoryError::Backend`), no guard across processes.
 Exported from `tati::memory`.
 
 ## What the request looks like
