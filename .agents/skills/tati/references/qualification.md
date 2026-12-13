@@ -1,0 +1,33 @@
+# Qualification: is a model fit for an agent
+
+Read this when choosing a local model or backend, deciding thinking on or off, or reproducing
+the small-model results. Pair it with [small-model-readiness.md](small-model-readiness.md).
+
+## What qualified
+
+Gate: native tool calls with `ToolRepairPolicy::new(2)`, a 32k window, four tasks (tool call,
+two tools, bounded verdict, delegation), 20 runs each with seeds 0 to 19, a pass at 18 or more.
+A cell also needs a near-limit request answered inside the window less the 4,096 reserve.
+
+- Qwen3.5 4B qualifies on Ollama and on `llama-server` with thinking at the server default.
+- Qwen3.5 9B qualifies on both only with `Thinking::Off`: with thinking on it sometimes writes its
+  answer inside an unclosed thinking block, leaving empty content.
+- Overflow: Ollama truncates an oversized request silently; `llama-server` returns
+  `ContextOverflow`. Start `llama-server` with `--no-context-shift` so an oversized request
+  fails instead of dropping the oldest tokens.
+
+## Run the harness
+
+`TATI_MODEL=<model> cargo run --release --example small_model_eval`, with `TATI_BACKEND`,
+`TATI_BASE_URL`, `TATI_EVAL_RUNS`, `TATI_THINKING` (`off`). Without `TATI_MODEL` it runs offline
+on `MockModel`. Run `ollama stop <model>` afterwards.
+
+## Start llama-server for 32k
+
+```bash
+llama-server -hf ggml-org/Qwen3.5-4B-GGUF:Q4_K_M -c 32768 -np 1 --jinja \
+  -ngl -1 --fit off --flash-attn on --no-context-shift
+```
+
+Results are pinned to one machine and build; the full numbers and pins live in the repository's
+qualification guide page.

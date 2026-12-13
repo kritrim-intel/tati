@@ -30,7 +30,7 @@ with the window (`OLLAMA_CONTEXT_LENGTH=32768`, `llama-server --ctx-size 32768`)
 ## Sampling and thinking
 
 `GenerationOptions` has `temperature`, `top_p`, `top_k`, `min_p`, `presence_penalty`,
-`frequency_penalty`, `seed`, `max_tokens`, `stop` and `thinking: Option<bool>`; unset fields
+`frequency_penalty`, `seed`, `max_tokens`, `stop` and `thinking: Option<Thinking>`; unset fields
 are not sent. Set client-wide defaults with `OpenAiCompatBuilder::default_options`; a request's own set fields (`ChatRequest::with_options`) win. Agents have no sampling options.
 `thinking: Option<Thinking>` (`Off`, `On`) is spelled by the client's `Dialect`: `OllamaDialect` uses
 `reasoning_effort` (`none`/`medium`), `LlamaServerDialect` uses `chat_template_kwargs.enable_thinking`,
