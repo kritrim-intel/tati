@@ -421,6 +421,14 @@ default subscriber never writes a conversation to a log. `OllamaDialect` refuses
 `min_p`, which Ollama's OpenAI-compatible endpoint ignores. See
 `docs/guide/6-quality/04-observability.md`.
 
+**Trace export (`otel` feature).** `tati::otel` (`start`, `OtelOptions`, `shutdown`, `OtelError`) sends the
+`tracing` spans to an OTLP/HTTP backend. `AgentBuilder::build` calls `init_from_env` once per process:
+`TATI_ENABLE_OTEL` truthy starts it with `OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_SERVICE_NAME`. Setup
+installs a global `tracing` subscriber with the OpenTelemetry layer only when none exists. A custom
+`SpanProcessor` hands each ended span to a worker thread that exports it at once (no batch waiting to
+fill, so no flush is needed for correctness); `shutdown` drains and stops it. Traces only; no OpenTelemetry
+type in the public API; no content. Follows agentbyte's env-var activation. Guide: the same page.
+
 **Local-model caveats to design for:** local models differ in native tool-call support and
 in structured-output support. Keep a seam in `OpenAiCompatClient` for a prompt-based JSON
 tool-call fallback so a model without native tool calling still works. Use `llama-server`

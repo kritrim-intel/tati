@@ -18,6 +18,8 @@ pub mod memory;
 pub mod message;
 pub mod model;
 pub mod offload;
+#[cfg(feature = "otel")]
+pub mod otel;
 pub mod output;
 pub mod runtime;
 #[cfg(feature = "tools")]

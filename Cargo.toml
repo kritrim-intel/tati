@@ -29,6 +29,8 @@ macros = ["dep:tati-macros"]
 skills = []
 # Web tools: http_request and web_fetch (HTML to markdown). See docs/guide/1-tools/05-web-tools.md.
 web = ["tools", "dep:htmd", "tokio/net"]
+# Export traces to Jaeger or any OTLP backend, on by environment variable. See docs/guide/6-quality/04-observability.md.
+otel = ["tracing", "dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetry-otlp", "dep:tracing-opentelemetry", "dep:tracing-subscriber"]
 
 [[test]]
 name = "mcp_stdio"
@@ -48,9 +50,29 @@ required-features = ["mcp"]
 name = "web"
 required-features = ["web"]
 
+[[test]]
+name = "otel"
+required-features = ["otel"]
+
+[[test]]
+name = "otel_off"
+required-features = ["otel"]
+
+[[test]]
+name = "otel_precedence"
+required-features = ["otel"]
+
+[[test]]
+name = "otel_unreachable"
+required-features = ["otel"]
+
 [[example]]
 name = "tool_macro"
 required-features = ["macros"]
+
+[[example]]
+name = "otel_jaeger"
+required-features = ["otel"]
 
 [[example]]
 name = "web_tools"
@@ -74,6 +96,9 @@ base64 = { version = "0.23.1", optional = true }
 futures-core = "0.3.34"
 htmd = { version = "0.7.0", optional = true }
 jsonschema = { version = "0.65.0", default-features = false, optional = true }
+opentelemetry = { version = "0.33.1", optional = true }
+opentelemetry-otlp = { version = "0.33.1", default-features = false, features = ["trace", "http-proto", "reqwest-client"], optional = true }
+opentelemetry_sdk = { version = "0.33.1", optional = true }
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
 rmcp = { version = "3.12.1", default-features = false, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest", "elicitation"], optional = true }
 schemars = "1.2.3"
@@ -84,6 +109,8 @@ thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time", "fs"] }
 tokio-util = "0.7.20"
 tracing = { version = "0.1.44", default-features = false, features = ["std"], optional = true }
+tracing-opentelemetry = { version = "0.34.0", optional = true }
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["registry"], optional = true }
 
 [dev-dependencies]
 tokio = { version = "1.54.1", features = ["net", "io-util", "io-std"] }

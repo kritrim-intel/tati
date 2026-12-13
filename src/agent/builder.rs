@@ -480,6 +480,8 @@ impl AgentBuilder {
                 return Err(AgentBuildError::BackgroundSequential);
             }
         }
+        #[cfg(feature = "otel")]
+        crate::otel::init_from_env();
         let model = if self.model_middleware.is_empty() {
             self.model
         } else {

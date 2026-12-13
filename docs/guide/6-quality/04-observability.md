@@ -73,6 +73,49 @@ A `Logged` model used by an agent still gets one span a call. An
 [embedding call](../2-models/06-embeddings.md) opens its own `embeddings` span, with the model,
 input tokens and duration and neither the texts nor the vectors.
 
+## Export to Jaeger or another OTLP backend
+
+The `otel` feature sends the spans above to a trace backend such as Jaeger, with no telemetry
+code in your program. It implies `tracing`; the default build has no OpenTelemetry dependency.
+Runnable: [`examples/otel_jaeger.rs`](../../../examples/otel_jaeger.rs).
+
+```toml
+tati = { version = "..", features = ["otel"] }
+```
+
+```text
+docker run --rm -p 16686:16686 -p 4318:4318 jaegertracing/all-in-one:latest
+TATI_ENABLE_OTEL=true OTEL_SERVICE_NAME=my-harness cargo run
+```
+
+Open `http://localhost:16686` and pick your service. A run is one trace: `invoke_agent` with
+`recall`, `chat` and `execute_tool` under it.
+
+| Variable | Meaning | Default |
+| --- | --- | --- |
+| `TATI_ENABLE_OTEL` | `true`, `1`, `yes` or `on` starts the export when an agent is built | off |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | the collector's base URL (OTLP/HTTP); `/v1/traces` is added | `http://localhost:4318` |
+| `OTEL_SERVICE_NAME` | the service name on every span | `tati` |
+
+- **Quiet unless asked.** With the feature on and the variable unset, nothing starts.
+- **Your subscriber wins.** Tati installs its own `tracing` subscriber only if none is global. If
+  yours is, tati leaves it alone and logs `telemetry export did not start` through it; add an
+  OpenTelemetry layer to your subscriber yourself.
+- **From code,** instead of the environment: `tati::otel::start(OtelOptions::new().endpoint("http://collector:4318").service_name("my-harness"))?`.
+  It runs once per process; a second call changes nothing.
+- **No flush needed.** Each span is handed to a worker thread as it ends and sent at once, so a
+  short run is not lost. Call `tati::otel::shutdown()` at the end of `main` to make sure the last
+  spans left; it is safe to call at any time and more than once.
+- **Never in the way.** A collector that cannot be reached is logged at most once a minute and
+  never fails or slows a run: ending a span does not wait for the network. With tati's own subscriber
+  there is no logger, so the failure goes to standard error.
+- **Only tati's own spans** (target `tati`) are exported. A span or event of your application or of a
+  dependency never leaves through this pipeline, whatever fields it carries.
+- **Traces only,** no metrics, and no content: the same fields as above, so no prompt, reply, tool
+  argument, memory text or error message leaves the process.
+- **No OpenTelemetry types** are part of tati's API, so an OpenTelemetry release never forces a
+  breaking tati release.
+
 ## Savings estimate
 
 Give tati the prices of a hosted model you would otherwise use, and it prices any `Usage`:
