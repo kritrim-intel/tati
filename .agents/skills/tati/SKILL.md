@@ -66,6 +66,7 @@ the internals guides, and `AGENTS.md` holds the repository rules.
 | [tool-macro](references/tool-macro.md) | Write a tool as an `async fn` with `#[tool]` (feature `macros`) |
 | [agent](references/agent.md) | Build and run an agent: builder, loop, events, streaming, cancellation, `RunLimits` |
 | [testing](references/testing.md) | Test without a model: `MockModel` and `Turn` |
+| [router](references/router.md) | Several models behind one `ChatModel`: `Router`, `Candidate`, `Fallback`, `Classified`, `RoutingStrategy`, `RouteEvent` |
 | [retry](references/retry.md) | Retry and rate-limit a model: `Retry`, `RetryPolicy`, `ConcurrencyLimit` |
 | [constrained-output](references/constrained-output.md) | Get typed or schema-checked output from the model |
 | [prompt-tools](references/prompt-tools.md) | Tool calling for models without native tools (`ToolCallMode::PromptJson`) |

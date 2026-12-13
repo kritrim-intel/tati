@@ -342,6 +342,11 @@ impl Gate {
         *self.noted.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Whether the limit is spent right now.
+    fn exhausted(&self) -> bool {
+        self.meter.exhausted()
+    }
+
     /// Whether an attempt was refused.
     pub(crate) fn blocked(&self) -> bool {
         self.blocked.load(Ordering::SeqCst)
@@ -361,6 +366,8 @@ pub struct RequestObserver {
     observer: Option<Arc<dyn RetryObserver>>,
     /// The token limit of the run that sends the request.
     gate: Option<Arc<Gate>>,
+    /// The agent's observer gave up on the call: no other model may be tried either.
+    vetoed: Arc<AtomicBool>,
     /// The call already has its `tracing` span.
     #[cfg(feature = "tracing")]
     traced: bool,
@@ -372,6 +379,7 @@ impl RequestObserver {
         Self {
             observer: Some(observer),
             gate: None,
+            vetoed: Arc::default(),
             #[cfg(feature = "tracing")]
             traced: false,
         }
@@ -391,6 +399,22 @@ impl RequestObserver {
 
     pub(crate) fn gate(&self) -> Option<Arc<Gate>> {
         self.gate.clone()
+    }
+
+    fn veto(&self) {
+        self.vetoed.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether the agent's observer gave up on this call.
+    pub(crate) fn vetoed(&self) -> bool {
+        self.vetoed.load(Ordering::SeqCst)
+    }
+
+    /// Whether the run's token limit forbids another attempt now.
+    pub(crate) fn limit_spent(&self) -> bool {
+        self.gate
+            .as_ref()
+            .is_some_and(|gate| gate.blocked() || gate.exhausted())
     }
 
     /// Refuse an attempt the run's token limit no longer allows.
@@ -642,10 +666,17 @@ impl Retry {
         };
         // Observers run before the wait, after the failed attempt released its permit.
         let mut control = RetryControl::Continue;
-        for observer in self.observer.iter().chain(request_observer.get()) {
+        for observer in self.observer.iter() {
             if observer.on_retry(&event).await == RetryControl::GiveUp {
                 control = RetryControl::GiveUp;
             }
+        }
+        // The agent's observer giving up is a veto of the whole call, not of this model only.
+        if let Some(observer) = request_observer.get()
+            && observer.on_retry(&event).await == RetryControl::GiveUp
+        {
+            control = RetryControl::GiveUp;
+            request_observer.veto();
         }
         if control == RetryControl::GiveUp {
             return Err(event.error);

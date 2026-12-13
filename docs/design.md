@@ -352,6 +352,14 @@ a time, including retries and direct calls, not the wait for an answer). A plugi
 tools, hooks, middleware and instructions are added in call order; a bad name is
 `AgentBuildError::Plugin`. Guide: `docs/guide/4-agents/08-extension-points.md`.
 
+**Routing (G8).** `model::Router` is a `ChatModel` over named `Candidate`s and a
+`RoutingStrategy` (`Fallback`, `Classified`, or your own: `order` and `falls_back_on`). A call goes
+to the next candidate on transport, rate limit, auth, decode, context overflow, 5xx and 408 errors,
+not on `InvalidRequest`. Candidates declared `without_tools` or `without_structured_output` are
+skipped for requests that need them. `wire_request` is the largest view among eligible candidates
+and `sends_reasoning` is any, so the budget holds whichever answers. A stream falls back only
+before its first event. Guide: `docs/guide/2-models/07-routing.md`.
+
 **Offloading.** `offload::Offload` is a `Plugin` built on tool middleware: a successful result
 over a threshold is written to an `OffloadStore` (`InMemoryOffloadStore`, `FileOffloadStore`, or
 your own) and the history gets a preview and an id; a `read_offloaded` tool returns character

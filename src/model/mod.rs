@@ -10,6 +10,7 @@ mod openai_wire;
 mod prompt_tools;
 mod retry;
 mod retry_after;
+mod router;
 mod stream;
 mod types;
 
@@ -33,6 +34,10 @@ pub use retry::{
     Clock, ConcurrencyLimit, JitterMode, JitterSource, RequestObserver, Retry, RetryBuilder,
     RetryControl, RetryEvent, RetryObserver, RetryPolicy, RetryPolicyError, SystemClock,
     SystemJitter,
+};
+pub use router::{
+    Candidate, Classified, Fallback, RouteEvent, Router, RouterBuilder, RouterError,
+    RoutingStrategy,
 };
 pub use stream::{
     BlockDelta, BlockStart, ChannelStream, ChatStream, EventSender, StreamAccumulator, StreamEvent,

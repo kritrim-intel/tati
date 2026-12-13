@@ -37,6 +37,7 @@ Messages and the model client; tools do not depend on them, everything below doe
 | [Retry and admission](2-models/03-retry.md) | Retry policy and endpoint concurrency limits |
 | [Constrained output](2-models/04-constrained-output.md) | JSON-schema output and model capabilities |
 | [The prompt tool protocol](2-models/05-prompt-tool-protocol.md) | Tool calling for models without it |
+| [Routing and fallback](2-models/07-routing.md) | Several models behind one: fallback on errors, pick by request, capability skipping |
 | [Embeddings](2-models/06-embeddings.md) | Text to vectors with a local model |
 
 ## 3. Context
