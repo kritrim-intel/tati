@@ -5,6 +5,7 @@ mod dialect;
 mod embedding;
 #[cfg(feature = "tracing")]
 mod logged;
+mod middleware;
 mod openai;
 mod openai_wire;
 mod prompt_tools;
@@ -26,6 +27,8 @@ pub use embedding::{
 };
 #[cfg(feature = "tracing")]
 pub use logged::Logged;
+pub(crate) use middleware::Wrapped;
+pub use middleware::{ModelContext, ModelMiddleware, Next, map_reply, map_request, reply_stream};
 pub use openai::{
     LLAMA_SERVER_URL, OLLAMA_URL, OpenAiCompatBuilder, OpenAiCompatClient, ToolCallMode,
 };

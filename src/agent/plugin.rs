@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use crate::model::ModelMiddleware;
 use crate::runtime::Hook;
 use crate::tool::{Tool, ToolMiddleware};
 
@@ -31,6 +32,11 @@ pub trait Plugin: Send + Sync {
 
     /// Tool middleware to add.
     fn tool_middleware(&self) -> Vec<Arc<dyn ToolMiddleware>> {
+        Vec::new()
+    }
+
+    /// Model middleware to add.
+    fn model_middleware(&self) -> Vec<Arc<dyn ModelMiddleware>> {
         Vec::new()
     }
 

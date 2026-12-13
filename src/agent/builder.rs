@@ -7,7 +7,7 @@ use thiserror::Error;
 
 use super::{Agent, Plugin};
 use crate::memory::{Memory, Recall, RecallPolicy};
-use crate::model::{ChatModel, ResponseFormat};
+use crate::model::{ChatModel, ModelMiddleware, ResponseFormat};
 use crate::output::OutputConstraint;
 use crate::runtime::{
     CancelPolicy, ContextBudget, ContextPolicy, Hook, LoopConfig, RunLimits, ToolExecution,
@@ -104,6 +104,7 @@ pub struct AgentBuilder {
     context_policy: Option<ContextPolicy>,
     hooks: Vec<Arc<dyn Hook>>,
     tool_middleware: Vec<Arc<dyn ToolMiddleware>>,
+    model_middleware: Vec<Arc<dyn ModelMiddleware>>,
     plugin_names: Vec<String>,
     plugin_instructions: Vec<String>,
     plugin_error: Option<AgentBuildError>,
@@ -135,6 +136,7 @@ impl AgentBuilder {
             context_policy: None,
             hooks: Vec::new(),
             tool_middleware: Vec::new(),
+            model_middleware: Vec::new(),
             plugin_names: Vec::new(),
             plugin_instructions: Vec::new(),
             plugin_error: None,
@@ -339,6 +341,18 @@ impl AgentBuilder {
         self
     }
 
+    /// Wrap every model call of the agent. The first one added is the outermost. See
+    /// [`ModelMiddleware`] for where it sits among hooks and what it may do.
+    pub fn model_middleware(self, middleware: impl ModelMiddleware + 'static) -> Self {
+        self.model_middleware_shared(Arc::new(middleware))
+    }
+
+    /// Add already shared model middleware.
+    pub fn model_middleware_shared(mut self, middleware: Arc<dyn ModelMiddleware>) -> Self {
+        self.model_middleware.push(middleware);
+        self
+    }
+
     /// Add a [`Plugin`]: its tools, hooks, middleware and instructions. A problem with it is
     /// reported by `build()` and names the plugin.
     pub fn plugin(mut self, plugin: impl Plugin) -> Self {
@@ -371,6 +385,7 @@ impl AgentBuilder {
         }
         self.hooks.extend(plugin.hooks());
         self.tool_middleware.extend(plugin.tool_middleware());
+        self.model_middleware.extend(plugin.model_middleware());
         if let Some(text) = plugin.instructions().filter(|t| !t.trim().is_empty()) {
             self.plugin_instructions.push(text);
         }
@@ -465,12 +480,20 @@ impl AgentBuilder {
                 return Err(AgentBuildError::BackgroundSequential);
             }
         }
+        let model = if self.model_middleware.is_empty() {
+            self.model
+        } else {
+            Arc::new(crate::model::Wrapped::new(
+                self.model,
+                self.model_middleware,
+            ))
+        };
         Ok(Agent {
             name: self.name.clone(),
             config: Arc::new(LoopConfig {
                 agent_name: self.name,
                 instructions,
-                model: self.model,
+                model,
                 tools: LiveTools::new(tools),
                 max_iterations: self.max_iterations,
                 finalize_on_exhaustion: self.finalize_on_exhaustion,

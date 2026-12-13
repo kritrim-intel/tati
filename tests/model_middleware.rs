@@ -1,0 +1,464 @@
+//! Seam: `Agent::run` with model middleware and plugins, over a `MockModel`. A middleware
+//! sees the request, may change it, answer alone, call the rest of the chain again or change
+//! the reply, and hooks fire once per model call of the loop whatever it does.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use tati::agent::{Agent, AgentBuilder, Context, Plugin};
+use tati::error::ModelError;
+use tati::message::Message;
+use tati::model::{
+    Candidate, ChatRequest, ChatResponse, ChatStream, FinishReason, ModelContext, ModelMiddleware,
+    Next, Retry, RetryPolicy, Router, map_reply, map_request, reply_stream,
+};
+use tati::runtime::{
+    ContextBudget, ContextPolicy, Hook, HookError, HookEvent, HookKind, HookOutcome,
+};
+use tati::testing::{ManualClock, MockModel, Turn};
+use tokio_util::sync::CancellationToken;
+
+type Log = Arc<Mutex<Vec<String>>>;
+
+fn note(log: &Log, text: impl Into<String>) {
+    log.lock().unwrap().push(text.into());
+}
+
+fn agent(model: &Arc<MockModel>) -> AgentBuilder {
+    Agent::builder("helper", model.clone()).instructions("Be brief.")
+}
+
+fn system_of(request: &ChatRequest) -> String {
+    request.messages[0].content().to_owned()
+}
+
+/// Counts the model calls the loop makes, as the hooks see them.
+struct Counting(Log);
+
+#[async_trait]
+impl Hook for Counting {
+    async fn on_event(&self, event: &HookEvent) -> Result<HookOutcome, HookError> {
+        match event.kind {
+            HookKind::BeforeModelCall { .. } => note(&self.0, "before"),
+            HookKind::AfterModelCall { .. } => note(&self.0, "after"),
+            _ => {}
+        }
+        Ok(HookOutcome::Continue)
+    }
+}
+
+/// Notes before and after, under its own name.
+struct Around(&'static str, Log);
+
+#[async_trait]
+impl ModelMiddleware for Around {
+    async fn call(&self, ctx: ModelContext, next: Next<'_>) -> Result<ChatStream, ModelError> {
+        note(&self.1, format!("{} before", self.0));
+        let stream = next.run(ctx.request).await;
+        note(&self.1, format!("{} after", self.0));
+        stream
+    }
+}
+
+#[tokio::test]
+async fn without_middleware_a_call_goes_straight_to_the_model() {
+    let model = Arc::new(MockModel::from_texts(["ok"]));
+    let response = agent(&model)
+        .build()
+        .unwrap()
+        .run("go", Context::new())
+        .await
+        .unwrap();
+    assert_eq!(response.text(), "ok");
+    assert_eq!(model.call_count(), 1);
+}
+
+#[tokio::test]
+async fn a_middleware_can_change_the_request() {
+    let model = Arc::new(MockModel::from_texts(["ok"]));
+    agent(&model)
+        .model_middleware(map_request(|mut request| {
+            if let Message::System { content } = &mut request.messages[0] {
+                content.push_str(" Always answer in French.");
+            }
+            request
+        }))
+        .build()
+        .unwrap()
+        .run("go", Context::new())
+        .await
+        .unwrap();
+    assert_eq!(
+        system_of(&model.requests()[0]),
+        "Be brief. Always answer in French."
+    );
+}
+
+/// Answers every call itself, once the first has been answered by the model.
+struct Cache(Mutex<Option<ChatResponse>>);
+
+#[async_trait]
+impl ModelMiddleware for Cache {
+    async fn call(&self, ctx: ModelContext, next: Next<'_>) -> Result<ChatStream, ModelError> {
+        if let Some(hit) = self.0.lock().unwrap().clone() {
+            return Ok(reply_stream(&hit));
+        }
+        let mut stream = next.run(ctx.request).await?;
+        let mut reply = tati::model::StreamAccumulator::new();
+        while let Some(event) = std::future::poll_fn(|cx| stream.as_mut().poll_next(cx)).await {
+            reply.push(&event?);
+        }
+        let response = reply.finish()?;
+        *self.0.lock().unwrap() = Some(response.clone());
+        Ok(reply_stream(&response))
+    }
+}
+
+#[tokio::test]
+async fn a_middleware_can_answer_without_calling_the_model() {
+    let model = Arc::new(MockModel::from_texts(["fresh"]));
+    let agent = agent(&model)
+        .model_middleware(Cache(Mutex::new(None)))
+        .build()
+        .unwrap();
+
+    let first = agent.run("go", Context::new()).await.unwrap();
+    let second = agent.run("go again", Context::new()).await.unwrap();
+
+    assert_eq!(first.text(), "fresh");
+    assert_eq!(second.text(), "fresh");
+    assert_eq!(model.call_count(), 1, "the second call came from the cache");
+}
+
+#[tokio::test]
+async fn a_cache_hit_still_counts_against_a_context_budget() {
+    let model = Arc::new(MockModel::from_texts(["fresh"]));
+    let agent = agent(&model)
+        .context_policy(ContextPolicy::new(ContextBudget::below_floor(2_000, 0)))
+        .model_middleware(Cache(Mutex::new(None)))
+        .build()
+        .unwrap();
+    agent.run("go", Context::new()).await.unwrap();
+    let hit = agent.run("again", Context::new()).await.unwrap();
+    assert_eq!(hit.text(), "fresh");
+    assert_eq!(model.call_count(), 1);
+}
+
+/// Asks the rest of the chain twice, throws the first reply away before any event leaves, and
+/// returns the second.
+struct AskTwice;
+
+#[async_trait]
+impl ModelMiddleware for AskTwice {
+    async fn call(&self, ctx: ModelContext, next: Next<'_>) -> Result<ChatStream, ModelError> {
+        drop(next.run(ctx.request.clone()).await?);
+        next.run(ctx.request).await
+    }
+}
+
+#[tokio::test]
+async fn hooks_fire_once_per_call_when_a_middleware_calls_the_model_again() {
+    let model = Arc::new(MockModel::from_texts(["first", "second"]));
+    let log: Log = Arc::default();
+    let response = agent(&model)
+        .hook(Counting(log.clone()))
+        .model_middleware(AskTwice)
+        .build()
+        .unwrap()
+        .run("go", Context::new())
+        .await
+        .unwrap();
+    assert_eq!(response.text(), "second");
+    assert_eq!(model.call_count(), 2);
+    assert_eq!(*log.lock().unwrap(), ["before", "after"]);
+}
+
+#[tokio::test]
+async fn the_reply_can_be_changed() {
+    let model = Arc::new(MockModel::from_texts(["quiet"]));
+    let response = agent(&model)
+        .model_middleware(map_reply(|mut reply| {
+            reply.message = Message::assistant(reply.message.content().to_uppercase());
+            reply
+        }))
+        .build()
+        .unwrap()
+        .run("go", Context::new())
+        .await
+        .unwrap();
+    assert_eq!(response.text(), "QUIET");
+}
+
+struct Provides(Log);
+
+impl Plugin for Provides {
+    fn name(&self) -> &str {
+        "provides"
+    }
+
+    fn model_middleware(&self) -> Vec<Arc<dyn ModelMiddleware>> {
+        vec![Arc::new(Around("plugin", self.0.clone()))]
+    }
+}
+
+#[tokio::test]
+async fn middleware_runs_in_registration_order_and_a_plugins_comes_after_the_agents() {
+    let model = Arc::new(MockModel::from_texts(["ok"]));
+    let log: Log = Arc::default();
+    agent(&model)
+        .model_middleware(Around("outer", log.clone()))
+        .plugin(Provides(log.clone()))
+        .model_middleware(Around("late", log.clone()))
+        .build()
+        .unwrap()
+        .run("go", Context::new())
+        .await
+        .unwrap();
+    assert_eq!(
+        *log.lock().unwrap(),
+        [
+            "outer before",
+            "plugin before",
+            "late before",
+            "late after",
+            "plugin after",
+            "outer after"
+        ]
+    );
+}
+
+struct NoModel;
+
+#[async_trait]
+impl Hook for NoModel {
+    async fn on_event(&self, event: &HookEvent) -> Result<HookOutcome, HookError> {
+        match event.kind {
+            HookKind::BeforeModelCall { .. } => Err(HookError::new("not allowed")),
+            _ => Ok(HookOutcome::Continue),
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_hook_that_refuses_the_call_means_no_middleware_runs() {
+    let model = Arc::new(MockModel::from_texts(["ok"]));
+    let log: Log = Arc::default();
+    let error = agent(&model)
+        .hook(NoModel)
+        .model_middleware(Around("m", log.clone()))
+        .build()
+        .unwrap()
+        .run("go", Context::new())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, tati::Error::Hook(_)), "{error:?}");
+    assert!(log.lock().unwrap().is_empty());
+    assert_eq!(model.call_count(), 0);
+}
+
+/// Never answers, and tells when its future is dropped.
+struct Stuck(Arc<AtomicBool>, Arc<tokio::sync::Notify>);
+
+struct Dropped(Arc<AtomicBool>);
+
+impl Drop for Dropped {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+#[async_trait]
+impl ModelMiddleware for Stuck {
+    async fn call(&self, _: ModelContext, _: Next<'_>) -> Result<ChatStream, ModelError> {
+        let _guard = Dropped(self.0.clone());
+        self.1.notify_one();
+        std::future::pending().await
+    }
+}
+
+#[tokio::test]
+async fn cancelling_the_run_drops_the_middleware() {
+    let model = Arc::new(MockModel::from_texts(["unused"]));
+    let dropped = Arc::new(AtomicBool::new(false));
+    let started = Arc::new(tokio::sync::Notify::new());
+    let agent = agent(&model)
+        .model_middleware(Stuck(dropped.clone(), started.clone()))
+        .build()
+        .unwrap();
+    let cancel = CancellationToken::new();
+    let trigger = cancel.clone();
+    tokio::spawn(async move {
+        started.notified().await;
+        trigger.cancel();
+    });
+
+    let response = tokio::time::timeout(
+        Duration::from_secs(5),
+        agent.run_with_cancel("go", Context::new(), cancel),
+    )
+    .await
+    .expect("cancellation must not wait for the middleware")
+    .unwrap();
+
+    assert_eq!(response.finish_reason, FinishReason::Cancelled);
+    assert!(dropped.load(Ordering::SeqCst));
+}
+
+struct Refuses;
+
+#[async_trait]
+impl ModelMiddleware for Refuses {
+    async fn call(&self, _: ModelContext, _: Next<'_>) -> Result<ChatStream, ModelError> {
+        Err(ModelError::Auth("no key".into()))
+    }
+}
+
+#[tokio::test]
+async fn an_error_before_the_first_event_is_a_model_error() {
+    let model = Arc::new(MockModel::from_texts(["unused"]));
+    let log: Log = Arc::default();
+    let result = agent(&model)
+        .hook(Counting(log.clone()))
+        .model_middleware(Refuses)
+        .build()
+        .unwrap()
+        .run("go", Context::new())
+        .await
+        .unwrap();
+    // The loop's normal handling: the run ends with the model error.
+    assert_eq!(result.finish_reason, FinishReason::Error);
+    assert_eq!(result.error, Some(ModelError::Auth("no key".into())));
+    assert_eq!(model.call_count(), 0);
+    assert_eq!(*log.lock().unwrap(), ["before", "after"]);
+}
+
+/// Sends a request built from nothing but the messages, as a careless middleware would.
+struct FromScratch;
+
+#[async_trait]
+impl ModelMiddleware for FromScratch {
+    async fn call(&self, ctx: ModelContext, next: Next<'_>) -> Result<ChatStream, ModelError> {
+        next.run(ChatRequest::new(ctx.request.messages)).await
+    }
+}
+
+struct StopAtRetry;
+
+#[async_trait]
+impl Hook for StopAtRetry {
+    async fn on_event(&self, event: &HookEvent) -> Result<HookOutcome, HookError> {
+        match event.kind {
+            HookKind::Retry(_) => Err(HookError::new("stop")),
+            _ => Ok(HookOutcome::Continue),
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_hook_veto_still_stops_a_router_fallback_through_a_rebuilt_request() {
+    let flaky = Arc::new(MockModel::new([
+        Turn::error(ModelError::Transport("down".into())),
+        Turn::text("retry"),
+    ]));
+    let retry = Retry::builder(flaky.clone())
+        .policy(RetryPolicy::default().with_max_attempts(3))
+        .clock(Arc::new(ManualClock::new()))
+        .build()
+        .unwrap();
+    let spare = Arc::new(MockModel::from_texts(["never"]));
+    let router = Router::fallback([
+        Candidate::new("flaky", Arc::new(retry)),
+        Candidate::new("spare", spare.clone()),
+    ])
+    .unwrap();
+
+    let error = Agent::builder("helper", Arc::new(router))
+        .instructions("Be brief.")
+        .hook(StopAtRetry)
+        .model_middleware(FromScratch)
+        .build()
+        .unwrap()
+        .run("go", Context::new())
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, tati::Error::Hook(_)), "{error:?}");
+    assert_eq!(spare.call_count(), 0, "the veto stopped the fallback");
+}
+
+#[tokio::test]
+async fn map_output_changes_every_tool_result_the_model_sees() {
+    use serde::Deserialize;
+    use tati::message::ToolCall;
+    use tati::tool::{FunctionTool, ToolOutput, map_output};
+
+    #[derive(Deserialize, schemars::JsonSchema)]
+    struct NoArgs {}
+
+    let model = Arc::new(MockModel::new([
+        Turn::tool_calls(vec![ToolCall::new("c1", "work", serde_json::json!({}))]),
+        Turn::text("done"),
+    ]));
+    let work = FunctionTool::new("work", "Works.", |_: NoArgs, _| async {
+        Ok(ToolOutput::new("raw"))
+    });
+    let response = agent(&model)
+        .tool(work)
+        .tool_middleware(map_output(|mut output| {
+            output.content = output.content.to_uppercase();
+            output
+        }))
+        .build()
+        .unwrap()
+        .run("go", Context::new())
+        .await
+        .unwrap();
+    let result = response
+        .context
+        .messages
+        .iter()
+        .find(|m| matches!(m, Message::Tool { .. }))
+        .unwrap();
+    assert_eq!(result.content(), "RAW");
+}
+
+/// Asks again after the first answer failed, whatever the reason.
+struct AskAgainAfterError;
+
+#[async_trait]
+impl ModelMiddleware for AskAgainAfterError {
+    async fn call(&self, ctx: ModelContext, next: Next<'_>) -> Result<ChatStream, ModelError> {
+        match next.run(ctx.request.clone()).await {
+            Ok(stream) => Ok(stream),
+            Err(_) => next.run(ctx.request).await,
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_second_try_after_a_hook_veto_does_not_reach_the_model_again() {
+    let flaky = Arc::new(MockModel::new([
+        Turn::error(ModelError::Transport("down".into())),
+        Turn::text("would answer"),
+    ]));
+    let retry = Retry::builder(flaky.clone())
+        .policy(RetryPolicy::default().with_max_attempts(3))
+        .clock(Arc::new(ManualClock::new()))
+        .build()
+        .unwrap();
+
+    let error = Agent::builder("helper", Arc::new(retry))
+        .instructions("Be brief.")
+        .hook(StopAtRetry)
+        .model_middleware(AskAgainAfterError)
+        .build()
+        .unwrap()
+        .run("go", Context::new())
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, tati::Error::Hook(_)), "{error:?}");
+    assert_eq!(flaky.call_count(), 1, "the veto ended the call");
+}

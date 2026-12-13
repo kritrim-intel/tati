@@ -93,3 +93,22 @@ pub(crate) async fn run_chain(
     .run()
     .await
 }
+
+struct MapOutput<F>(F);
+
+#[async_trait]
+impl<F> ToolMiddleware for MapOutput<F>
+where
+    F: Fn(ToolOutput) -> ToolOutput + Send + Sync,
+{
+    async fn call(&self, _: &ToolCall, _: &ToolContext, next: Next<'_>) -> ToolOutput {
+        (self.0)(next.run().await)
+    }
+}
+
+/// A middleware that changes the output of every tool call with `change`, and nothing else.
+pub fn map_output(
+    change: impl Fn(ToolOutput) -> ToolOutput + Send + Sync + 'static,
+) -> impl ToolMiddleware {
+    MapOutput(change)
+}

@@ -379,7 +379,15 @@ instructions and a `skill` tool that returns one body; loaded names are kept in
 `Context::state["skills_loaded"]`. A `SKILL.md` that is a link out of the directory is refused.
 Guide: `docs/guide/4-agents/09-skills.md`.
 
-**Model middleware** becomes wrapper types that implement `ChatModel` (for example
+**Model middleware (implemented).** `model::ModelMiddleware` (`call(ctx, next)`, `Next::run(request)`) is
+stream-shaped, because the loop calls `chat_stream`. `AgentBuilder::model_middleware` and
+`Plugin::model_middleware` collect it; `build()` wraps the agent's model in an internal `ChatModel`
+(`model::Wrapped`) that forwards `wire_request` and `sends_reasoning`, so the executor does not
+change and hooks fire once per loop call. The wrapper sits outside `Router` and `Retry`. `Next::run`
+puts the request's `RequestObserver` back, so vetoes and token limits survive a rebuilt request.
+No built-in middleware, no cleanup handle, no mutable plugin; the summarizer's model is not
+wrapped. Helpers `map_request`, `map_reply`, `tool::map_output`. Guide:
+`docs/guide/4-agents/08-extension-points.md`. Per-model concerns are still `ChatModel` wrappers (for example
 `Retry`, `Logged`), not a chain object. `Retry` is implemented (`model/retry.rs`): it
 wraps an injected `Arc<dyn ChatModel>`, retries `Transport`, `RateLimit`, 408 and 5xx `Api`
 errors with capped exponential backoff and jitter, honors `Retry-After` (integer seconds or HTTP date, `model/retry_after.rs`) within an overall
@@ -738,7 +746,7 @@ replaced (crate unreleased, no shim). Guide: `docs/guide/5-multi-agent/03-workfl
 
 ### Out of scope for the first version
 
-A middleware chain for model calls (wrappers are the answer), context providers, multimodal messages, orchestration patterns
+Context providers, multimodal messages, orchestration patterns
 (round-robin, plan-based), agent-to-agent protocol, pricing tables (a caller's own prices are supported),
 evaluation, and the web UI. Workflow arrived after the agent loop (Milestone 3.6).
 
