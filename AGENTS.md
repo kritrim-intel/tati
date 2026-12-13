@@ -164,6 +164,12 @@ Approved set: `tokio`, `reqwest`, `serde`, `serde_json`, `thiserror`, `async-tra
      `glab issue close` is rate limited).
   Starting a ticket means the user wants this cycle: commit, push and close then need no
   separate ask. Without a ticket or a go-ahead, still commit and push only when asked.
+- GitLab: use `glab api` for every issue operation. `glab issue create`, `note`, `close` and
+  `view` have failed repeatedly (a rate limiter error, or no output and no issue created), so
+  do not start with them. Works: read notes `glab api projects/<url-encoded path>/issues/<n>/notes`,
+  comment `glab api -X POST .../issues/<n>/notes -f body="..."`, close
+  `glab api -X PUT .../issues/<n> -f state_event=close`. After any create, list the issues to
+  check it exists. `docs/agents/issue-tracker.md` shows the CLI forms; prefer `glab api` over them.
 - Use a single short one-line commit message.
 - Remote: `origin` is `git@gitlab.com:kritrim-intelligence/core-libs/tati.git` (private, SSH),
   default branch `main`. Push only when the user asks; never force-push.
