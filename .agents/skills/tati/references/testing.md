@@ -25,3 +25,35 @@ script of turns in order and records every `ChatRequest`.
 use tati::testing::{MockModel, Turn};
 let model = MockModel::new([Turn::text("hi").with_usage(usage), Turn::error(err)]);
 ```
+
+A full test, with the imports (`call_count()` and `remaining()` return integers; keep the
+`Arc<MockModel>` to inspect it after the run):
+
+```rust
+use std::sync::Arc;
+use serde_json::json;
+use tati::agent::{Agent, Context};
+use tati::message::ToolCall;
+use tati::testing::{MockModel, Turn};
+use tati::tool::{FunctionTool, ToolContext, ToolOutput};
+
+#[derive(schemars::JsonSchema, serde::Deserialize)]
+struct AddArgs { a: i64, b: i64 }
+
+#[tokio::test]
+async fn calls_add_then_answers() -> Result<(), Box<dyn std::error::Error>> {
+    let model = Arc::new(MockModel::new([
+        Turn::tool_calls(vec![ToolCall { id: "call_1".into(), name: "add".into(),
+                                          arguments: json!({"a": 17, "b": 25}) }]),
+        Turn::text("42"),
+    ]));
+    let add = FunctionTool::new("add", "Add two integers.", |args: AddArgs, _: ToolContext| async move {
+        Ok(ToolOutput::new((args.a + args.b).to_string()))
+    });
+    let agent = Agent::builder("calc", model.clone()).tool(add).build()?;
+    let response = agent.run("What is 17 + 25?", Context::new()).await?;
+    assert_eq!(response.text(), "42");
+    assert_eq!(model.call_count(), 2);
+    Ok(())
+}
+```

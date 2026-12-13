@@ -29,6 +29,9 @@ println!("{}", agent.run("What is 17 + 25?", Context::new()).await?.text());
 # Ok(()) }
 ```
 
+Dependencies of a binary: `tati`, `tokio` (features `macros`, `rt-multi-thread`), `serde` (`derive`)
+and `schemars`; add `serde_json` for `json!`. Wrap the body in `#[tokio::main] async fn main()`.
+
 For a test, pass `Arc::new(MockModel::new([Turn::tool_calls(..), Turn::text("42")]))` as the model
 ([testing](references/testing.md)). `OpenAiCompatClient::llama_server(name)` targets `llama-server`;
 `.base_url(..)` points elsewhere.
@@ -36,7 +39,7 @@ For a test, pass `Arc::new(MockModel::new([Turn::tool_calls(..), Turn::text("42"
 ## Cargo features
 
 Core has none on by default. `tools` (sandbox, ready-made and agent tools), `web` (implies
-`tools`), `mcp`, `macros` (`#[tool]`), `tracing`, `jsonschema` (every schema keyword).
+`tools`), `mcp`, `macros` (`#[tool]`), `skills`, `tracing`, `jsonschema` (every schema keyword).
 Add with `cargo add tati --features tools,mcp`.
 
 ## Core rules
@@ -71,6 +74,7 @@ the internals guides, and `AGENTS.md` holds the repository rules.
 | [small-model-readiness](references/small-model-readiness.md) | Target Qwen3.5 4B/9B at 32k: budget floor, schemas, `small_model_eval` |
 | [qualification](references/qualification.md) | Pick a model or backend, decide thinking on or off, start `llama-server` |
 | [extension-points](references/extension-points.md) | Wrap tool execution or ship tools, hooks and instructions as one unit: `ToolMiddleware`, `Plugin` |
+| [skills](references/skills.md) | Feature `skills`: a directory of `SKILL.md` files as a plugin the model loads by name: `Skills`, `Skill` |
 | [hooks](references/hooks.md) | Observe or deny model and tool events: `Hook`, `HookOutcome` |
 | [security](references/security.md) | Decide what an agent may do before adding shell, file, web or MCP tools |
 | [interrupts](references/interrupts.md) | Pause a run for approval or input and resume it |
