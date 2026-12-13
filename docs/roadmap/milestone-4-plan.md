@@ -82,7 +82,7 @@ Split in two.
 - Verify from the packaged crate, not the working tree: `cargo package`, model-free CI, doctests
   from a fresh checkout.
 - Scrub local paths, agentbyte and Kritrim references (`AGENTS.md` mentions a sibling Strands
-  checkout; `milestone-2-research.md`). Replace the private remote with the public one.
+  checkout). Replace the private remote with the public one.
 - Add public repository metadata, a CHANGELOG, Strands Apache-2.0 notice if material was copied,
   and check MIT ownership and provenance.
 - Decide what history is published (squash to a clean root or keep).
