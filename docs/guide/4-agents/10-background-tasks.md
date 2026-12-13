@@ -58,19 +58,23 @@ Cancelling the run, dropping its stream, or the run ending aborts every task. A 
 gets no progress channel, no way to ask the user, and no parent history; tasks do not outlive
 the run or survive a restart (resume starts with none).
 
-## Limits to know
+## Hooks, state and usage
 
-- **Hooks.** After-call hooks see the acknowledgement. The real result is not passed through
-  them, so a hook that redacts results does not see it: redact in the tool or in middleware,
-  which wraps the real execution. A hook that asks for a retry of the acknowledgement starts a
-  second copy.
-- **State and usage.** A background tool's writes to the run state after the batch has ended
-  are not kept, and tokens a background child agent reports late may not count against the
-  parent's token limit. Keep background tools to work that returns its result.
-- **Last turns.** The wait costs a turn. With `finalize_on_exhaustion` and the last turn
-  reached, a task still out is aborted. Give a run that uses background tools room.
-- **Context budget.** All results that finished together form one group; under a tight context
-  budget a group that does not fit is left out of the next request.
+- **Hooks.** After-call hooks run twice for a background call: on the acknowledgement, and on
+  the real result when it is delivered, so a hook that redacts results sees it. A hook's
+  `RetryTool` on the acknowledgement is ignored (it would start the work twice); on the real
+  result it is ignored too.
+- **State and usage.** Each task has its own state view and usage count that live until it is
+  delivered. State keys it changed are written to the run's state then, and tokens it
+  reported (a child agent's, say) count against the run and its limits.
+- **Last turns.** Before the last turn a run can take (`max_iterations`, the delegation
+  budget, or `finalize_on_exhaustion`), the run waits for every task and shows the results,
+  so the final turn can use them. A task that never finishes holds the run until it is
+  cancelled; give background tools their own timeouts.
+  Inside a delegation tree, a sibling that reserves the last turns between that check and the
+  claim can still leave a task out for a turn; its result is then lost if the run ends.
+- **Context budget.** Each result is its own call and result pair, so a tight context budget
+  can keep some and leave others out.
 - **Stats.** The tool's statistics count the acknowledgement, not the work.
 
 ## Seeing it

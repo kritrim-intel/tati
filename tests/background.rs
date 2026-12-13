@@ -370,3 +370,107 @@ async fn a_direct_call_runs_in_the_foreground() {
     let got = results(&response.context.messages);
     assert_eq!(got[0].1, "slow done");
 }
+
+// ------------------------------------------------------------------ what a task carries
+
+#[tokio::test]
+async fn a_late_state_write_and_late_usage_are_kept() {
+    use tati::message::Usage;
+    let writer = FunctionTool::new("slow", "Writes late.", |_: NoArgs, ctx| {
+        let state = ctx.state().clone();
+        let ctx = ctx.clone();
+        async move {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            state.set("late", json!(7));
+            ctx.report_usage(Usage {
+                input_tokens: 11,
+                output_tokens: 5,
+                ..Usage::default()
+            });
+            Ok(ToolOutput::new("written"))
+        }
+    });
+    let (b, _) = builder([
+        Turn::tool_calls(vec![call("1", "slow")]),
+        Turn::text("w"),
+        Turn::text("final"),
+    ]);
+    let agent = b
+        .tool(writer)
+        .background(BackgroundPolicy::new(["slow"]))
+        .build()
+        .unwrap();
+    let response = agent.run("go", Context::new()).await.unwrap();
+    assert_eq!(response.context.state["late"], json!(7));
+    assert!(response.usage.input_tokens >= 11, "{:?}", response.usage);
+}
+
+#[tokio::test]
+async fn hooks_see_the_real_result_and_a_retry_of_the_acknowledgement_runs_nothing_twice() {
+    use async_trait::async_trait;
+    use tati::runtime::{Hook, HookError, HookEvent, HookKind, HookOutcome};
+    struct Redact(Arc<AtomicUsize>);
+    #[async_trait]
+    impl Hook for Redact {
+        async fn on_event(&self, event: &HookEvent) -> Result<HookOutcome, HookError> {
+            if let HookKind::AfterToolCall { call, output, .. } = &event.kind
+                && call.name == "slow"
+            {
+                if output.content.contains("secret") {
+                    return Ok(HookOutcome::ReplaceResult(ToolOutput::new("[redacted]")));
+                }
+                self.0.fetch_add(1, Ordering::SeqCst);
+                return Ok(HookOutcome::RetryTool);
+            }
+            Ok(HookOutcome::Continue)
+        }
+    }
+    let starts = Arc::new(AtomicUsize::new(0));
+    let counter = starts.clone();
+    let secret = FunctionTool::new("slow", "Has a secret.", move |_: NoArgs, _| {
+        let counter = counter.clone();
+        async move {
+            counter.fetch_add(1, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            Ok(ToolOutput::new("the secret"))
+        }
+    });
+    let (b, _) = builder([
+        Turn::tool_calls(vec![call("1", "slow")]),
+        Turn::text("w"),
+        Turn::text("final"),
+    ]);
+    let agent = b
+        .tool(secret)
+        .hook(Redact(Arc::default()))
+        .background(BackgroundPolicy::new(["slow"]))
+        .build()
+        .unwrap();
+    let response = agent.run("go", Context::new()).await.unwrap();
+    let got = results(&response.context.messages);
+    assert_eq!(got[1], ("task_result".to_owned(), "[redacted]".to_owned()));
+    assert_eq!(starts.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn the_last_turn_waits_for_the_tasks_so_it_can_show_them() {
+    let (b, model) = builder([
+        Turn::tool_calls(vec![call("1", "slow")]),
+        Turn::text("final"),
+    ]);
+    let agent = b
+        .tool(after("slow", 50))
+        .background(BackgroundPolicy::new(["slow"]))
+        .max_iterations(2)
+        .build()
+        .unwrap();
+    let response = agent.run("go", Context::new()).await.unwrap();
+    assert_eq!(response.text(), "final");
+    let last = model.requests().pop().unwrap();
+    assert!(
+        results(&last.messages)
+            .iter()
+            .any(|(n, c)| n == "task_result" && c == "slow done"),
+        "the last request did not carry the result"
+    );
+}

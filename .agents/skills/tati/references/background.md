@@ -14,7 +14,8 @@
   channel, no ask/pause link, no parent history for background tools. Tasks do not survive a restart.
 - Build errors: `BackgroundStopTool`, `BackgroundSequential`. Direct calls run in the foreground. A pause
   waits for tasks and carries their results in `Pause` (added after the resumed results).
-- Limits (documented in the guide): after-hooks see only the acknowledgement; late state writes and
-  late child usage may not count; last turns abort tasks; a group may not fit a tight context budget.
+- After-hooks run on the acknowledgement and again on the real result (retry ignored). Each task has its
+  own state and usage, folded in at delivery. Before the last turn the run waits for all tasks. Each
+  result is its own call/result pair. Stats count the acknowledgement.
 - A `DelegateTool` can be background; it shares the delegation budget. Example `examples/background.rs`;
   guide `docs/guide/4-agents/10-background-tasks.md`.

@@ -280,6 +280,12 @@ pub(crate) fn spawn_child(
         };
         // Tasks that are still out are over with the run, before its end hooks look at it.
         run.tasks.abort_all();
+        // What they spent before that counts, though no result was shown.
+        let mut spent = Usage::default();
+        for task in run.task_calls.values() {
+            spent += task.usage.close();
+        }
+        run.record(spent);
         let ended = run
             .fire(0, None, || HookKind::RunEnd {
                 finish_reason: finish.reason.clone(),
@@ -373,6 +379,17 @@ impl RetryObserver for HookObserver {
     }
 }
 
+/// A background task: what it serves and the state and usage it was given.
+struct Task {
+    id: String,
+    call: ToolCall,
+    /// Its place in the batch that started it, for the hooks that see its result.
+    position: usize,
+    state: ToolState,
+    base: Map<String, Value>,
+    usage: UsageSink,
+}
+
 struct Finish {
     reason: FinishReason,
     message: Option<Message>,
@@ -453,7 +470,7 @@ struct Run {
     /// aborts them.
     tasks: JoinSet<ToolOutput>,
     /// The call each task serves, by task id.
-    task_calls: HashMap<Id, (String, ToolCall)>,
+    task_calls: HashMap<Id, Task>,
     /// Tasks started so far, for unique task ids.
     started: usize,
     /// Background results from before a pause, to join the history after the resumed
@@ -642,6 +659,18 @@ impl Run {
         }
 
         for iteration in self.iterations + 1..=max {
+            // Before the last turn the run can take, tasks that are out finish and are shown:
+            // there is no later turn for the model to see them in.
+            if !self.tasks.is_empty()
+                && !self.meter.exhausted()
+                && (iteration == max || self.link.remaining() <= 1 || self.is_finalizing(iteration))
+            {
+                while !self.tasks.is_empty() {
+                    if !self.deliver(true).await? {
+                        break;
+                    }
+                }
+            }
             if self.cancel.is_cancelled() {
                 return Ok(self.cancelled());
             }
@@ -887,8 +916,7 @@ impl Run {
         call: &ToolCall,
         tools: &Arc<ToolSet>,
         metadata: &Arc<Map<String, Value>>,
-        state: &ToolState,
-        usage: &UsageSink,
+        position: usize,
         span: Span,
     ) -> ToolOutput {
         let max = self
@@ -908,6 +936,10 @@ impl Run {
         }
         self.started += 1;
         let task = format!("t{}", self.started);
+        // Its own state and usage, which live until the task is delivered: the batch's close
+        // when the batch ends.
+        let state = ToolState::new(self.ctx.state.clone());
+        let usage = UsageSink::new(Some(self.meter.clone()));
         let ctx = ToolContext::new(call.id.clone(), self.cancel.clone())
             .with_agent_name(self.config.agent_name.clone())
             .with_shared_metadata(metadata.clone())
@@ -919,6 +951,7 @@ impl Run {
                 self.link.clone(),
             )
             .with_state(state.clone());
+        let base = self.ctx.state.clone();
         let middleware = self.config.tool_middleware.clone();
         let (tools, owned) = (tools.clone(), call.clone());
         let handle = self.tasks.spawn(span.clone().instrument(async move {
@@ -929,8 +962,17 @@ impl Run {
             span.tool_ended(output.is_error);
             output
         }));
-        self.task_calls
-            .insert(handle.id(), (task.clone(), call.clone()));
+        self.task_calls.insert(
+            handle.id(),
+            Task {
+                id: task.clone(),
+                call: call.clone(),
+                position,
+                state,
+                base,
+                usage,
+            },
+        );
         ToolOutput::new(format!(
             "Started `{}` in the background (task {task}). Its result will arrive later as a \
              `task_result` call. Do not wait for it or guess it; carry on, or answer if \
@@ -940,11 +982,13 @@ impl Run {
     }
 
     /// Take the background tasks that have finished, in completion order. With `wait`, first
-    /// waits for one when none has. Empty with `wait` means the run was cancelled.
+    /// waits for one when none has. Empty with `wait` means the run was cancelled. What a
+    /// task spent and wrote to the state is folded into the run, and its result goes through
+    /// the after-call hooks, as a foreground result does.
     async fn collect(&mut self, wait: bool) -> Result<Vec<(String, ToolCall, ToolOutput)>, Stop> {
-        let mut done = Vec::new();
+        let mut finished = Vec::new();
         loop {
-            let next = if done.is_empty() && wait && !self.tasks.is_empty() {
+            let next = if finished.is_empty() && wait && !self.tasks.is_empty() {
                 tokio::select! {
                     () = self.tx.closed() => return Err(Stop::Closed),
                     () = self.cancel.cancelled() => break,
@@ -955,22 +999,33 @@ impl Run {
             };
             let Some(joined) = next else { break };
             let (id, output) = match joined {
-                Ok((id, output)) => (id, output),
-                Err(error) => {
-                    let id = error.id();
-                    let name = self
-                        .task_calls
-                        .get(&id)
-                        .map_or("", |(_, c)| c.name.as_str());
-                    (
-                        id,
-                        ToolOutput::error(format!("Error: tool `{name}` panicked")),
-                    )
-                }
+                Ok((id, output)) => (id, Some(output)),
+                Err(error) => (error.id(), None),
             };
-            if let Some((task, call)) = self.task_calls.remove(&id) {
-                done.push((task, call, output));
+            if let Some(task) = self.task_calls.remove(&id) {
+                let output = output.unwrap_or_else(|| {
+                    ToolOutput::error(format!("Error: tool `{}` panicked", task.call.name))
+                });
+                finished.push((task, output));
             }
+        }
+        let mut done = Vec::with_capacity(finished.len());
+        for (task, output) in finished {
+            let spent = task.usage.close();
+            self.record(spent);
+            let end = task.state.close();
+            for (key, value) in &end {
+                if task.base.get(key) != Some(value) {
+                    self.ctx.state.insert(key.clone(), value.clone());
+                }
+            }
+            for key in task.base.keys().filter(|k| !end.contains_key(*k)) {
+                self.ctx.state.remove(key);
+            }
+            let (output, _) = self
+                .after_tool(task.position, 0, &task.call, output, None)
+                .await?;
+            done.push((task.id, task.call, output));
         }
         Ok(done)
     }
@@ -978,25 +1033,21 @@ impl Run {
     /// The history messages that show `done` to the model: one assistant message with a
     /// `task_result` call each, then the results.
     fn render(&self, done: Vec<(String, ToolCall, ToolOutput)>) -> Vec<Message> {
-        if done.is_empty() {
-            return Vec::new();
-        }
-        let calls: Vec<ToolCall> = done
-            .iter()
-            .map(|(task, origin, _)| ToolCall {
+        // One call and result per task, so a tight context budget can keep each separately.
+        let mut messages = Vec::with_capacity(done.len() * 2);
+        for (task, origin, output) in done {
+            let call = ToolCall {
                 id: format!("task-{task}"),
                 name: TASK_RESULT.to_owned(),
                 arguments: json!({"task": task, "call_id": origin.id, "tool": origin.name}),
-            })
-            .collect();
-        let mut messages = vec![Message::assistant_with_tools("", calls.clone())];
-        for (call, (_, _, output)) in calls.iter().zip(&done) {
+            };
+            messages.push(Message::assistant_with_tools("", vec![call.clone()]));
             messages.push(Message::Tool {
-                call_id: call.id.clone(),
-                tool_name: call.name.clone(),
-                content: output.content.clone(),
+                call_id: call.id,
+                tool_name: call.name,
+                content: output.content,
                 is_error: output.is_error,
-                blocks: output.blocks.clone(),
+                blocks: output.blocks,
             });
         }
         messages
@@ -1011,14 +1062,12 @@ impl Run {
         if messages.is_empty() {
             return Ok(false);
         }
-        let calls = messages[0].tool_calls().to_vec();
-        self.ctx.messages.extend(messages);
-        for call in &calls {
+        for (pair, (_, _, output)) in messages.chunks(2).zip(&done) {
+            let call = pair[0].tool_calls()[0].clone();
             self.emit(AgentEvent::ToolCall(call.clone())).await?;
+            self.emit_result(&call, output).await?;
         }
-        for (call, (_, _, output)) in calls.iter().zip(&done) {
-            self.emit_result(call, output).await?;
-        }
+        self.ctx.messages.extend(messages);
         Ok(true)
     }
 
@@ -1870,6 +1919,8 @@ impl Run {
         let mut running: HashMap<usize, Instant> = HashMap::new();
         let mut slot_of: HashMap<Id, usize> = HashMap::new();
         let mut stop_flags = stop_flags;
+        // Calls answered with an acknowledgement: a retry would start the work twice.
+        let mut backgrounded: HashSet<usize> = HashSet::new();
         let mut retries: Vec<usize> = states.iter().map(|s| s.attempt).collect();
         // The result of a call waiting to run again, used if a cancel keeps it from starting.
         let mut superseded: HashMap<usize, ToolOutput> = HashMap::new();
@@ -1935,14 +1986,10 @@ impl Run {
                         .is_some_and(|b| b.contains(&owned.name));
                 let handle = if background {
                     // The tool runs on the run's own tasks; the batch gets an answer now.
-                    let answer = self.start_background(
-                        &owned,
-                        &tools,
-                        &metadata,
-                        &state,
-                        &tool_usage,
-                        span.clone(),
-                    );
+                    let answer = self.start_background(&owned, &tools, &metadata, i, span.clone());
+                    if !answer.is_error {
+                        backgrounded.insert(i);
+                    }
                     set.spawn(async move { answer })
                 } else {
                     set.spawn(span.instrument(async move {
@@ -2016,6 +2063,7 @@ impl Run {
                 )
                 .await?;
             let again = again
+                && !backgrounded.contains(&i)
                 && !self.cancel.is_cancelled()
                 && self.tool_retries < self.config.max_tool_retries;
             // `None` while the call is queued to run again.
