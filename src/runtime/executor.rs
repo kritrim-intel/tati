@@ -100,6 +100,7 @@ pub(crate) struct LoopConfig {
     pub context_policy: Option<ContextPolicy>,
     pub hooks: Vec<Arc<dyn Hook>>,
     pub tool_middleware: Vec<Arc<dyn ToolMiddleware>>,
+    pub checkpoints: bool,
     pub max_tool_retries: usize,
     pub empty_reply_retries: usize,
     pub recall: Option<Recall>,
@@ -577,6 +578,9 @@ impl Run {
             if self.direct {
                 return Ok(self.answered_directly());
             }
+            if self.iterations < max {
+                self.checkpoint().await?;
+            }
         } else if let Some(mut call) = direct {
             self.task_index = self.ctx.messages.len();
             if call.arguments.is_null() {
@@ -820,8 +824,21 @@ impl Run {
             if let Some(finish) = self.batch(message, states).await? {
                 return Ok(finish);
             }
+            // Only a run that goes on is checkpointed: how a run ends is reported by `Done`.
+            if iteration < max {
+                self.checkpoint().await?;
+            }
         }
         Ok(Finish::new(FinishReason::IterationLimit, last_assistant))
+    }
+
+    /// Tell the caller the history is whole after a batch, when the agent was asked to.
+    async fn checkpoint(&self) -> Result<(), Stop> {
+        if self.config.checkpoints {
+            self.emit(AgentEvent::Checkpoint(Box::new(self.ctx.clone())))
+                .await?;
+        }
+        Ok(())
     }
 
     /// Run the tool calls of `message` and add it and their results to the history. Returns

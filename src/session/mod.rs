@@ -19,4 +19,6 @@ mod store;
 pub use error::SessionError;
 pub use file::FileSessionStore;
 pub use id::SessionId;
-pub use store::{SNAPSHOT_VERSION, Session, SessionSnapshot, SessionStore};
+pub use store::{
+    SNAPSHOT_VERSION, SaveStrategy, Session, SessionSnapshot, SessionStore, SessionStream,
+};

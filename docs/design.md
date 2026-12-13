@@ -479,6 +479,12 @@ let response = agent.run("task", &mut ctx).await?;
   (PromptJson), which hooks see and the context budget counts.
   Added request text joins the system prompt before budget validation and is capped at
   `MAX_CONTRIBUTION_CHARS`. Guide: `docs/guide/4-agents/03-hooks.md`.
+- **Session lifecycle (G7).** `SessionStore` gained `list`, `delete`, `revisions` and
+  `load_revision`, all defaulted to `SessionError::Unsupported`; `FileSessionStore::with_history(n)`
+  keeps earlier snapshots; `Session::{run_stream, restore, revisions, delete}` and
+  `SaveStrategy::AfterEachBatch` (needs `AgentBuilder::checkpoints`, which sends
+  `AgentEvent::Checkpoint` after each tool batch). Restore saves the old snapshot as a new
+  revision; every write keeps the revision check.
 - **Sessions (M3.2).** `session::{SessionStore, Session, FileSessionStore, SessionId,
   SessionSnapshot, SessionError}`. `SessionStore` is an injected, object-safe async trait
   (`load(id)`, `save(id, &Context, expected_revision) -> revision`). A snapshot is the

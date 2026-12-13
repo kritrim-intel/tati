@@ -100,6 +100,7 @@ pub struct AgentBuilder {
     empty_reply_retries: usize,
     recall: Option<Recall>,
     limits: RunLimits,
+    checkpoints: bool,
 }
 
 impl AgentBuilder {
@@ -129,7 +130,16 @@ impl AgentBuilder {
             empty_reply_retries: 1,
             recall: None,
             limits: RunLimits::default(),
+            checkpoints: false,
         }
+    }
+
+    /// Send an [`AgentEvent::Checkpoint`](crate::runtime::AgentEvent::Checkpoint) after each
+    /// batch of tool calls, with a copy of the context. Off by default, because the copy
+    /// costs; a session that saves after each batch needs it.
+    pub fn checkpoints(mut self, on: bool) -> Self {
+        self.checkpoints = on;
+        self
     }
 
     /// The system prompt (required, non-empty).
@@ -442,6 +452,7 @@ impl AgentBuilder {
                 empty_reply_retries: self.empty_reply_retries,
                 recall: self.recall,
                 limits: self.limits,
+                checkpoints: self.checkpoints,
             }),
         })
     }

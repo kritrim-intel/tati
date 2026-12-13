@@ -53,6 +53,19 @@ Implement `SessionStore` (`#[async_trait]`, object-safe): `load(&SessionId)` and
 `save(&SessionId, &Context, expected_revision) -> new revision`. Keep the same contract:
 atomic replace, stale rejection, the distinct errors.
 
+## Lifecycle (G7)
+
+- `SessionStore` has four defaulted methods returning `SessionError::Unsupported`: `list`,
+  `delete(id, expected_revision)`, `revisions(id)`, `load_revision(id, revision)`.
+- `FileSessionStore::with_history(n)` keeps the last n earlier snapshots (`.s-<name>.r<rev>.hist`).
+- `Session::run_stream(agent, task) -> SessionStream` (`next()`, `take_save_error()`): saves before
+  `Done` for EndTurn/Interrupt; dropping it changes nothing. `Session::revisions()`,
+  `restore(rev)` (saved as a new revision, stale-checked), `delete(self)` (stale-checked).
+- `SaveStrategy::AfterEachBatch` via `Session::with_save_strategy`, needs
+  `AgentBuilder::checkpoints(true)` (sends `AgentEvent::Checkpoint(Box<Context>)` after each tool
+  batch). A failing run then leaves the session at its last batch. Example
+  `examples/session_lifecycle.rs`.
+
 ## Gotchas
 
 - Only an `EndTurn` run is committed; other outcomes (error, cancel, limits) and `Err` runs

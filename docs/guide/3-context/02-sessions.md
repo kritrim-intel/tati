@@ -45,8 +45,10 @@ a bad id is `SessionError::InvalidId` before any file is touched.
 
 ## The store
 
-`SessionStore` is an object-safe async trait with two methods: `load(id) -> SessionSnapshot`
-and `save(id, &Context, expected_revision) -> new revision`. Inject your own to keep sessions
+`SessionStore` is an object-safe async trait. Two methods are required: `load(id) ->
+SessionSnapshot` and `save(id, &Context, expected_revision) -> new revision`. Four more have
+defaults that return `SessionError::Unsupported`, so a store written earlier still compiles:
+`list`, `delete`, `revisions` and `load_revision` (see below). Inject your own to keep sessions
 in a database; follow the same contract: atomic replace, stale-revision rejection and the
 distinct errors below.
 
@@ -122,9 +124,10 @@ snapshot is `Corrupt` (a save is refused, nothing is written).
 **Concurrency and cancellation.** Saves through one `FileSessionStore` are serialized by an
 internal lock and the revision check runs under it. The whole commit runs in a spawned task
 that owns the lock, so dropping the `save` future (a timeout, an aborted caller) cannot leave
-a half-finished commit or let a second save with the same revision slip in. The lock does not
-reach other processes or a second store value on the same directory; use one store per
-directory, or a backend with transactions. Storage uses Tokio's `fs`, which runs file calls
+a half-finished commit or let a second save with the same revision slip in. The commit also holds an
+operating-system lock on a per-session file, so another process, or a second store value on the
+same directory, waits for it and then sees the new revision. That needs a file system with
+advisory locks (a save fails with an I/O error where there are none). Storage uses Tokio's `fs`, which runs file calls
 on its blocking pool; no extra crate is needed.
 
 ## Resuming a long conversation
@@ -137,5 +140,57 @@ snapshot changes; only the request view is trimmed.
 
 ## Not covered
 
-Resuming in the middle of a tool call (snapshots are taken between runs), cross-process
-write coordination, encryption of snapshots, and automatic summarization of old history.
+Resuming in the middle of a tool call (a snapshot is taken at the end of a run, or after a
+finished batch of tool calls with `SaveStrategy::AfterEachBatch`, never inside a batch),
+encryption of snapshots, and compacting old snapshots.
+
+## Streaming, listing, deleting, history
+
+Runnable: [`examples/session_lifecycle.rs`](../../../examples/session_lifecycle.rs).
+
+- **Streaming.** `session.run_stream(&agent, task)` returns a `SessionStream` with the same
+  events as `agent.run_stream`. The session saves when `Done` arrives for a run that ends with
+  `EndTurn` or `Interrupt`, before `Done` is handed to you. Dropping the stream aborts the run
+  and leaves the session and the store as they were (with `AfterEachBatch`, as of the last
+  saved batch, so do not retry the same task: continue from the saved conversation).
+  A session that is waiting for answers is refused (`ResumeError::Paused`), as `run` does. A save that
+  failed is kept for `stream.take_save_error()`; the context stays in memory and
+  `session.save()` retries. Do not drop a single `stream.next()` future part way (for example
+  with a timeout) during a save: the store may commit while the session misses the new
+  revision, and the next save is then `StaleRevision`. Drop the whole stream and open the
+  session again. `stream.finish()` reads to the end and returns the response.
+- **List and delete.** `store.list()` returns the ids. `store.delete(id, revision)` and
+  `session.delete()` check the revision like a save does: a session someone else has continued
+  since you loaded it is not deleted (`StaleRevision`), and one that was never saved is
+  `NotFound`. A session made again under a deleted id goes on from the revision the deleted one
+  had reached, so a handle left over from before never matches it. (The file store keeps a
+  small `.s-<name>.floor` file for this.)
+- **History and restore.** `FileSessionStore::new(dir).with_history(n)` keeps the last `n`
+  earlier snapshots of each session (off by default). `session.revisions()` lists what can be
+  loaded, oldest first, the current one last. `session.restore(revision)` makes that snapshot
+  the current context by saving it as a **new** revision, so history is never rewritten and
+  you can restore again to undo. A restore is checked against the current revision like any
+  save. A snapshot that was waiting for answers (a pause) cannot be restored
+  (`SessionError::Refused`): its calls may have run since, and they would run again. A store that keeps no history can only restore its current revision.
+- **Saving after each tool batch.** A long run that dies loses everything since its start under
+  the default. Build the agent with `.checkpoints(true)` (it then sends
+  `AgentEvent::Checkpoint(context)` after each batch of tool calls, when every call has its
+  result, at the price of one copy of the context per batch) and give the session
+  `.with_save_strategy(SaveStrategy::AfterEachBatch)`. Each batch is saved as a revision, so
+  after a crash the session resumes at the last finished batch with a valid history. The
+  trade-off: a run that then fails leaves the session at its last batch, not at the start of
+  the run, so the usual "a failed run changes nothing" no longer holds. With an agent that has
+  no checkpoints the strategy saves as `AfterRun` does. `session.run` and `session.answer`
+  follow the strategy too. Only a batch after which the run goes on is a checkpoint. One that ends the run (a stop tool,
+  a direct call, the last allowed iteration, a cancel) is reported by `Done`: it is saved if the
+  run ends with `EndTurn` or `Interrupt`, and not saved otherwise, so a cancelled run leaves
+  the last saved batch. A checkpoint save that failed is an error of
+  `run` only if the session ended unsaved; a later save carries everything.
+
+Known limits of the file store's lifecycle operations: a delete that fails half way (after it
+recorded the revision it removed, before the snapshot was unlinked) can hide earlier history
+once the session is saved again; history files of a deleted session may be left behind if
+cleanup fails; `revisions()` reads without the save lock, so during a concurrent save it can
+return a set that is one save behind. A checkpoint can be emitted for a batch after which the
+run ends because a shared token or turn budget ran out. None of these loses the current
+snapshot.

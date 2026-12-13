@@ -29,6 +29,12 @@ pub enum AgentEvent {
     },
     /// A granular event of the streamed model reply.
     Model(StreamEvent),
+    /// A batch of tool calls is done and the history is whole again: every call has its
+    /// result. Sent only by an agent built with
+    /// [`checkpoints`](crate::agent::AgentBuilder::checkpoints); a
+    /// [`Session`](crate::session::Session) with
+    /// [`SaveStrategy::AfterEachBatch`](crate::session::SaveStrategy::AfterEachBatch) saves it.
+    Checkpoint(Box<Context>),
     /// The model reply is complete.
     ModelResponse {
         /// Iteration number.

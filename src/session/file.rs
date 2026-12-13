@@ -69,6 +69,8 @@ struct Gate {
 
 struct Inner {
     dir: PathBuf,
+    /// How many earlier revisions of a session are kept (0: none).
+    keep: usize,
     write_lock: Arc<tokio::sync::Mutex<()>>,
     temp_counter: AtomicU64,
     #[cfg(test)]
@@ -111,7 +113,25 @@ impl FileSessionStore {
         Self {
             inner: Arc::new(Inner {
                 dir: dir.into(),
+                keep: 0,
                 write_lock: Arc::new(tokio::sync::Mutex::new(())),
+                temp_counter: AtomicU64::new(0),
+                #[cfg(test)]
+                hooks: std::sync::Mutex::new(Hooks::default()),
+            }),
+        }
+    }
+
+    /// Keep the last `keep` earlier revisions of each session, so
+    /// [`Session::restore`](super::Session::restore) can go back to them. Each save then copies
+    /// the snapshot it replaces to `.s-<name>.r<revision>.hist` and removes older copies. Off
+    /// (0) by default.
+    pub fn with_history(self, keep: usize) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                dir: self.inner.dir.clone(),
+                keep,
+                write_lock: self.inner.write_lock.clone(),
                 temp_counter: AtomicU64::new(0),
                 #[cfg(test)]
                 hooks: std::sync::Mutex::new(Hooks::default()),
@@ -213,7 +233,14 @@ impl Inner {
                 actual,
             });
         }
-        let revision = actual.checked_add(1).ok_or_else(|| SessionError::Corrupt {
+        // A session made again after a delete goes on from where the deleted one ended, so a
+        // handle left over from before never matches the new one's revision.
+        let base = if actual == 0 {
+            self.floor(id).await?
+        } else {
+            actual
+        };
+        let revision = base.checked_add(1).ok_or_else(|| SessionError::Corrupt {
             id: id.to_string(),
             reason: "revision counter overflow".into(),
         })?;
@@ -232,8 +259,112 @@ impl Inner {
             id: id.to_string(),
             reason: format!("cannot encode snapshot: {e}"),
         })?;
+        // The snapshot being replaced is kept first. A failed copy is not a reason to lose
+        // the save, so it is only skipped.
+        if self.keep > 0 && actual > 0 {
+            // Copied under another name and renamed, so a copy that fails half way is never
+            // taken for a revision.
+            let target = self.history_path(id, actual);
+            let part = target.with_extension("hist.part");
+            if tokio::fs::copy(self.path(id), &part).await.is_ok() {
+                if tokio::fs::rename(&part, &target).await.is_err() {
+                    let _ = tokio::fs::remove_file(&part).await;
+                }
+            } else {
+                let _ = tokio::fs::remove_file(&part).await;
+            }
+        }
         self.write_atomic(id, &bytes).await?;
+        if self.keep > 0 {
+            self.prune(id).await;
+        }
         Ok(revision)
+    }
+
+    fn floor_path(&self, id: &SessionId) -> PathBuf {
+        self.dir.join(format!(".{}.floor", file_stem(id)))
+    }
+
+    /// The revision the last deleted session of this id had reached (0 if none was deleted).
+    async fn floor(&self, id: &SessionId) -> Result<u64, SessionError> {
+        match tokio::fs::read_to_string(self.floor_path(id)).await {
+            Ok(text) => text.trim().parse().map_err(|_| SessionError::Corrupt {
+                id: id.to_string(),
+                reason: "the record of a deleted revision is not a number".into(),
+            }),
+            // Only a missing file means nothing was deleted.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(0),
+            Err(e) => Err(io(id, "read deleted revision", e)),
+        }
+    }
+
+    fn history_path(&self, id: &SessionId, revision: u64) -> PathBuf {
+        self.dir
+            .join(format!(".{}.r{revision}.hist", file_stem(id)))
+    }
+
+    /// The revisions with a kept copy, oldest first.
+    async fn history(&self, id: &SessionId) -> Vec<u64> {
+        let prefix = format!(".{}.r", file_stem(id));
+        let mut found = Vec::new();
+        let Ok(mut entries) = tokio::fs::read_dir(&self.dir).await else {
+            return found;
+        };
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let revision = name
+                .strip_prefix(&prefix)
+                .and_then(|rest| rest.strip_suffix(".hist"))
+                .and_then(|n| n.parse::<u64>().ok());
+            found.extend(revision);
+        }
+        found.sort_unstable();
+        found
+    }
+
+    async fn prune(&self, id: &SessionId) {
+        let kept = self.history(id).await;
+        let excess = kept.len().saturating_sub(self.keep);
+        for revision in kept.into_iter().take(excess) {
+            let _ = tokio::fs::remove_file(self.history_path(id, revision)).await;
+        }
+    }
+
+    async fn remove(&self, id: &SessionId, expected_revision: u64) -> Result<(), SessionError> {
+        let _session = self.lock_file(id).await?;
+        let actual = self.read(id).await?.map_or(0, |s| s.revision);
+        if actual == 0 {
+            return Err(SessionError::NotFound(id.to_string()));
+        }
+        if actual != expected_revision {
+            return Err(SessionError::StaleRevision {
+                id: id.to_string(),
+                expected: expected_revision,
+                actual,
+            });
+        }
+        // The floor first: a failure here leaves the session whole. Then the snapshot: a
+        // failure there keeps the history. Leftover copies of a deleted session are
+        // ignored later, because their revisions are at or below the floor.
+        let part = self.floor_path(id).with_extension("floor.part");
+        let recorded = async {
+            let mut file = tokio::fs::File::create(&part).await?;
+            file.write_all(actual.to_string().as_bytes()).await?;
+            file.sync_all().await?;
+            tokio::fs::rename(&part, self.floor_path(id)).await
+        }
+        .await;
+        if let Err(e) = recorded {
+            let _ = tokio::fs::remove_file(&part).await;
+            return Err(io(id, "record deleted revision", e));
+        }
+        tokio::fs::remove_file(self.path(id))
+            .await
+            .map_err(|e| io(id, "remove snapshot", e))?;
+        for revision in self.history(id).await {
+            let _ = tokio::fs::remove_file(self.history_path(id, revision)).await;
+        }
+        Ok(())
     }
 
     async fn write_atomic(&self, id: &SessionId, bytes: &[u8]) -> Result<(), SessionError> {
@@ -345,6 +476,123 @@ impl SessionStore for FileSessionStore {
             Err(e) => Err(io(id, "save task", std::io::Error::other(e.to_string()))),
         }
     }
+
+    async fn list(&self) -> Result<Vec<SessionId>, SessionError> {
+        let mut ids = Vec::new();
+        let mut entries = match tokio::fs::read_dir(&self.inner.dir).await {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(ids),
+            Err(e) => {
+                return Err(SessionError::Io {
+                    id: String::new(),
+                    op: "list",
+                    source: e,
+                });
+            }
+        };
+        loop {
+            let entry = match entries.next_entry().await {
+                Ok(Some(entry)) => entry,
+                Ok(None) => break,
+                Err(source) => {
+                    return Err(SessionError::Io {
+                        id: String::new(),
+                        op: "list",
+                        source,
+                    });
+                }
+            };
+            if !entry.file_type().await.is_ok_and(|t| t.is_file()) {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            // Hidden files are temporary, lock, floor and history files.
+            if let Some(stem) = name
+                .strip_suffix(".json")
+                .filter(|_| !name.starts_with('.'))
+            {
+                // A file that is not named like one of ours is not a session.
+                if let Some(id) = id_of_stem(stem).filter(|id| file_stem(id) == stem) {
+                    ids.push(id);
+                }
+            }
+        }
+        ids.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        Ok(ids)
+    }
+
+    async fn delete(&self, id: &SessionId, expected_revision: u64) -> Result<(), SessionError> {
+        let inner = self.inner.clone();
+        let id_owned = id.clone();
+        // Like a save: under the store's lock, and it finishes even if this future is dropped.
+        let worker = tokio::spawn(async move {
+            let _guard = inner.write_lock.clone().lock_owned().await;
+            inner.remove(&id_owned, expected_revision).await
+        });
+        match worker.await {
+            Ok(result) => result,
+            Err(e) => Err(io(id, "delete task", std::io::Error::other(e.to_string()))),
+        }
+    }
+
+    async fn revisions(&self, id: &SessionId) -> Result<Vec<u64>, SessionError> {
+        let current = self.load(id).await?.revision;
+        let floor = self.inner.floor(id).await?;
+        let mut all = self.inner.history(id).await;
+        // A floor at the current revision is a delete that did not finish: nothing is hidden.
+        let hidden = if current > floor { floor } else { 0 };
+        all.retain(|r| *r < current && *r > hidden);
+        all.push(current);
+        Ok(all)
+    }
+
+    async fn load_revision(
+        &self,
+        id: &SessionId,
+        revision: u64,
+    ) -> Result<SessionSnapshot, SessionError> {
+        let current = self.load(id).await?;
+        if current.revision == revision {
+            return Ok(current);
+        }
+        let floor = self.inner.floor(id).await?;
+        if current.revision > floor && revision <= floor {
+            return Err(SessionError::NotFound(format!("{id} revision {revision}")));
+        }
+        let bytes = match tokio::fs::read(self.inner.history_path(id, revision)).await {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(SessionError::NotFound(format!("{id} revision {revision}")));
+            }
+            Err(e) => return Err(io(id, "read revision", e)),
+        };
+        let snapshot = decode(id, &bytes)?;
+        if snapshot.revision != revision {
+            return Err(SessionError::Corrupt {
+                id: id.to_string(),
+                reason: format!(
+                    "the copy for revision {revision} holds {}",
+                    snapshot.revision
+                ),
+            });
+        }
+        Ok(snapshot)
+    }
+}
+
+/// The id a file stem stands for: the reverse of [`file_stem`].
+fn id_of_stem(stem: &str) -> Option<SessionId> {
+    let rest = stem.strip_prefix("s-")?;
+    let mut id = String::new();
+    let mut chars = rest.chars();
+    while let Some(c) = chars.next() {
+        if c == '~' {
+            id.push(chars.next()?.to_ascii_uppercase());
+        } else {
+            id.push(c);
+        }
+    }
+    SessionId::new(id).ok()
 }
 
 fn io(id: &SessionId, op: &'static str, source: std::io::Error) -> SessionError {

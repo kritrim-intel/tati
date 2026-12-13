@@ -47,6 +47,17 @@ pub enum SessionError {
         /// Revision the store holds.
         actual: u64,
     },
+    /// The operation was refused because of what it would do, not because of a conflict.
+    #[error("session `{id}`: {reason}")]
+    Refused {
+        /// Session id.
+        id: String,
+        /// Why.
+        reason: &'static str,
+    },
+    /// The store does not do this (a store written before the operation existed).
+    #[error("this session store does not support `{0}`")]
+    Unsupported(&'static str),
     /// A file operation failed. A failed save leaves the previous snapshot in place.
     #[error("session `{id}`: {op} failed: {source}")]
     Io {

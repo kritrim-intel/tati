@@ -7,9 +7,9 @@ use serde_json::Value;
 
 use super::{SessionError, SessionId};
 use crate::agent::Agent;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::model::FinishReason;
-use crate::runtime::{AgentResponse, Context, INTERRUPTED, ResumeError};
+use crate::runtime::{AgentEvent, AgentResponse, AgentStream, Context, INTERRUPTED, ResumeError};
 
 /// The snapshot version [`FileSessionStore`](super::FileSessionStore) writes and reads.
 pub const SNAPSHOT_VERSION: u32 = 1;
@@ -43,6 +43,52 @@ pub trait SessionStore: Send + Sync {
         context: &Context,
         expected_revision: u64,
     ) -> std::result::Result<u64, SessionError>;
+
+    /// The ids of the stored sessions, in order. A store that cannot list returns
+    /// [`SessionError::Unsupported`], which is what the default does.
+    async fn list(&self) -> std::result::Result<Vec<SessionId>, SessionError> {
+        Err(SessionError::Unsupported("list"))
+    }
+
+    /// Remove a session. `expected_revision` must be the stored one
+    /// ([`SessionError::StaleRevision`] otherwise); a session that does not exist is
+    /// [`SessionError::NotFound`]. The default is [`SessionError::Unsupported`].
+    async fn delete(
+        &self,
+        _id: &SessionId,
+        _expected_revision: u64,
+    ) -> std::result::Result<(), SessionError> {
+        Err(SessionError::Unsupported("delete"))
+    }
+
+    /// The revisions that can be loaded with [`load_revision`](SessionStore::load_revision),
+    /// oldest first, the current one last. The default is [`SessionError::Unsupported`].
+    async fn revisions(&self, _id: &SessionId) -> std::result::Result<Vec<u64>, SessionError> {
+        Err(SessionError::Unsupported("revisions"))
+    }
+
+    /// An earlier snapshot of `id`. [`SessionError::NotFound`] when it is not kept. The
+    /// default is [`SessionError::Unsupported`].
+    async fn load_revision(
+        &self,
+        _id: &SessionId,
+        _revision: u64,
+    ) -> std::result::Result<SessionSnapshot, SessionError> {
+        Err(SessionError::Unsupported("load_revision"))
+    }
+}
+
+/// When a [`Session`] saves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SaveStrategy {
+    /// After a run that ends with `EndTurn` or pauses (the default).
+    #[default]
+    AfterRun,
+    /// Also after each batch of tool calls, so a crash or a dropped run loses less. It needs an
+    /// agent built with [`checkpoints`](crate::agent::AgentBuilder::checkpoints); with any
+    /// other agent it saves as `AfterRun` does. Each save is a new revision. A run that then
+    /// fails leaves the session at its last completed batch, not at the start of the run.
+    AfterEachBatch,
 }
 
 /// A conversation bound to a store and an id: it loads the saved context, runs an agent on
@@ -61,6 +107,7 @@ pub struct Session {
     context: Context,
     revision: u64,
     saved: bool,
+    strategy: SaveStrategy,
 }
 
 impl Session {
@@ -87,6 +134,7 @@ impl Session {
             context: snapshot.context,
             revision: snapshot.revision,
             saved: true,
+            strategy: SaveStrategy::default(),
         })
     }
 
@@ -99,7 +147,14 @@ impl Session {
             context: Context::new(),
             revision: 0,
             saved: false,
+            strategy: SaveStrategy::default(),
         }
+    }
+
+    /// Choose when the session saves (see [`SaveStrategy`]).
+    pub fn with_save_strategy(mut self, strategy: SaveStrategy) -> Self {
+        self.strategy = strategy;
+        self
     }
 
     /// The session id.
@@ -158,7 +213,20 @@ impl Session {
         self.context = claimed;
         self.saved = true;
 
-        let response = agent.resume(paused, answers).await?;
+        let response = if self.strategy == SaveStrategy::AfterEachBatch {
+            let inner = agent.resume_stream(paused, answers)?;
+            // Checkpoints are saved on the way; the end is saved below, once, as for any answer.
+            SessionStream {
+                session: &mut *self,
+                inner,
+                save_error: None,
+                commit_done: false,
+            }
+            .drain()
+            .await?
+        } else {
+            agent.resume(paused, answers).await?
+        };
         self.context = response.context.clone();
         self.saved = false;
         self.save().await?;
@@ -169,6 +237,9 @@ impl Session {
     /// supplied by the caller each time: snapshots carry no agent configuration. Commits only
     /// a run that ends with `EndTurn` or pauses with `Interrupt` (see the type docs).
     pub async fn run(&mut self, agent: &Agent, task: impl Into<String>) -> Result<AgentResponse> {
+        if self.strategy == SaveStrategy::AfterEachBatch {
+            return self.run_stream(agent, task)?.finish().await;
+        }
         let response = agent.run(task, self.context.clone()).await?;
         if !matches!(
             response.finish_reason,
@@ -182,6 +253,76 @@ impl Session {
         Ok(response)
     }
 
+    /// Like [`run`](Session::run), streaming the events. The session is updated and saved as
+    /// the run goes, by its [`SaveStrategy`]: when `Done` arrives for a run that ends with
+    /// `EndTurn` or `Interrupt` (and, with `AfterEachBatch`, at each checkpoint). Dropping the
+    /// stream aborts the run and leaves the session as it was last saved; a save that failed
+    /// is kept in [`SessionStream::take_save_error`] and the context stays in memory, so
+    /// [`save`](Session::save) can retry it.
+    ///
+    /// A session that is waiting for answers is refused with `ResumeError::Paused`, as `run`
+    /// refuses it: answer it with [`answer`](Session::answer) first.
+    pub fn run_stream<'a>(
+        &'a mut self,
+        agent: &Agent,
+        task: impl Into<String>,
+    ) -> std::result::Result<SessionStream<'a>, ResumeError> {
+        if self.context.pause.is_some() {
+            return Err(ResumeError::Paused);
+        }
+        let inner = agent.run_stream(task, self.context.clone());
+        Ok(SessionStream {
+            session: self,
+            inner,
+            save_error: None,
+            commit_done: true,
+        })
+    }
+
+    /// The revisions the store can still load, oldest first, the current one last.
+    /// [`SessionError::Unsupported`] with a store that keeps no history.
+    pub async fn revisions(&self) -> std::result::Result<Vec<u64>, SessionError> {
+        self.store.revisions(&self.id).await
+    }
+
+    /// Go back to an earlier snapshot: its context becomes the current one and is saved as a
+    /// new revision (history is not rewritten), so a later `restore` can undo this one. Fails
+    /// with `StaleRevision` if another writer saved since this session loaded, and leaves the
+    /// session as it was.
+    pub async fn restore(&mut self, revision: u64) -> std::result::Result<(), SessionError> {
+        // A handle that never loaded or saved the session would restore against revision 0,
+        // which a session deleted meanwhile also has.
+        if self.revision == 0 {
+            return Err(SessionError::Refused {
+                id: self.id.to_string(),
+                reason: "this handle has not loaded or saved the session",
+            });
+        }
+        let snapshot = self.store.load_revision(&self.id, revision).await?;
+        // A snapshot that is waiting for answers may be one whose calls already ran after it:
+        // bringing it back would let them run a second time.
+        if snapshot.context.pause.is_some() {
+            return Err(SessionError::Refused {
+                id: self.id.to_string(),
+                reason: "that snapshot is waiting for answers; restoring it could run its calls again",
+            });
+        }
+        let new = self
+            .store
+            .save(&self.id, &snapshot.context, self.revision)
+            .await?;
+        self.context = snapshot.context;
+        self.revision = new;
+        self.saved = true;
+        Ok(())
+    }
+
+    /// Remove the session from the store. Fails with `StaleRevision` if another writer saved
+    /// since this session loaded, and with `NotFound` if it was never saved.
+    pub async fn delete(self) -> std::result::Result<(), SessionError> {
+        self.store.delete(&self.id, self.revision).await
+    }
+
     /// Save the current context. A no-op when it is already saved.
     pub async fn save(&mut self) -> std::result::Result<(), SessionError> {
         if self.saved {
@@ -193,5 +334,94 @@ impl Session {
             .await?;
         self.saved = true;
         Ok(())
+    }
+}
+
+/// The events of a streamed run on a [`Session`]. Get one from [`Session::run_stream`].
+pub struct SessionStream<'a> {
+    session: &'a mut Session,
+    inner: AgentStream,
+    save_error: Option<SessionError>,
+    /// Whether `Done` is saved here (a run) or left to the caller (an answer).
+    commit_done: bool,
+}
+
+impl SessionStream<'_> {
+    /// The next event, or `None` once the run is over. The save for an event happens before
+    /// it is returned.
+    ///
+    /// Do not drop this future part way (for example by racing it with a timeout) while a
+    /// save is in progress: the store may commit the save while the session never learns the
+    /// new revision, and the next save then fails with `StaleRevision`. Drop the whole stream
+    /// instead, and open the session again.
+    pub async fn next(&mut self) -> Option<AgentEvent> {
+        let event = self.inner.next().await?;
+        match &event {
+            AgentEvent::Checkpoint(context)
+                if self.session.strategy == SaveStrategy::AfterEachBatch =>
+            {
+                self.session.context = (**context).clone();
+                self.session.saved = false;
+                let saved = self.session.save().await;
+                self.record(saved);
+            }
+            AgentEvent::Done(response)
+                if self.commit_done
+                    && matches!(
+                        response.finish_reason,
+                        FinishReason::EndTurn | FinishReason::Interrupt
+                    ) =>
+            {
+                self.session.context = response.context.clone();
+                self.session.saved = false;
+                let saved = self.session.save().await;
+                self.record(saved);
+            }
+            _ => {}
+        }
+        Some(event)
+    }
+
+    /// Read the stream to its end and return the response. A save that failed on the way is
+    /// an error only if the session ended up unsaved: a later save that went through has
+    /// stored everything.
+    pub async fn finish(mut self) -> Result<AgentResponse> {
+        let done = self.read_to_end().await?;
+        if let Some(error) = self.take_save_error().filter(|_| !self.session.saved) {
+            return Err(error.into());
+        }
+        done.ok_or_else(|| Error::Agent("the run ended without a final response".into()))
+    }
+
+    /// Read to the end for a caller that saves the end itself. Failed checkpoint saves are
+    /// left for that save to settle.
+    async fn drain(mut self) -> Result<AgentResponse> {
+        self.read_to_end()
+            .await?
+            .ok_or_else(|| Error::Agent("the run ended without a final response".into()))
+    }
+
+    async fn read_to_end(&mut self) -> Result<Option<AgentResponse>> {
+        let mut done = None;
+        while let Some(event) = self.next().await {
+            match event {
+                AgentEvent::Done(response) => done = Some(*response),
+                AgentEvent::HookFailed(error) => return Err(Error::Hook(error)),
+                _ => {}
+            }
+        }
+        Ok(done)
+    }
+
+    /// The first failure to save during this run, if any. The context stays in memory
+    /// ([`Session::is_saved`] is `false`) so [`Session::save`] can try again.
+    pub fn take_save_error(&mut self) -> Option<SessionError> {
+        self.save_error.take()
+    }
+
+    fn record(&mut self, result: std::result::Result<(), SessionError>) {
+        if let Err(error) = result {
+            self.save_error.get_or_insert(error);
+        }
     }
 }
