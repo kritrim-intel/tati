@@ -406,8 +406,8 @@ tokens, not money: they ignore prices, a call can overshoot and unreported usage
 **Observability (implemented).** `ChatResponse::timing` (`Timing`, `ServerTiming`) is set by
 `OpenAiCompatClient` and travels a stream as `StreamEvent::Timing`; equality ignores it.
 `AgentResponse::summary` (`RunSummary`) counts this run's model and tool calls and their time.
-With feature `tracing`, the loop emits `invoke_agent`, `chat` and `execute_tool` spans with
-`gen_ai.*` fields, and `Logged` gives the `chat` span to direct calls. A mark carried by the
+With feature `tracing`, the loop emits `invoke_agent`, `chat`, `execute_tool` and (with recall) `recall`
+spans with `gen_ai.*` fields, and `Logged` gives the `chat` span to direct calls. A mark carried by the
 request's `RequestObserver` keeps it to one span a call. No content is recorded, so that a
 default subscriber never writes a conversation to a log. `OllamaDialect` refuses `top_k` and
 `min_p`, which Ollama's OpenAI-compatible endpoint ignores. See

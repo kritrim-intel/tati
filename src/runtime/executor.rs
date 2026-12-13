@@ -2,7 +2,7 @@
 //! `Agent::run` drains that channel while `Agent::run_stream` hands it to the caller.
 
 use super::event::RunSummary;
-use crate::telemetry::{self, Span};
+use crate::telemetry::{self, RecallOutcome, Span};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::poll_fn;
 use std::pin::Pin;
@@ -269,12 +269,17 @@ pub(crate) fn spawn_child(
             meter: UsageSink::run(ancestor, config_limits, spent),
             link,
             recalled: Vec::new(),
+            recall_span: Mutex::new(None),
             tasks: JoinSet::new(),
             task_calls: HashMap::new(),
             started: 0,
             carried: Vec::new(),
         };
-        let finish = match run.drive(start).await {
+        let driven = run.drive(start).await;
+        // A run that never built a request leaves the recall span open: close it with none
+        // inserted, before the end hooks run.
+        run.recall_inserted(0);
+        let finish = match driven {
             Ok(finish) => finish,
             Err(stop) => return run.abandon(stop).await,
         };
@@ -417,6 +422,8 @@ struct Prepared {
     limit: usize,
     /// Whether a recall block is part of the request.
     recalled: bool,
+    /// How many recalled entries are in the request's recall block.
+    inserted: usize,
 }
 
 enum Call {
@@ -466,6 +473,8 @@ struct Run {
     link: TreeLink,
     /// Entries recalled for this run's task, best first (empty without recall).
     recalled: Vec<MemoryEntry>,
+    /// The recall span, kept open until the first request shows how many entries fit.
+    recall_span: Mutex<Option<Span>>,
     /// Background tasks: running, or finished and not yet delivered. Dropping the run
     /// aborts them.
     tasks: JoinSet<ToolOutput>,
@@ -553,8 +562,11 @@ impl Run {
         let Some(recall) = &self.config.recall else {
             return Ok(());
         };
+        let span = Span::recall();
+        let started = Instant::now();
         let policy = &recall.policy;
         if self.cancel.is_cancelled() {
+            span.recall_ended(RecallOutcome::Cancelled, 0, started.elapsed());
             return Ok(());
         }
         let lookup = recall
@@ -562,16 +574,36 @@ impl Run {
             .recall(policy.scope(), task, policy.max_entries());
         let result = tokio::select! {
             biased;
-            () = self.cancel.cancelled() => return Ok(()),
+            () = self.cancel.cancelled() => {
+                span.recall_ended(RecallOutcome::Cancelled, 0, started.elapsed());
+                return Ok(());
+            }
             () = self.tx.closed() => return Err(Stop::Closed),
-            result = lookup => result,
+            result = span.instrument(lookup) => result,
         };
         match result {
             Ok(mut entries) => {
                 entries.truncate(policy.max_entries());
+                let outcome = if entries.is_empty() {
+                    RecallOutcome::Empty
+                } else {
+                    RecallOutcome::Found
+                };
+                span.recall_ended(outcome, entries.len(), started.elapsed());
+                if entries.is_empty() {
+                    span.recall_inserted(0);
+                } else {
+                    // Closed by the first request, which knows how many entries fit.
+                    *self.recall_span.lock().unwrap_or_else(|e| e.into_inner()) = Some(span);
+                }
                 self.recalled = entries;
             }
-            Err(error) => self.emit(AgentEvent::MemoryFailed(error)).await?,
+            Err(error) => {
+                span.recall_ended(RecallOutcome::Failed, 0, started.elapsed());
+                span.recall_failed(&error);
+                span.end();
+                self.emit(AgentEvent::MemoryFailed(error)).await?;
+            }
         }
         Ok(())
     }
@@ -1269,7 +1301,7 @@ impl Run {
 
     /// The rendered recall block within `room` tokens (and the policy's cap), if any entry
     /// fits.
-    fn recall_block(&self, estimator: &dyn TokenEstimator, room: usize) -> Option<String> {
+    fn recall_block(&self, estimator: &dyn TokenEstimator, room: usize) -> Option<(String, usize)> {
         let recall = self.config.recall.as_ref()?;
         let cap = recall.policy.max_tokens().min(room);
         render(&self.recalled, estimator, cap)
@@ -1448,12 +1480,15 @@ impl Run {
         let mut tokens = 0;
         let mut limit = usize::MAX;
         let mut recalled = false;
+        let mut inserted = 0;
         let history = match &self.config.context_policy {
             None => {
                 let block = with_recall
                     .then(|| self.recall_block(&CharTokenEstimator::default(), usize::MAX))
                     .flatten();
                 recalled = block.is_some();
+                let (block, count) = block.unzip();
+                inserted = count.unwrap_or(0);
                 instructions = join_block(instructions, block);
                 self.ctx.messages.clone()
             }
@@ -1495,13 +1530,14 @@ impl Run {
                 let block = with_recall
                     .then(|| self.recall_block(policy.estimator(), room))
                     .flatten();
-                if let Some(block) = block {
+                if let Some((block, count)) = block {
                     let with_recall = join_block(instructions.clone(), Some(block));
                     if let Ok(fitted) = fit(&with_recall)
                         && fitted.dropped_messages <= projection.dropped_messages
                         && fitted.shortened_results <= projection.shortened_results
                     {
                         recalled = true;
+                        inserted = count;
                         instructions = with_recall;
                         projection = fitted;
                     }
@@ -1533,6 +1569,7 @@ impl Run {
             trimmed,
             limit,
             recalled,
+            inserted,
         })
     }
 
@@ -1558,9 +1595,25 @@ impl Run {
                 self.config.model.sends_reasoning(),
             ) > prepared.limit
         {
-            return self.prepare_with(finalizing, extra, level, cap, false);
+            let prepared = self.prepare_with(finalizing, extra, level, cap, false)?;
+            self.recall_inserted(0);
+            return Ok(prepared);
         }
+        self.recall_inserted(prepared.inserted);
         Ok((prepared, wire))
+    }
+
+    /// Close the recall span with the number of entries the request carries. Later requests
+    /// of the run find it closed.
+    fn recall_inserted(&self, inserted: usize) {
+        let span = self
+            .recall_span
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(span) = span {
+            span.recall_inserted(inserted);
+        }
     }
 
     fn prepare_with(

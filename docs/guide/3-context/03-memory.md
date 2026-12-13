@@ -81,7 +81,7 @@ pushes that view over the budget, the request is rebuilt without recall.
 ## Failures
 
 Recall is raced against cancellation: a cancelled run never waits for a stalled store, and a
-run cancelled before it starts does not call it. A `recall` error does not stop the run. The stream carries `AgentEvent::MemoryFailed(error)`
+run cancelled before it starts does not call it. A `recall` error does not stop the run. With the `tracing` feature the run also records one `recall` span (outcome, entries retrieved and inserted, duration; see [observability](../6-quality/04-observability.md)). The stream carries `AgentEvent::MemoryFailed(error)`
 and the run goes on without recall. `RecallPolicy` limits of zero are rejected by `build()`
 (`AgentBuildError::ZeroRecallLimit`).
 

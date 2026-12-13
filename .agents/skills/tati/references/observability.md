@@ -28,6 +28,6 @@ println!("{} calls in {:?}", run.summary.model_calls, run.summary.model_time);
 ## Spans and events
 
 Enable feature `tracing` and install your own subscriber; target `tati`. Spans `invoke_agent`,
-`chat`, `execute_tool` with `gen_ai.*` fields; events for retries, trimming, repair, empty
+`chat`, `execute_tool` with `gen_ai.*` fields, and `recall` (outcome, retrieved and inserted counts, duration) when recall is set; events for retries, trimming, repair, empty
 replies and failures. Never any prompt, reply, tool argument or result, error message or key.
 For calls without an agent: `tati::model::Logged::new(Arc::new(client))`.

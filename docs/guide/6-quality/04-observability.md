@@ -46,8 +46,14 @@ subscriber your application already uses (for example `tracing-subscriber`, or
 | `invoke_agent` | run | `gen_ai.agent.name`, `gen_ai.usage.*`, `tati.finish_reason`, `tati.iterations`, `tati.model_calls` |
 | `chat` | model call | `gen_ai.response.model`, `gen_ai.response.finish_reasons`, `gen_ai.usage.*`, `gen_ai.server.time_to_first_token` (seconds), `tati.duration_ms`, `tati.output_tokens_per_second`, `error.type` |
 | `execute_tool` | tool execution | `gen_ai.tool.name`, `gen_ai.tool.call.id`, `tati.tool.is_error` |
+| `recall` | run with [recall](../3-context/03-memory.md) configured | `tati.recall.outcome` (`found`, `empty`, `failed`, `cancelled`), `tati.recall.retrieved`, `tati.recall.inserted`, `tati.duration_ms`, `error.type` |
 
-Spans nest: model and tool calls under their run, a delegated run under the tool call that
+`retrieved` is what the store returned; `inserted` is how many entries went into the request
+after the token cap and the context budget, so `retrieved` above `inserted` means entries were
+cut. The span covers the store call, and closes when the first request is built. An agent
+without recall has no `recall` span.
+
+Spans nest: model, tool and recall under their run, a delegated run under the tool call that
 started it. Events report retries, context trimming, tool-call repair, empty replies, failed
 model calls, failed memory recall and failed hooks.
 

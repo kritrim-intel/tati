@@ -37,6 +37,7 @@ block. Never stored in `Context.messages`; visible in `HookKind::BeforeModelCall
 - `InMemoryStore::with_limits(max_entry_chars, max_entries_per_scope)`: oversize writes are rejected, oldest evicted.
 - Recall races cancellation.
 - A failing `recall` emits `AgentEvent::MemoryFailed` and the run continues without recall.
+- With feature `tracing`, one `recall` span per run shows the outcome, entries retrieved and inserted, and duration; never text.
 - Zero limits fail `build()` with `AgentBuildError::ZeroRecallLimit`.
 
 ## Rules

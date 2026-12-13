@@ -386,6 +386,216 @@ mod spans {
         assert!(!recorder.everything().contains("SECRET"));
     }
 
+    mod recall {
+        use async_trait::async_trait;
+        use tati::memory::{
+            InMemoryStore, Memory, MemoryEntry, MemoryError, MemoryScope, RecallPolicy,
+        };
+        use tati::testing::MockModel;
+        use tokio_util::sync::CancellationToken;
+
+        use super::*;
+
+        struct Down;
+
+        #[async_trait]
+        impl Memory for Down {
+            async fn write(&self, _: &MemoryScope, _: &str) -> Result<MemoryEntry, MemoryError> {
+                Err(MemoryError::Backend("SECRET-DB".into()))
+            }
+            async fn recall(
+                &self,
+                _: &MemoryScope,
+                _: &str,
+                _: usize,
+            ) -> Result<Vec<MemoryEntry>, MemoryError> {
+                Err(MemoryError::Backend("SECRET-DB".into()))
+            }
+        }
+
+        struct Stuck(Arc<tokio::sync::Notify>);
+
+        #[async_trait]
+        impl Memory for Stuck {
+            async fn write(&self, _: &MemoryScope, _: &str) -> Result<MemoryEntry, MemoryError> {
+                unreachable!()
+            }
+            async fn recall(
+                &self,
+                _: &MemoryScope,
+                _: &str,
+                _: usize,
+            ) -> Result<Vec<MemoryEntry>, MemoryError> {
+                self.0.notify_one();
+                std::future::pending().await
+            }
+        }
+
+        async fn store(facts: &[&str]) -> Arc<InMemoryStore> {
+            let store = Arc::new(InMemoryStore::new());
+            for fact in facts {
+                store.write(&MemoryScope::new("s"), fact).await.unwrap();
+            }
+            store
+        }
+
+        fn run_with(memory: Arc<dyn Memory>, policy: RecallPolicy) -> Agent {
+            let model = Arc::new(MockModel::from_texts(["ok"]));
+            Agent::builder("a", model)
+                .instructions("Be brief.")
+                .recall(memory, policy)
+                .build()
+                .unwrap()
+        }
+
+        #[tokio::test]
+        async fn found_entries_show_retrieved_inserted_and_duration() {
+            let recorder = Recorder::default();
+            let _guard = tracing::subscriber::set_default(recorder.clone());
+            let memory = store(&["deploy key SECRET-FACT", "deploy window SECRET-TWO"]).await;
+
+            run_with(memory, RecallPolicy::new("s"))
+                .run("deploy SECRET-TASK", Context::new())
+                .await
+                .unwrap();
+
+            let spans = recorder.named("recall");
+            assert_eq!(spans.len(), 1);
+            let span = &spans[0];
+            assert_eq!(span.parent, Some(1));
+            assert_eq!(span.fields["tati.recall.outcome"], "found");
+            assert_eq!(span.fields["tati.recall.retrieved"], "2");
+            assert_eq!(span.fields["tati.recall.inserted"], "2");
+            assert!(span.fields.contains_key("tati.duration_ms"));
+            assert!(!span.fields.contains_key("error.type"));
+            assert!(!recorder.everything().contains("SECRET"));
+        }
+
+        #[tokio::test]
+        async fn a_cap_that_cuts_entries_shows_fewer_inserted() {
+            let recorder = Recorder::default();
+            let _guard = tracing::subscriber::set_default(recorder.clone());
+            let long = format!("deploy {}", "x".repeat(2_000));
+            let memory = store(&["deploy short", &long]).await;
+
+            run_with(memory, RecallPolicy::new("s").with_max_tokens(120))
+                .run("deploy", Context::new())
+                .await
+                .unwrap();
+
+            let span = &recorder.named("recall")[0];
+            assert_eq!(span.fields["tati.recall.retrieved"], "2");
+            assert_eq!(span.fields["tati.recall.inserted"], "1");
+        }
+
+        #[tokio::test]
+        async fn a_budget_with_no_room_inserts_none() {
+            use tati::runtime::{ContextBudget, ContextPolicy};
+            let recorder = Recorder::default();
+            let _guard = tracing::subscriber::set_default(recorder.clone());
+            let memory = store(&[&format!("budget {}", "detail ".repeat(40))]).await;
+            let model = Arc::new(MockModel::from_texts(["ok"]));
+
+            Agent::builder("a", model)
+                .instructions("Be brief.")
+                .context_policy(ContextPolicy::new(ContextBudget::below_floor(60, 0)))
+                .recall(memory, RecallPolicy::new("s"))
+                .build()
+                .unwrap()
+                .run("budget", Context::new())
+                .await
+                .unwrap();
+
+            let span = &recorder.named("recall")[0];
+            assert_eq!(span.fields["tati.recall.outcome"], "found");
+            assert_eq!(span.fields["tati.recall.retrieved"], "1");
+            assert_eq!(span.fields["tati.recall.inserted"], "0");
+        }
+
+        #[tokio::test]
+        async fn a_run_cancelled_before_recall_ends_the_span_as_cancelled() {
+            let recorder = Recorder::default();
+            let _guard = tracing::subscriber::set_default(recorder.clone());
+            let memory = store(&["deploy note"]).await;
+            let cancel = CancellationToken::new();
+            let agent = run_with(memory, RecallPolicy::new("s"));
+            // Cancelled before the run starts: it recalls nothing and sends nothing.
+            cancel.cancel();
+            let mut run = agent.run_stream_with_cancel("deploy", Context::new(), cancel);
+            while run.next().await.is_some() {}
+
+            let spans = recorder.named("recall");
+            assert_eq!(spans.len(), 1);
+            assert_eq!(spans[0].fields["tati.recall.outcome"], "cancelled");
+        }
+
+        #[tokio::test]
+        async fn nothing_found_is_empty() {
+            let recorder = Recorder::default();
+            let _guard = tracing::subscriber::set_default(recorder.clone());
+
+            run_with(store(&[]).await, RecallPolicy::new("s"))
+                .run("anything", Context::new())
+                .await
+                .unwrap();
+
+            let span = &recorder.named("recall")[0];
+            assert_eq!(span.fields["tati.recall.outcome"], "empty");
+            assert_eq!(span.fields["tati.recall.retrieved"], "0");
+            assert_eq!(span.fields["tati.recall.inserted"], "0");
+        }
+
+        #[tokio::test]
+        async fn a_failing_store_gives_the_error_kind_and_never_its_message() {
+            let recorder = Recorder::default();
+            let _guard = tracing::subscriber::set_default(recorder.clone());
+
+            run_with(Arc::new(Down), RecallPolicy::new("s"))
+                .run("SECRET-TASK", Context::new())
+                .await
+                .unwrap();
+
+            let span = &recorder.named("recall")[0];
+            assert_eq!(span.fields["tati.recall.outcome"], "failed");
+            assert_eq!(span.fields["error.type"], "backend");
+            assert!(!recorder.everything().contains("SECRET"));
+        }
+
+        #[tokio::test]
+        async fn a_run_cancelled_during_recall_ends_the_span_as_cancelled() {
+            let recorder = Recorder::default();
+            let _guard = tracing::subscriber::set_default(recorder.clone());
+            let cancel = CancellationToken::new();
+            let polled = Arc::new(tokio::sync::Notify::new());
+            let agent = run_with(Arc::new(Stuck(polled.clone())), RecallPolicy::new("s"));
+            let mut run = agent.run_stream_with_cancel("go", Context::new(), cancel.clone());
+            // Cancel only once the store is really being waited on.
+            polled.notified().await;
+            cancel.cancel();
+            while run.next().await.is_some() {}
+
+            let span = &recorder.named("recall")[0];
+            assert_eq!(span.fields["tati.recall.outcome"], "cancelled");
+        }
+
+        #[tokio::test]
+        async fn an_agent_without_recall_has_no_recall_span() {
+            let recorder = Recorder::default();
+            let _guard = tracing::subscriber::set_default(recorder.clone());
+            let model = Arc::new(MockModel::from_texts(["ok"]));
+
+            Agent::builder("a", model)
+                .instructions("Be brief.")
+                .build()
+                .unwrap()
+                .run("go", Context::new())
+                .await
+                .unwrap();
+
+            assert!(recorder.named("recall").is_empty());
+        }
+    }
+
     #[tokio::test]
     async fn an_embedding_call_has_a_span_without_content() {
         let stub = StubServer::start(vec![

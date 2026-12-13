@@ -7,9 +7,41 @@
 use std::future::Future;
 
 use crate::error::ModelError;
+use crate::memory::MemoryError;
 use crate::message::Usage;
 use crate::model::{ChatResponse, FinishReason, Timing};
 use crate::runtime::{AgentEvent, AgentResponse};
+
+/// How a recall ended.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum RecallOutcome {
+    Found,
+    Empty,
+    Failed,
+    Cancelled,
+}
+
+#[cfg(feature = "tracing")]
+impl RecallOutcome {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Found => "found",
+            Self::Empty => "empty",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+}
+
+/// The variant of a memory error, without its message, which may quote stored text.
+#[cfg(feature = "tracing")]
+fn memory_error_kind(error: &MemoryError) -> &'static str {
+    match error {
+        MemoryError::EmptyText => "empty_text",
+        MemoryError::EntryTooLong { .. } => "entry_too_long",
+        MemoryError::Backend(_) => "backend",
+    }
+}
 
 /// One span: of a run, a model call or a tool call.
 #[derive(Debug, Clone)]
@@ -47,6 +79,45 @@ impl Span {
             tati.output_tokens_per_second = tracing::field::Empty,
             error.type = tracing::field::Empty,
         ))
+    }
+
+    /// The span of the recall step of a run, a child of the run's span.
+    pub(crate) fn recall() -> Self {
+        Self(tracing::info_span!(
+            target: "tati",
+            "recall",
+            tati.operation.name = "recall",
+            tati.recall.outcome = tracing::field::Empty,
+            tati.recall.retrieved = tracing::field::Empty,
+            tati.recall.inserted = tracing::field::Empty,
+            tati.duration_ms = tracing::field::Empty,
+            error.type = tracing::field::Empty,
+        ))
+    }
+
+    /// How a recall ended and what it cost. `retrieved` is what the store returned.
+    pub(crate) fn recall_ended(
+        &self,
+        outcome: RecallOutcome,
+        retrieved: usize,
+        duration: std::time::Duration,
+    ) {
+        self.0.record("tati.recall.outcome", outcome.as_str());
+        self.0.record("tati.recall.retrieved", retrieved as u64);
+        let millis = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
+        self.0.record("tati.duration_ms", millis);
+    }
+
+    pub(crate) fn recall_failed(&self, error: &MemoryError) {
+        self.0.record("error.type", memory_error_kind(error));
+    }
+
+    /// Close the span now, not when the last handle goes out of scope.
+    pub(crate) fn end(self) {}
+
+    /// How many recalled entries went into the request after the token cap.
+    pub(crate) fn recall_inserted(&self, inserted: usize) {
+        self.0.record("tati.recall.inserted", inserted as u64);
     }
 
     pub(crate) fn embeddings() -> Self {
@@ -150,6 +221,15 @@ impl Span {
     pub(crate) fn chat() -> Self {
         Self()
     }
+
+    pub(crate) fn recall() -> Self {
+        Self()
+    }
+
+    pub(crate) fn recall_ended(&self, _: RecallOutcome, _: usize, _: std::time::Duration) {}
+    pub(crate) fn recall_failed(&self, _: &MemoryError) {}
+    pub(crate) fn recall_inserted(&self, _: usize) {}
+    pub(crate) fn end(self) {}
 
     pub(crate) fn embeddings() -> Self {
         Self()
