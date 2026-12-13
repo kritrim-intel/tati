@@ -352,6 +352,12 @@ a time, including retries and direct calls, not the wait for an answer). A plugi
 tools, hooks, middleware and instructions are added in call order; a bad name is
 `AgentBuildError::Plugin`. Guide: `docs/guide/4-agents/08-extension-points.md`.
 
+**Skills (feature `skills`).** `skills::Skills` is a `Plugin`: a directory of `SKILL.md` files
+(plain `name` and `description` header, no YAML parser) read once at build time, a listing in the
+instructions and a `skill` tool that returns one body; loaded names are kept in
+`Context::state["skills_loaded"]`. A `SKILL.md` that is a link out of the directory is refused.
+Guide: `docs/guide/4-agents/09-skills.md`.
+
 **Model middleware** becomes wrapper types that implement `ChatModel` (for example
 `Retry`, `Logged`), not a chain object. `Retry` is implemented (`model/retry.rs`): it
 wraps an injected `Arc<dyn ChatModel>`, retries `Transport`, `RateLimit`, 408 and 5xx `Api`

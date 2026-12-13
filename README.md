@@ -53,6 +53,7 @@ The default build has no optional parts.
 | `tracing` | Runs, model calls and tool calls are reported as [`tracing` spans and events](docs/guide/6-quality/04-observability.md), without content. |
 | `jsonschema` | Tool arguments are checked against [every JSON Schema keyword](docs/guide/1-tools/01-tools.md#every-keyword), `pattern` and `format` included. |
 | `mcp` | An [MCP client](docs/guide/1-tools/04-mcp.md): use the tools, prompts and resources of Model Context Protocol servers over stdio or streamable HTTP, configured with an `mcp.json` file. |
+| `skills` | [Skills](docs/guide/4-agents/09-skills.md): a directory of `SKILL.md` instruction files as a plugin; the prompt lists names and descriptions and the model loads a body by name. |
 | `macros` | The [`#[tool]` macro](docs/guide/1-tools/06-tool-macro.md): a tool from a plain `async fn`, with doc comments as descriptions and readable compile errors. Lives in the `tati-macros` crate of this workspace. |
 | *(core)* | [Deferred tool loading](docs/guide/4-agents/07-deferred-loading.md): list tools by name and let the model load a schema when it needs it, saving most of the schema tokens when many tools are offered. |
 | *(core)* | [Savings estimate](docs/guide/6-quality/04-observability.md#savings-estimate): `Usage::cost` prices a run's tokens at a hosted model's `TokenPrice`, so you can see what running locally saves. |

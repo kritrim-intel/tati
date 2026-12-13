@@ -25,6 +25,8 @@ tools = ["dep:base64", "tokio/process", "tokio/io-util"]
 mcp = ["dep:rmcp"]
 # `#[tool]`: a tool from a plain async fn. See docs/guide/1-tools/06-tool-macro.md.
 macros = ["dep:tati-macros"]
+# Skills: instruction files the model loads on demand. See docs/guide/4-agents/09-skills.md.
+skills = []
 # Web tools: http_request and web_fetch (HTML to markdown). See docs/guide/1-tools/05-web-tools.md.
 web = ["tools", "dep:htmd", "tokio/net"]
 
@@ -85,3 +87,7 @@ tracing = { version = "0.1.44", default-features = false, features = ["std"], op
 
 [dev-dependencies]
 tokio = { version = "1.54.1", features = ["net", "io-util", "io-std"] }
+
+[[example]]
+name = "skills"
+required-features = ["skills"]

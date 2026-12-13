@@ -64,6 +64,7 @@ One agent: the loop that joins tools, a model and context.
 | [Agent tools](4-agents/06-agent-tools.md) | `sleep`, `stop`, `handoff_to_user`, `notebook`, `subagent`, `mcp_router` |
 | [Deferred tool loading](4-agents/07-deferred-loading.md) | Offer tools by name; the model loads a schema when it needs it |
 | [Extension points](4-agents/08-extension-points.md) | Hooks, tool middleware and plugins: which to use, and the order of one tool call |
+| [Skills](4-agents/09-skills.md) | Instruction files the model loads by name when it needs them (feature `skills`) |
 
 ## 5. Multi-agent
 
