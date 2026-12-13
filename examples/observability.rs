@@ -35,7 +35,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         builder = builder.base_url(url);
     }
     let agent = Agent::builder("calculator", Arc::new(builder.build()?))
-        .instructions("Use the tool to add numbers.")
+        .instructions("Always call the add tool to add numbers. Never compute the sum yourself.")
         .tool(FunctionTool::new(
             "add",
             "Add two integers.",
