@@ -52,3 +52,19 @@ no pass rate. Inspect failures and execution errors as well as aggregate rates. 
 does not persist datasets or reports; callers choose how to store sensitive evidence.
 Dataset cases use the suite's checks and optional single rubric; named criteria can be
 applied separately to each saved trajectory with `evaluate_trajectory`.
+
+## Comparing runs
+
+Use `Dataset::run_snapshot` to retain the complete dataset definition with each repeated
+report. Save snapshots with `serde_json`, then call `baseline.compare(&candidate)` to get
+overall and per-case pass counts, rates, deltas and directions. Rates range from zero to
+one; a delta of `0.25` means 25 percentage points. Different repeat counts are supported.
+Case positions distinguish duplicate names. A regression means the pass rate fell; inspect
+the underlying attempts for evidence, particularly when sample sizes are small.
+
+Comparison rejects different dataset definitions, empty datasets or reports, and structural
+or contradictory result evidence. Previously saved `RepeatedReport` values do not contain
+the full dataset definition, so they cannot prove which checks or rubrics were used; capture
+new snapshots for comparison. Snapshots are caller-owned data, not tamper-proof provenance.
+Comparison cannot verify model, judge, tool, or environment configuration. Record those
+separately and consider them when interpreting changes. No files are written automatically.

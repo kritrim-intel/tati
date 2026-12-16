@@ -8,8 +8,15 @@ use tati::{
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let model = Arc::new(MockModel::new([Turn::text("Paris"), Turn::text("Paris")]));
+    let model = Arc::new(MockModel::new([
+        Turn::text("Paris"),
+        Turn::text("Paris"),
+        Turn::text("Paris"),
+        Turn::text("Paris"),
+    ]));
     let judge = Arc::new(MockModel::new([
+        Turn::text(r#"{"pass":true,"reason":"Correct answer"}"#),
+        Turn::text(r#"{"pass":true,"reason":"Correct answer"}"#),
         Turn::text(r#"{"pass":true,"reason":"Correct answer"}"#),
         Turn::text(r#"{"pass":true,"reason":"Correct answer"}"#),
     ]));
@@ -28,7 +35,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let json = serde_json::to_string(&dataset)?;
     let dataset: Dataset = serde_json::from_str(&json)?;
     let repeats = NonZeroUsize::new(2).ok_or("repeat count must be nonzero")?;
-    let report = dataset.run_repeated(&agent, Some(judge), repeats).await;
+    let baseline = dataset
+        .run_snapshot(&agent, Some(judge.clone()), repeats)
+        .await;
+    let candidate = dataset.run_snapshot(&agent, Some(judge), repeats).await;
+    let comparison = baseline.compare(&candidate)?;
+    println!("comparison: {}", serde_json::to_string_pretty(&comparison)?);
+    let report = &candidate.report;
     println!("{}", serde_json::to_string_pretty(&report)?);
     println!("pass rate: {:?}", report.pass_rate());
     println!("first case pass rate: {:?}", report.case_pass_rate(0));

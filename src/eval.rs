@@ -69,6 +69,19 @@ impl Dataset {
             runs,
         }
     }
+
+    /// Run the dataset and retain its full definition for later comparison.
+    pub async fn run_snapshot(
+        &self,
+        agent: &Agent,
+        judge: Option<Arc<dyn ChatModel>>,
+        repeats: NonZeroUsize,
+    ) -> EvaluationSnapshot {
+        EvaluationSnapshot {
+            dataset: self.clone(),
+            report: self.run_repeated(agent, judge, repeats).await,
+        }
+    }
 }
 
 /// Evidence captured from a run. Partial evidence remains available if a run fails.
@@ -207,6 +220,277 @@ impl RepeatedReport {
             passed += usize::from(run.cases.get(index)?.failures.is_empty());
         }
         Some(passed as f64 / self.runs.len() as f64)
+    }
+}
+
+/// A report with the dataset definition used to produce it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EvaluationSnapshot {
+    /// Dataset definition, including checks and rubrics.
+    pub dataset: Dataset,
+    /// Detailed results for every repeat.
+    pub report: RepeatedReport,
+}
+
+/// Why two snapshots cannot be compared.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ComparisonError {
+    /// Dataset names, case order, tasks, checks, or rubrics differ.
+    #[error("dataset definitions differ")]
+    DatasetMismatch,
+    /// A snapshot has no cases or no repeats.
+    #[error("snapshot has no case attempts")]
+    Empty,
+    /// Dataset name, case count, name, or task differs from the enclosed report.
+    #[error("report does not match its dataset")]
+    InvalidReport,
+}
+
+/// The direction of a pass-rate change from baseline to candidate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChangeDirection {
+    /// The candidate pass rate is higher.
+    Improved,
+    /// The candidate pass rate is lower.
+    Regressed,
+    /// Pass rates are equal.
+    Unchanged,
+}
+
+/// Passed and total attempt counts for a baseline and candidate.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RateComparison {
+    /// Passed attempts in the baseline.
+    pub baseline_passed: usize,
+    /// Total baseline attempts.
+    pub baseline_total: usize,
+    /// Passed attempts in the candidate.
+    pub candidate_passed: usize,
+    /// Total candidate attempts.
+    pub candidate_total: usize,
+}
+
+impl RateComparison {
+    /// Baseline pass rate; `None` if the baseline count is zero.
+    pub fn baseline_rate(&self) -> Option<f64> {
+        (self.baseline_total != 0).then(|| self.baseline_passed as f64 / self.baseline_total as f64)
+    }
+    /// Candidate pass rate; `None` if the candidate count is zero.
+    pub fn candidate_rate(&self) -> Option<f64> {
+        (self.candidate_total != 0)
+            .then(|| self.candidate_passed as f64 / self.candidate_total as f64)
+    }
+    /// Candidate minus baseline pass rate, in fractional units.
+    pub fn delta(&self) -> Option<f64> {
+        Some(self.candidate_rate()? - self.baseline_rate()?)
+    }
+    /// Exact direction, or `None` if either count is zero.
+    pub fn direction(&self) -> Option<ChangeDirection> {
+        if self.baseline_total == 0 || self.candidate_total == 0 {
+            return None;
+        }
+        Some(
+            match ((self.candidate_passed as u128) * (self.baseline_total as u128))
+                .cmp(&((self.baseline_passed as u128) * (self.candidate_total as u128)))
+            {
+                std::cmp::Ordering::Greater => ChangeDirection::Improved,
+                std::cmp::Ordering::Less => ChangeDirection::Regressed,
+                std::cmp::Ordering::Equal => ChangeDirection::Unchanged,
+            },
+        )
+    }
+}
+
+/// Comparison of a case at a specific dataset position.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CaseComparison {
+    /// Zero-based case position, which distinguishes duplicate names.
+    pub index: usize,
+    /// Case name.
+    pub name: String,
+    /// Pass-rate comparison.
+    pub rate: RateComparison,
+}
+
+/// Overall and per-case pass-rate changes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Comparison {
+    /// Overall comparison across case attempts.
+    pub overall: RateComparison,
+    /// Case comparisons in dataset order.
+    pub cases: Vec<CaseComparison>,
+}
+
+impl EvaluationSnapshot {
+    fn validate(&self) -> Result<(), ComparisonError> {
+        if self.dataset.cases.is_empty() || self.report.runs.is_empty() {
+            return Err(ComparisonError::Empty);
+        }
+        if self.report.dataset != self.dataset.name {
+            return Err(ComparisonError::InvalidReport);
+        }
+        for run in &self.report.runs {
+            if run.cases.len() != self.dataset.cases.len()
+                || run
+                    .cases
+                    .iter()
+                    .zip(&self.dataset.cases)
+                    .any(|(result, case)| {
+                        let completed = result.trajectory.finish_reason.is_some();
+                        let checks_match = result.checks.len() == case.checks.len()
+                            && result
+                                .checks
+                                .iter()
+                                .zip(&case.checks)
+                                .all(|(actual, expected)| {
+                                    let expected_passed = match expected {
+                                        Check::AnswerEquals(value) => {
+                                            result.trajectory.answer.as_deref().unwrap_or("")
+                                                == value
+                                        }
+                                        Check::AnswerContains(value) => result
+                                            .trajectory
+                                            .answer
+                                            .as_deref()
+                                            .unwrap_or("")
+                                            .contains(value),
+                                        Check::ToolCalls(value) => {
+                                            !result.trajectory.tool_calls_incomplete
+                                                && result
+                                                    .trajectory
+                                                    .events
+                                                    .iter()
+                                                    .filter_map(|event| match event {
+                                                        TrajectoryEvent::ModelResponse {
+                                                            message,
+                                                            ..
+                                                        } => Some(message.tool_calls()),
+                                                        _ => None,
+                                                    })
+                                                    .flatten()
+                                                    .map(|call| &call.name)
+                                                    .eq(value.iter())
+                                        }
+                                        Check::NoToolErrors => {
+                                            result.trajectory.messages.as_ref().is_some_and(
+                                                |messages| {
+                                                    !messages.iter().any(|message| {
+                                                        matches!(
+                                                            message,
+                                                            Message::Tool { is_error: true, .. }
+                                                        )
+                                                    })
+                                                },
+                                            )
+                                        }
+                                    };
+                                    &actual.check == expected && actual.passed == expected_passed
+                                });
+                        let judge_matches = result.judge.is_some() == case.rubric.is_some();
+                        let has_failure = result.trajectory.execution_error.is_some()
+                            || result
+                                .trajectory
+                                .finish_reason
+                                .as_ref()
+                                .is_some_and(|reason| *reason != FinishReason::EndTurn)
+                            || result.checks.iter().any(|check| !check.passed)
+                            || result.judge.as_ref().is_some_and(|judge| {
+                                !matches!(judge, JudgeResult::Verdict { pass: true, .. })
+                            });
+                        let failure_count =
+                            usize::from(result.trajectory.execution_error.is_some())
+                                + result.checks.iter().filter(|check| !check.passed).count()
+                                + usize::from(result.judge.as_ref().is_some_and(|judge| {
+                                    !matches!(judge, JudgeResult::Verdict { pass: true, .. })
+                                }));
+                        let has_repair = result.trajectory.events.iter().any(|event| {
+                            matches!(
+                                event,
+                                TrajectoryEvent::InvalidToolCall { .. }
+                                    | TrajectoryEvent::ToolRepair { .. }
+                            )
+                        });
+                        result.name != case.name
+                            || result.trajectory.task != case.task
+                            || (completed && (!checks_match || !judge_matches))
+                            || (completed
+                                && (result.trajectory.messages.is_none()
+                                    || result.trajectory.usage.is_none()))
+                            || (completed
+                                && (result.trajectory.execution_error.is_some()
+                                    != (result.trajectory.finish_reason
+                                        != Some(FinishReason::EndTurn))))
+                            || (!completed
+                                && (result.trajectory.execution_error.is_none()
+                                    || result.trajectory.answer.is_some()
+                                    || result.trajectory.messages.is_some()
+                                    || result.trajectory.usage.is_some()
+                                    || !result.checks.is_empty()
+                                    || result.judge.is_some()))
+                            || (has_failure == result.failures.is_empty())
+                            || result.failures.len() != failure_count
+                            || (has_repair && !result.trajectory.tool_calls_incomplete)
+                    })
+            {
+                return Err(ComparisonError::InvalidReport);
+            }
+        }
+        Ok(())
+    }
+
+    /// Compare a baseline with a candidate. Dataset definitions must be identical and
+    /// both snapshots must have complete, nonempty reports. Repeat counts may differ.
+    /// This does not verify model, judge, tool, or environment configuration.
+    pub fn compare(&self, candidate: &Self) -> Result<Comparison, ComparisonError> {
+        if self.dataset != candidate.dataset {
+            return Err(ComparisonError::DatasetMismatch);
+        }
+        self.validate()?;
+        candidate.validate()?;
+        let counts = |snapshot: &Self| {
+            let mut passes = vec![0usize; snapshot.dataset.cases.len()];
+            for run in &snapshot.report.runs {
+                for (passed, case) in passes.iter_mut().zip(&run.cases) {
+                    *passed += usize::from(case.failures.is_empty());
+                }
+            }
+            passes
+        };
+        let baseline = counts(self);
+        let candidate_counts = counts(candidate);
+        let baseline_total = self.report.runs.len();
+        let candidate_total = candidate.report.runs.len();
+        let rate =
+            |baseline_passed, candidate_passed, baseline_total, candidate_total| RateComparison {
+                baseline_passed,
+                baseline_total,
+                candidate_passed,
+                candidate_total,
+            };
+        Ok(Comparison {
+            overall: rate(
+                baseline.iter().sum(),
+                candidate_counts.iter().sum(),
+                baseline_total * baseline.len(),
+                candidate_total * candidate_counts.len(),
+            ),
+            cases: self
+                .dataset
+                .cases
+                .iter()
+                .enumerate()
+                .map(|(index, case)| CaseComparison {
+                    index,
+                    name: case.name.clone(),
+                    rate: rate(
+                        baseline[index],
+                        candidate_counts[index],
+                        baseline_total,
+                        candidate_total,
+                    ),
+                })
+                .collect(),
+        })
     }
 }
 

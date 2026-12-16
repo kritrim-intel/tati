@@ -94,7 +94,7 @@ the internals guides, and `AGENTS.md` holds the repository rules.
 | [agent-tools](references/agent-tools.md) | `sleep`, `stop`, `handoff_to_user`, `notebook`, `SubagentTool`, `mcp_router` (feature `tools`) |
 | [web-tools](references/web-tools.md) | `web_fetch` and `http_request` (feature `web`) |
 | [mcp](references/mcp.md) | Use MCP servers: `McpClient`, `mcp.json` (feature `mcp`) |
-| [evaluation](references/evaluation.md) | Run datasets repeatedly and re-evaluate saved trajectories (feature `eval`) |
+| [evaluation](references/evaluation.md) | Run datasets, compare snapshots and re-evaluate trajectories (feature `eval`) |
 | [observability](references/observability.md) | Time model calls, summarize runs, emit `tracing` spans (feature `tracing`) |
 
 ## Maintenance

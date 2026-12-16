@@ -890,3 +890,5 @@ A sequential suite runs named cases with fresh contexts. Deterministic checks co
 Named deterministic checks and model rubrics can also evaluate a saved trajectory independently of execution. Each criterion produces its own verdict or error; callers separately consider execution errors. Partial evidence is available to judges, while checks requiring missing evidence return an error.
 
 Serializable named datasets hold suite cases. Repeated evaluation runs them sequentially with a fresh context per case and retains a detailed report per repeat. Reports expose overall attempt and positional per-case pass rates, while callers own persistence and state isolation of models and tools.
+
+Evaluation snapshots pair a repeated report with its full dataset definition. Comparison checks definitions and report consistency before computing overall and positional case pass counts and directions; callers remain responsible for model, judge, tool and environment provenance. Legacy repeated reports lack the definition and cannot independently establish comparability.

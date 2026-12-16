@@ -758,3 +758,220 @@ async fn repeated_runs_continue_after_model_and_judge_errors() {
     assert_eq!(report.pass_rate(), Some(1.0 / 3.0));
     assert_eq!(report.case_pass_rate(0), Some(1.0 / 3.0));
 }
+
+#[tokio::test]
+async fn compares_saved_snapshots_and_rejects_mismatches() {
+    use std::num::NonZeroUsize;
+    use tati::eval::{ChangeDirection, Comparison, ComparisonError, Dataset, EvaluationSnapshot};
+    let mut dataset = Dataset {
+        name: "dataset".into(),
+        cases: vec![
+            case(
+                "duplicate",
+                vec![Check::AnswerEquals("yes".into())],
+                Some("correct"),
+            ),
+            case("duplicate", vec![Check::AnswerEquals("yes".into())], None),
+        ],
+    };
+    dataset.cases[1].task = "another task".into();
+    let agent = Agent::builder(
+        "test",
+        Arc::new(MockModel::new([
+            Turn::text("yes"),
+            Turn::text("no"),
+            Turn::text("yes"),
+            Turn::text("yes"),
+            Turn::text("no"),
+            Turn::text("yes"),
+        ])),
+    )
+    .instructions("Answer.")
+    .build()
+    .unwrap();
+    let judge = Arc::new(MockModel::new([
+        Turn::text(r#"{"pass":true,"reason":"ok"}"#),
+        Turn::text(r#"{"pass":true,"reason":"ok"}"#),
+        Turn::text(r#"{"pass":true,"reason":"ok"}"#),
+    ]));
+    let baseline = dataset
+        .run_snapshot(&agent, Some(judge.clone()), NonZeroUsize::new(1).unwrap())
+        .await;
+    let candidate = dataset
+        .run_snapshot(&agent, Some(judge), NonZeroUsize::new(2).unwrap())
+        .await;
+    let saved: EvaluationSnapshot =
+        serde_json::from_str(&serde_json::to_string(&candidate).unwrap()).unwrap();
+    assert_eq!(saved, candidate);
+    let comparison = baseline.compare(&saved).unwrap();
+    assert_eq!(
+        comparison.overall.direction(),
+        Some(ChangeDirection::Improved)
+    );
+    assert_eq!(
+        comparison.cases[0].rate.direction(),
+        Some(ChangeDirection::Regressed)
+    );
+    assert_eq!(comparison.cases[0].rate.delta(), Some(-0.5));
+    assert_eq!(
+        (
+            comparison.overall.baseline_passed,
+            comparison.overall.baseline_total
+        ),
+        (1, 2)
+    );
+    assert_eq!(
+        (
+            comparison.overall.candidate_passed,
+            comparison.overall.candidate_total
+        ),
+        (3, 4)
+    );
+    assert_eq!(comparison.cases[1].rate.delta(), Some(1.0));
+    assert_eq!(
+        comparison.cases[1].rate.direction(),
+        Some(ChangeDirection::Improved)
+    );
+    assert_eq!(comparison.cases[1].index, 1);
+    assert_eq!(
+        serde_json::from_str::<Comparison>(&serde_json::to_string(&comparison).unwrap()).unwrap(),
+        comparison
+    );
+    let mut altered = saved.clone();
+    altered.dataset.cases[0].rubric = Some("different rubric".into());
+    assert_eq!(
+        baseline.compare(&altered),
+        Err(ComparisonError::DatasetMismatch)
+    );
+    altered = saved.clone();
+    altered.dataset.cases[0].checks = vec![];
+    assert_eq!(
+        baseline.compare(&altered),
+        Err(ComparisonError::DatasetMismatch)
+    );
+    altered = saved.clone();
+    altered.report.runs[1].cases[0].trajectory.task = "changed".into();
+    assert_eq!(
+        baseline.compare(&altered),
+        Err(ComparisonError::InvalidReport)
+    );
+    altered = saved.clone();
+    altered.report.runs[0].cases.pop();
+    assert_eq!(
+        baseline.compare(&altered),
+        Err(ComparisonError::InvalidReport)
+    );
+    altered = saved.clone();
+    altered.report.runs[1].cases[0].failures.clear();
+    assert_eq!(
+        baseline.compare(&altered),
+        Err(ComparisonError::InvalidReport)
+    );
+    altered = saved.clone();
+    altered.report.runs[0].cases[0].checks.clear();
+    assert_eq!(
+        baseline.compare(&altered),
+        Err(ComparisonError::InvalidReport)
+    );
+    altered = saved.clone();
+    altered.report.runs[0].cases[0].judge = None;
+    assert_eq!(
+        baseline.compare(&altered),
+        Err(ComparisonError::InvalidReport)
+    );
+    altered = saved.clone();
+    altered.report.runs[1].cases[0].checks[0].passed = true;
+    altered.report.runs[1].cases[0].failures.clear();
+    assert_eq!(
+        baseline.compare(&altered),
+        Err(ComparisonError::InvalidReport)
+    );
+    altered = saved.clone();
+    altered.report.runs[0].cases[0]
+        .failures
+        .push("stale".into());
+    assert_eq!(
+        baseline.compare(&altered),
+        Err(ComparisonError::InvalidReport)
+    );
+    altered = saved.clone();
+    altered.report.runs[0].cases[0].trajectory.messages = None;
+    assert_eq!(
+        baseline.compare(&altered),
+        Err(ComparisonError::InvalidReport)
+    );
+    altered = saved.clone();
+    altered.report.runs[0].cases[0].trajectory.events.push(
+        tati::eval::TrajectoryEvent::ToolRepair {
+            iteration: 1,
+            problem: "bad".into(),
+        },
+    );
+    assert_eq!(
+        baseline.compare(&altered),
+        Err(ComparisonError::InvalidReport)
+    );
+    altered = saved.clone();
+    altered.report.runs[1].cases[0].judge =
+        Some(tati::eval::JudgeResult::Error("bad judge".into()));
+    assert_eq!(
+        baseline.compare(&altered),
+        Err(ComparisonError::InvalidReport)
+    );
+    altered = saved;
+    altered.report.runs.clear();
+    assert_eq!(baseline.compare(&altered), Err(ComparisonError::Empty));
+}
+
+#[test]
+fn rate_comparison_handles_zero_counts() {
+    use tati::eval::RateComparison;
+    let rate = RateComparison {
+        baseline_passed: 0,
+        baseline_total: 0,
+        candidate_passed: 1,
+        candidate_total: 1,
+    };
+    assert_eq!(rate.baseline_rate(), None);
+    assert_eq!(rate.delta(), None);
+    assert_eq!(rate.direction(), None);
+}
+
+#[tokio::test]
+async fn comparison_accepts_partial_run_failure() {
+    use std::num::NonZeroUsize;
+    use tati::eval::{ChangeDirection, Dataset};
+    use tati::runtime::{Hook, HookError, HookEvent, HookKind, HookOutcome};
+    struct Fail;
+    #[async_trait::async_trait]
+    impl Hook for Fail {
+        async fn on_event(&self, event: &HookEvent) -> Result<HookOutcome, HookError> {
+            if matches!(event.kind, HookKind::BeforeModelCall { .. }) {
+                return Err(HookError::new("stopped"));
+            }
+            Ok(HookOutcome::Continue)
+        }
+    }
+    let agent = Agent::builder("test", Arc::new(MockModel::new([])))
+        .instructions("Answer.")
+        .hook(Fail)
+        .build()
+        .unwrap();
+    let dataset = Dataset {
+        name: "partial".into(),
+        cases: vec![case("test", vec![Check::NoToolErrors], Some("rubric"))],
+    };
+    let snapshot = dataset
+        .run_snapshot(&agent, None, NonZeroUsize::new(1).unwrap())
+        .await;
+    assert!(
+        snapshot.report.runs[0].cases[0]
+            .trajectory
+            .execution_error
+            .is_some()
+    );
+    assert_eq!(
+        snapshot.compare(&snapshot).unwrap().overall.direction(),
+        Some(ChangeDirection::Unchanged)
+    );
+}
