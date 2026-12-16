@@ -129,3 +129,7 @@ required-features = ["skills"]
 [[example]]
 name = "eval"
 required-features = ["eval"]
+
+[[example]]
+name = "support_eval"
+required-features = ["eval"]
