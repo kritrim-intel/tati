@@ -1,6 +1,8 @@
 # TaTi
 
-<img src="assets/tati-logo.png" alt="TaTi logo" width="200">
+<p align="center">
+  <img src="assets/tati-logo.png" alt="TaTi logo" width="500">
+</p>
 
 TaTi is a lightweight, local-first Rust library for building AI agents with models,
 tools, memory, and context management.
