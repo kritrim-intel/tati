@@ -1,5 +1,7 @@
 # tati (তাঁতি)
 
+<img src="assets/tati-logo.png" alt="Tati logo" width="200">
+
 *Tati* is the Bengali word for a weaver. The library weaves **models**, **tools**,
 **agents** and **workflows** together into intelligent systems.
 

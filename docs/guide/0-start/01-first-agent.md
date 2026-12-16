@@ -9,7 +9,7 @@ Tati is not on crates.io yet. Depend on it from the repository, or from a checko
 
 ```toml
 [dependencies]
-tati = { git = "https://gitlab.com/kritrim-intelligence/core-libs/tati.git" }
+tati = { git = "https://github.com/kritrim-intel/tati.git" }
 # or, from a checkout:
 # tati = { path = "../tati" }
 ```
