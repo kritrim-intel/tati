@@ -1,31 +1,24 @@
-# tati (তাঁতি)
+# TaTi
 
-<img src="assets/tati-logo.png" alt="Tati logo" width="200">
+<img src="assets/tati-logo.png" alt="TaTi logo" width="200">
 
-*Tati* is the Bengali word for a weaver. The library weaves **models**, **tools**,
-**agents** and **workflows** together into intelligent systems.
+TaTi is a lightweight, local-first Rust library for building AI agents with models,
+tools, memory, and context management.
 
-A lightweight, local-first, modular, developer-friendly AI agent library in Rust.
-
-## Layers
-
-```text
-workflow  ->  agent  ->  tool  ->  model  ->  message
-```
+## Core components
 
 | Module | Purpose |
 | --- | --- |
-| `message` | `Message`, `ToolCall`, `Usage`, shared by every layer |
+| `message` | `Message`, `ToolCall`, and `Usage`, shared across the library |
 | `error` | `Error` and `ModelError` with an HTTP error classifier |
 | `model` | Async `ChatModel` trait, request/response types, stream events |
 | `tool` | `Tool` trait and `ToolSet` |
 | `agent` | `Agent` and its builder: the tool loop, `run` and `run_stream` |
 | `runtime` | `Context`, `AgentEvent`, `AgentResponse`, cancellation |
-| `workflow` | `Step`, `AgentStep` and a sequential `Workflow` with validated JSON handoffs |
 
 ## Target models
 
-Tati targets small local models: **Qwen3.5 4B and 9B** on Ollama or llama.cpp, with a
+TaTi targets small local models: **Qwen3.5 4B and 9B** on Ollama or llama.cpp, with a
 **32k minimum context window**. Context management is opt-in: the floor applies to agents that
 configure a policy, and `.context_policy(ContextPolicy::default())` is the small-model setup
 (`ContextBudget` refuses a smaller window). See
@@ -36,7 +29,7 @@ configure a policy, and `.context_policy(ContextPolicy::default())` is the small
 
 The first crates.io release is in preparation. Implemented so far: core types, the OpenAI-compatible client for Ollama and
 llama.cpp, tools, the agent loop, retry, constrained output, context management, hooks,
-approval and resume, sessions, memory (in RAM or in a file), agents as tools, delegation, workflows, and optional
+approval and resume, sessions, memory (in RAM or in a file), agents as tools, delegation, and optional
 sandboxed tools and an MCP client. Configuration comes later. The guides cover each topic.
 
 ## Documentation
