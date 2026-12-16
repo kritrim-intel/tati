@@ -2,7 +2,7 @@
 use std::sync::Arc;
 use tati::{
     agent::Agent,
-    eval::{Case, Check, Suite},
+    eval::{Case, Check, Criterion, CriterionKind, Suite, Trajectory, evaluate_trajectory},
     testing::{MockModel, Turn},
 };
 
@@ -27,5 +27,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let report = suite.run_detailed(&agent).await;
     println!("{}", serde_json::to_string_pretty(&report)?);
     println!("pass rate: {:?}", report.pass_rate());
+    let saved = serde_json::to_string(&report.cases[0].trajectory)?;
+    let trajectory: Trajectory = serde_json::from_str(&saved)?;
+    let criteria = [Criterion {
+        name: "answer mentions Paris".into(),
+        kind: CriterionKind::Check(Check::AnswerContains("Paris".into())),
+    }];
+    let results = evaluate_trajectory(&trajectory, &criteria, None).await;
+    println!("re-evaluation: {}", serde_json::to_string_pretty(&results)?);
     Ok(())
 }

@@ -259,6 +259,19 @@ async fn hook_failure_keeps_prior_model_and_tool_evidence() {
             .iter()
             .any(|e| matches!(e, tati::eval::TrajectoryEvent::ToolResult { .. }))
     );
+    let results = tati::eval::evaluate_trajectory(
+        trajectory,
+        &[tati::eval::Criterion {
+            name: "tool errors".into(),
+            kind: tati::eval::CriterionKind::Check(Check::NoToolErrors),
+        }],
+        None,
+    )
+    .await;
+    assert!(matches!(
+        results[0].outcome,
+        tati::eval::JudgeResult::Verdict { pass: false, .. }
+    ));
 }
 
 #[tokio::test]
@@ -416,4 +429,169 @@ async fn model_error_is_preserved_when_run_end_hook_fails() {
             .contains("hook failed")
     );
     assert!(trajectory.events.iter().any(|e| matches!(e, tati::eval::TrajectoryEvent::ModelError(message) if message.contains("network down"))));
+}
+
+#[tokio::test]
+async fn saved_trajectory_supports_multiple_reusable_criteria() {
+    use tati::eval::{Criterion, CriterionKind, JudgeResult, Trajectory, evaluate_trajectory};
+    let agent = Agent::builder("test", Arc::new(MockModel::new([Turn::text("Paris")])))
+        .instructions("Answer.")
+        .build()
+        .unwrap();
+    let report = Suite {
+        cases: vec![case("test", vec![], None)],
+        judge: None,
+    }
+    .run_detailed(&agent)
+    .await;
+    let trajectory: Trajectory =
+        serde_json::from_str(&serde_json::to_string(&report.cases[0].trajectory).unwrap()).unwrap();
+    let criteria = vec![
+        Criterion {
+            name: "answer".into(),
+            kind: CriterionKind::Check(Check::AnswerEquals("Paris".into())),
+        },
+        Criterion {
+            name: "tools".into(),
+            kind: CriterionKind::Check(Check::ToolCalls(vec![])),
+        },
+        Criterion {
+            name: "quality".into(),
+            kind: CriterionKind::Rubric("correct?".into()),
+        },
+        Criterion {
+            name: "style".into(),
+            kind: CriterionKind::Rubric("concise?".into()),
+        },
+    ];
+    let judge = MockModel::new([
+        Turn::text(r#"{"pass":true,"reason":"correct"}"#),
+        Turn::text(r#"{"pass":false,"reason":"verbose"}"#),
+    ]);
+    let results = evaluate_trajectory(&trajectory, &criteria, Some(&judge)).await;
+    assert!(matches!(
+        &results[0].outcome,
+        JudgeResult::Verdict { pass: true, .. }
+    ));
+    assert!(matches!(
+        &results[1].outcome,
+        JudgeResult::Verdict { pass: true, .. }
+    ));
+    assert!(
+        matches!(&results[2].outcome, JudgeResult::Verdict { pass: true, reason } if reason == "correct")
+    );
+    assert!(
+        matches!(&results[3].outcome, JudgeResult::Verdict { pass: false, reason } if reason == "verbose")
+    );
+    assert_eq!(results[3].name, "style");
+    assert_eq!(
+        serde_json::from_str::<Vec<tati::eval::CriterionResult>>(
+            &serde_json::to_string(&results).unwrap()
+        )
+        .unwrap(),
+        results
+    );
+}
+
+#[tokio::test]
+async fn partial_evidence_and_judge_errors_are_explicit() {
+    use tati::eval::{Criterion, CriterionKind, JudgeResult, Trajectory, evaluate_trajectory};
+    let criteria = vec![
+        Criterion {
+            name: "answer".into(),
+            kind: CriterionKind::Check(Check::AnswerContains("x".into())),
+        },
+        Criterion {
+            name: "tools".into(),
+            kind: CriterionKind::Check(Check::ToolCalls(vec![])),
+        },
+        Criterion {
+            name: "tool errors".into(),
+            kind: CriterionKind::Check(Check::NoToolErrors),
+        },
+        Criterion {
+            name: "rubric".into(),
+            kind: CriterionKind::Rubric("quality".into()),
+        },
+    ];
+    let trajectory = Trajectory::default();
+    let results = evaluate_trajectory(&trajectory, &criteria, None).await;
+    assert!(
+        results
+            .iter()
+            .all(|result| matches!(result.outcome, JudgeResult::Error(_)))
+    );
+    let judge = MockModel::new([
+        Turn::text(r#"{"pass":true,"pass":false,"reason":"x"}"#),
+        Turn::text(r#"{"pass":true,"reason":"ok"}"#),
+    ]);
+    let result = evaluate_trajectory(
+        &trajectory,
+        &[
+            criteria[3].clone(),
+            Criterion {
+                name: "next".into(),
+                kind: CriterionKind::Rubric("quality".into()),
+            },
+        ],
+        Some(&judge),
+    )
+    .await;
+    assert!(
+        matches!(&result[0].outcome, JudgeResult::Error(error) if error.contains("invalid judge response"))
+    );
+    assert_eq!(result[1].name, "next");
+    assert!(
+        matches!(&result[1].outcome, JudgeResult::Verdict { pass: true, reason } if reason == "ok")
+    );
+}
+
+#[tokio::test]
+async fn recheck_tool_order_and_repair() {
+    use tati::eval::{Criterion, CriterionKind, JudgeResult, evaluate_trajectory};
+    let model = Arc::new(MockModel::new([
+        Turn::tool_calls(vec![
+            ToolCall::new("1", "first", serde_json::json!({})),
+            ToolCall::new("2", "second", serde_json::json!({})),
+        ]),
+        Turn::text("done"),
+    ]));
+    let agent = Agent::builder("test", model)
+        .instructions("Answer.")
+        .build()
+        .unwrap();
+    let report = Suite {
+        cases: vec![case("test", vec![], None)],
+        judge: None,
+    }
+    .run_detailed(&agent)
+    .await;
+    let mut trajectory = report.cases[0].trajectory.clone();
+    let criterion = |names: Vec<&str>| Criterion {
+        name: "order".into(),
+        kind: CriterionKind::Check(Check::ToolCalls(
+            names.into_iter().map(str::to_owned).collect(),
+        )),
+    };
+    let results = evaluate_trajectory(
+        &trajectory,
+        &[
+            criterion(vec!["first", "second"]),
+            criterion(vec!["second", "first"]),
+        ],
+        None,
+    )
+    .await;
+    assert!(matches!(
+        results[0].outcome,
+        JudgeResult::Verdict { pass: true, .. }
+    ));
+    assert!(matches!(
+        results[1].outcome,
+        JudgeResult::Verdict { pass: false, .. }
+    ));
+    trajectory.tool_calls_incomplete = true;
+    let results =
+        evaluate_trajectory(&trajectory, &[criterion(vec!["first", "second"])], None).await;
+    assert!(matches!(results[0].outcome, JudgeResult::Error(_)));
 }

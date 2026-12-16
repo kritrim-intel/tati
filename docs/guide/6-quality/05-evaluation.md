@@ -26,3 +26,14 @@ The captured events are a subset of runtime events and exclude tool progress and
 `DetailedReport` serializes with `serde_json`, so callers can save or transport it. The library does
 not write files. Reports may contain sensitive prompts, model output and tool data. Handle
 stored reports accordingly. Stateful models and tools may retain state across cases.
+
+## Re-evaluate saved trajectories
+
+`evaluate_trajectory` accepts a saved `Trajectory`, a slice of named `Criterion` values,
+and an optional judge. Use `CriterionKind::Check` for deterministic checks and
+`CriterionKind::Rubric` for independent model verdicts. Results preserve criterion order,
+names, verdicts and reasons. Missing evidence or a missing or invalid judge produces an
+error for that criterion; other criteria still run. Rubrics can examine partial trajectories,
+and the judge receives the entire trajectory, including sensitive data. Evaluation verdicts
+do not erase `execution_error`: inspect it separately when deciding whether a run succeeded.
+See the runnable example for saving and re-evaluating a trajectory.
