@@ -83,3 +83,19 @@ performs that check. See `examples/eval.rs` for a save, load and comparison.
 Snapshot files include task, conversation and tool data. Choose a directory with appropriate
 access controls and retention for that data. The store assumes its directory is not modified
 by untrusted processes while operations are in progress.
+
+## Pluggable storage and SQLite
+
+`EvalSnapshotStore` is an object-safe async trait with `save`, `load` and `list` methods.
+Pass `&dyn EvalSnapshotStore` to code that should work with a file store, SQLite or your own
+backend. Implementations use the same name rules, sorted listing, missing-name error and
+atomic replacement contract. Use `SnapshotStoreError::Io` for backend-specific errors.
+The existing `SnapshotStore` implements the trait and retains its inherent methods.
+
+Enable `eval-sqlite` to use `SqliteSnapshotStore::open(path).await`; it also enables `eval`.
+Import `EvalSnapshotStore` to call the trait methods. The store uses a file-backed SQLite
+database, opens a connection per operation and stores complete snapshots as JSON blobs.
+Writes replace a name in a SQLite transaction. The database parent must exist, and
+SQLite URIs and `:memory:` are unsupported. SQLite database errors are returned as I/O errors. Protect
+the database and its directory because snapshots may contain sensitive trajectory data.
+Run [the evaluation example](../../../examples/eval.rs) with `cargo run --features eval-sqlite --example eval` to see both backends.

@@ -20,6 +20,7 @@ members = ["tati-macros"]
 [features]
 default = []
 eval = []
+eval-sqlite = ["eval", "dep:rusqlite"]
 # Spans and events through `tracing`. See docs/guide/6-quality/04-observability.md.
 tracing = ["dep:tracing"]
 # Check every JSON Schema keyword in tool arguments. See docs/guide/1-tools/01-tools.md.
@@ -106,6 +107,7 @@ opentelemetry-otlp = { version = "0.33.1", default-features = false, features = 
 opentelemetry_sdk = { version = "0.33.1", optional = true }
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
 rmcp = { version = "3.12.1", default-features = false, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest", "elicitation"], optional = true }
+rusqlite = { version = "0.44.0", features = ["bundled"], optional = true }
 schemars = "1.2.3"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"

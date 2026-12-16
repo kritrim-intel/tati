@@ -3,8 +3,8 @@ use std::{num::NonZeroUsize, sync::Arc};
 use tati::{
     agent::Agent,
     eval::{
-        Case, Check, Criterion, CriterionKind, Dataset, SnapshotStore, Trajectory,
-        evaluate_trajectory,
+        Case, Check, Criterion, CriterionKind, Dataset, EvalSnapshotStore, SnapshotStore,
+        Trajectory, evaluate_trajectory,
     },
     testing::{MockModel, Turn},
 };
@@ -61,9 +61,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir(&directory)?;
     let directory = TempDirectory(directory);
     let store = SnapshotStore::new(&directory.0);
+    let store: &dyn EvalSnapshotStore = &store;
     store.save("baseline", &baseline).await?;
     store.save("candidate", &candidate).await?;
     println!("saved snapshots: {:?}", store.list().await?);
+    #[cfg(feature = "eval-sqlite")]
+    {
+        let sqlite =
+            tati::eval::SqliteSnapshotStore::open(directory.0.join("history.sqlite")).await?;
+        let backend: &dyn EvalSnapshotStore = &sqlite;
+        backend.save("baseline", &baseline).await?;
+        println!("SQLite snapshots: {:?}", backend.list().await?);
+    }
     let comparison = store
         .load("baseline")
         .await?

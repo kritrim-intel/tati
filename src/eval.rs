@@ -4,7 +4,11 @@
 //! contain sensitive task data and tool output. Use a model you trust with that data.
 
 mod history;
-pub use history::{SnapshotStore, SnapshotStoreError};
+pub use history::{EvalSnapshotStore, SnapshotStore, SnapshotStoreError};
+#[cfg(feature = "eval-sqlite")]
+mod sqlite;
+#[cfg(feature = "eval-sqlite")]
+pub use sqlite::SqliteSnapshotStore;
 
 use std::{num::NonZeroUsize, sync::Arc};
 

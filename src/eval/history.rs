@@ -10,7 +10,7 @@ use super::EvaluationSnapshot;
 
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
-/// Errors from a local evaluation snapshot store.
+/// Errors from evaluation snapshot storage.
 #[derive(Debug, thiserror::Error)]
 pub enum SnapshotStoreError {
     /// A name must contain only ASCII letters, digits, hyphens, or underscores.
@@ -25,7 +25,7 @@ pub enum SnapshotStoreError {
     /// The stored file is not a valid snapshot.
     #[error("invalid snapshot data: {0}")]
     Corrupt(#[source] serde_json::Error),
-    /// The filesystem operation failed.
+    /// An I/O or backend operation failed.
     #[error("snapshot storage I/O error: {0}")]
     Io(#[from] std::io::Error),
     /// A storage worker failed.
@@ -42,7 +42,16 @@ pub struct SnapshotStore {
     directory: PathBuf,
 }
 
-fn valid_name(name: &str) -> bool {
+pub(super) fn encode_snapshot(
+    snapshot: &EvaluationSnapshot,
+) -> Result<Vec<u8>, SnapshotStoreError> {
+    let data = serde_json::to_vec(snapshot).map_err(SnapshotStoreError::Corrupt)?;
+    let _: EvaluationSnapshot =
+        serde_json::from_slice(&data).map_err(SnapshotStoreError::Corrupt)?;
+    Ok(data)
+}
+
+pub(super) fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 128
         && name
@@ -75,9 +84,7 @@ impl SnapshotStore {
         let snapshot = snapshot.clone();
         let name = name.to_owned();
         tokio::task::spawn_blocking(move || {
-            let data = serde_json::to_vec(&snapshot).map_err(SnapshotStoreError::Corrupt)?;
-            let _: EvaluationSnapshot =
-                serde_json::from_slice(&data).map_err(SnapshotStoreError::Corrupt)?;
+            let data = encode_snapshot(&snapshot)?;
             let dir = path
                 .parent()
                 .ok_or_else(|| std::io::Error::other("missing parent directory"))?;
@@ -173,5 +180,40 @@ impl SnapshotStore {
             Ok(names)
         })
         .await?
+    }
+}
+
+/// Pluggable storage for named snapshots. Implementations replace an existing name
+/// atomically, return `NotFound` for missing names, and list names sorted ascending.
+/// Names contain 1–128 ASCII letters, digits, underscores or hyphens.
+/// Implementations must reject snapshots they cannot later decode before replacing data.
+#[async_trait::async_trait]
+pub trait EvalSnapshotStore: Send + Sync {
+    /// Save a snapshot, replacing the same name atomically.
+    async fn save(
+        &self,
+        name: &str,
+        snapshot: &EvaluationSnapshot,
+    ) -> Result<(), SnapshotStoreError>;
+    /// Load a snapshot by name without validating report consistency.
+    async fn load(&self, name: &str) -> Result<EvaluationSnapshot, SnapshotStoreError>;
+    /// List saved names in ascending order.
+    async fn list(&self) -> Result<Vec<String>, SnapshotStoreError>;
+}
+
+#[async_trait::async_trait]
+impl EvalSnapshotStore for SnapshotStore {
+    async fn save(
+        &self,
+        name: &str,
+        snapshot: &EvaluationSnapshot,
+    ) -> Result<(), SnapshotStoreError> {
+        SnapshotStore::save(self, name, snapshot).await
+    }
+    async fn load(&self, name: &str) -> Result<EvaluationSnapshot, SnapshotStoreError> {
+        SnapshotStore::load(self, name).await
+    }
+    async fn list(&self) -> Result<Vec<String>, SnapshotStoreError> {
+        SnapshotStore::list(self).await
     }
 }

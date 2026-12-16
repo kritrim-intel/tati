@@ -1097,3 +1097,176 @@ async fn snapshot_store_round_trip_listing_and_errors() {
     ));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[tokio::test]
+async fn custom_snapshot_store_can_be_injected() {
+    use tati::eval::{EvalSnapshotStore, EvaluationSnapshot, SnapshotStoreError};
+    struct Custom(std::sync::Mutex<std::collections::BTreeMap<String, EvaluationSnapshot>>);
+    fn validate(name: &str) -> Result<(), SnapshotStoreError> {
+        if name.is_empty()
+            || name.len() > 128
+            || !name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+        {
+            return Err(SnapshotStoreError::InvalidName(name.to_owned()));
+        }
+        Ok(())
+    }
+    #[async_trait::async_trait]
+    impl EvalSnapshotStore for Custom {
+        async fn save(
+            &self,
+            name: &str,
+            value: &EvaluationSnapshot,
+        ) -> Result<(), SnapshotStoreError> {
+            validate(name)?;
+            let encoded = serde_json::to_vec(value).map_err(SnapshotStoreError::Corrupt)?;
+            let _: EvaluationSnapshot =
+                serde_json::from_slice(&encoded).map_err(SnapshotStoreError::Corrupt)?;
+            self.0
+                .lock()
+                .unwrap()
+                .insert(name.to_owned(), value.clone());
+            Ok(())
+        }
+        async fn load(&self, name: &str) -> Result<EvaluationSnapshot, SnapshotStoreError> {
+            validate(name)?;
+            self.0
+                .lock()
+                .unwrap()
+                .get(name)
+                .cloned()
+                .ok_or_else(|| SnapshotStoreError::NotFound(name.to_owned()))
+        }
+        async fn list(&self) -> Result<Vec<String>, SnapshotStoreError> {
+            Ok(self.0.lock().unwrap().keys().cloned().collect())
+        }
+    }
+    let custom = Custom(Default::default());
+    let store: &dyn EvalSnapshotStore = &custom;
+    assert!(matches!(
+        store.load("missing").await,
+        Err(SnapshotStoreError::NotFound(_))
+    ));
+    assert!(store.list().await.unwrap().is_empty());
+    let value = EvaluationSnapshot {
+        dataset: tati::eval::Dataset {
+            name: "custom".into(),
+            cases: vec![],
+        },
+        report: tati::eval::RepeatedReport {
+            dataset: "custom".into(),
+            runs: vec![],
+        },
+    };
+    store.save("example", &value).await.unwrap();
+    assert_eq!(store.load("example").await.unwrap(), value);
+}
+
+#[cfg(feature = "eval-sqlite")]
+#[tokio::test]
+async fn sqlite_snapshot_store_persists_through_trait() {
+    use std::{
+        num::NonZeroUsize,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+    use tati::eval::{
+        Dataset, EvalSnapshotStore, SnapshotStore, SnapshotStoreError, SqliteSnapshotStore,
+    };
+    let dir = std::env::temp_dir().join(format!(
+        "tati-sqlite-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("history.sqlite");
+    let db = SqliteSnapshotStore::open(&path).await.unwrap();
+    let file = SnapshotStore::new(dir.join("files"));
+    let agent = Agent::builder("test", Arc::new(MockModel::new([Turn::text("answer")])))
+        .instructions("Answer.")
+        .build()
+        .unwrap();
+    let dataset = Dataset {
+        name: "dataset".into(),
+        cases: vec![case(
+            "test",
+            vec![Check::AnswerEquals("answer".into())],
+            None,
+        )],
+    };
+    let snapshot = dataset
+        .run_snapshot(&agent, None, NonZeroUsize::new(1).unwrap())
+        .await;
+    for store in [
+        &file as &dyn EvalSnapshotStore,
+        &db as &dyn EvalSnapshotStore,
+    ] {
+        assert!(matches!(
+            store.load("missing").await,
+            Err(SnapshotStoreError::NotFound(_))
+        ));
+        assert!(matches!(
+            store.save("../bad", &snapshot).await,
+            Err(SnapshotStoreError::InvalidName(_))
+        ));
+        let mut old = snapshot.clone();
+        old.dataset.name = "old".into();
+        store.save("z", &old).await.unwrap();
+        store.save("a", &snapshot).await.unwrap();
+        store.save("z", &snapshot).await.unwrap();
+        assert_eq!(store.list().await.unwrap(), ["a", "z"]);
+        assert_eq!(store.load("z").await.unwrap(), snapshot);
+        let mut deep = serde_json::Value::Null;
+        for _ in 0..140 {
+            deep = serde_json::Value::Array(vec![deep]);
+        }
+        let mut unreadable = snapshot.clone();
+        unreadable.report.runs[0].cases[0].trajectory.events.push(
+            tati::eval::TrajectoryEvent::ToolCall(ToolCall::new("id", "tool", deep)),
+        );
+        assert!(matches!(
+            store.save("z", &unreadable).await,
+            Err(SnapshotStoreError::Corrupt(_))
+        ));
+        assert_eq!(store.load("z").await.unwrap(), snapshot);
+    }
+    let reopened = SqliteSnapshotStore::open(&path).await.unwrap();
+    assert_eq!(reopened.load("a").await.unwrap(), snapshot);
+    assert_eq!(
+        reopened
+            .load("z")
+            .await
+            .unwrap()
+            .compare(&snapshot)
+            .unwrap()
+            .overall
+            .delta(),
+        Some(0.0)
+    );
+    let connection = rusqlite::Connection::open(&path).unwrap();
+    connection.execute_batch("CREATE TRIGGER reject_update AFTER UPDATE ON tati_eval_snapshots BEGIN SELECT RAISE(FAIL, 'reject'); END;").unwrap();
+    let mut changed = snapshot.clone();
+    changed.dataset.name = "changed".into();
+    assert!(matches!(
+        reopened.save("a", &changed).await,
+        Err(SnapshotStoreError::Io(_))
+    ));
+    assert_eq!(reopened.load("a").await.unwrap(), snapshot);
+    drop(connection);
+    std::fs::remove_file(&path).unwrap();
+    assert!(matches!(
+        reopened.load("a").await,
+        Err(SnapshotStoreError::Io(_))
+    ));
+    assert!(SqliteSnapshotStore::open(":memory:").await.is_err());
+    assert!(
+        SqliteSnapshotStore::open("file::memory:?cache=shared")
+            .await
+            .is_err()
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}

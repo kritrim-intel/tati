@@ -859,6 +859,7 @@ Approved dependency set (in `Cargo.toml`):
 | `thiserror` | structured errors |
 | `async-trait` | lets `Tool` and `ChatModel` be used as `dyn` trait objects |
 | `schemars` | derives tool parameter JSON Schema from typed argument structs |
+| `rusqlite` | SQLite evaluation snapshot storage (feature `eval-sqlite` only, bundled SQLite) |
 | `tokio-util` | `CancellationToken` for cancelling runs |
 | `futures-core` | the `Stream` trait for streaming responses and agent events |
 | `base64` | encodes the images and documents `read` returns (feature `tools` only) |
@@ -893,4 +894,4 @@ Serializable named datasets hold suite cases. Repeated evaluation runs them sequ
 
 Evaluation snapshots pair a repeated report with its full dataset definition. Comparison checks definitions and report consistency before computing overall and positional case pass counts and directions; callers remain responsible for model, judge, tool and environment provenance. Legacy repeated reports lack the definition and cannot independently establish comparability.
 
-Evaluation snapshots can be saved, listed and loaded by name with the local `SnapshotStore`. The store uses JSON files and temporary-file replacement; comparison validates loaded reports independently.
+`EvalSnapshotStore` is an object-safe async interface for saving, loading and listing named snapshots. Applications can inject implementations and report backend errors through `SnapshotStoreError::Io`. The existing `SnapshotStore` uses JSON files and temporary-file replacement. Feature `eval-sqlite` adds `SqliteSnapshotStore`, using a file-backed SQLite database and transactional SQL upserts; its blocking database operations run on Tokio blocking workers. Comparison validates loaded reports independently.
