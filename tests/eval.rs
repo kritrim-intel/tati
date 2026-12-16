@@ -47,11 +47,28 @@ async fn evaluates_cases_and_judge_failures_independently() {
         ],
         judge: Some(judge),
     };
-    let report = suite.run(&agent).await;
+    let report = suite.run_detailed(&agent).await;
     assert!(report.cases[0].failures.is_empty());
     assert!(report.cases[1].failures[0].contains("check failed"));
     assert!(report.cases[2].failures[0].contains("invalid judge response"));
     assert_eq!(report.pass_rate(), Some(1.0 / 3.0));
+    let first = &report.cases[0];
+    assert_eq!(first.trajectory.answer.as_deref(), Some("answer"));
+    assert_eq!(first.checks.len(), 3);
+    assert!(first.checks.iter().all(|c| c.passed));
+    assert!(matches!(
+        first.judge,
+        Some(tati::eval::JudgeResult::Verdict { pass: true, .. })
+    ));
+    assert!(matches!(
+        report.cases[2].judge,
+        Some(tati::eval::JudgeResult::Error(_))
+    ));
+    let json = serde_json::to_string(&report).unwrap();
+    assert_eq!(
+        serde_json::from_str::<tati::eval::DetailedReport>(&json).unwrap(),
+        report
+    );
 }
 
 #[tokio::test]
@@ -75,8 +92,22 @@ async fn tool_calls_and_missing_judge_are_reported() {
         )],
         judge: None,
     };
-    let report = suite.run(&agent).await;
+    let report = suite.run_detailed(&agent).await;
     assert_eq!(report.cases[0].failures.len(), 2);
+    assert!(
+        report.cases[0]
+            .trajectory
+            .events
+            .iter()
+            .any(|e| matches!(e, tati::eval::TrajectoryEvent::ToolCall(_)))
+    );
+    assert!(
+        report.cases[0]
+            .trajectory
+            .events
+            .iter()
+            .any(|e| matches!(e, tati::eval::TrajectoryEvent::ToolResult { .. }))
+    );
     assert!(
         report.cases[0]
             .failures
@@ -105,9 +136,14 @@ async fn incomplete_agent_run_never_passes() {
         cases: vec![case("incomplete", vec![], None)],
         judge: None,
     }
-    .run(&agent)
+    .run_detailed(&agent)
     .await;
     assert_eq!(report.pass_rate(), Some(0.0));
+    assert_eq!(
+        report.cases[0].trajectory.finish_reason,
+        Some(FinishReason::MaxTokens)
+    );
+    assert!(report.cases[0].trajectory.execution_error.is_some());
 }
 
 #[tokio::test]
@@ -122,7 +158,7 @@ async fn judge_rejects_positional_json() {
         cases: vec![case("test", vec![], Some("correct"))],
         judge: Some(judge),
     }
-    .run(&agent)
+    .run_detailed(&agent)
     .await;
     assert!(result.cases[0].failures[0].contains("invalid judge response"));
 }
@@ -141,7 +177,243 @@ async fn judge_rejects_duplicate_verdict_fields() {
         cases: vec![case("test", vec![], Some("correct"))],
         judge: Some(judge),
     }
-    .run(&agent)
+    .run_detailed(&agent)
     .await;
     assert!(result.cases[0].failures[0].contains("invalid judge response"));
+}
+
+#[tokio::test]
+async fn failed_model_run_keeps_execution_error_distinct_from_judge() {
+    let model = Arc::new(MockModel::new([Turn::error(
+        tati::error::ModelError::Transport("offline".into()),
+    )]));
+    let agent = Agent::builder("test", model)
+        .instructions("Answer.")
+        .build()
+        .unwrap();
+    let result = Suite {
+        cases: vec![case("test", vec![], None)],
+        judge: None,
+    }
+    .run_detailed(&agent)
+    .await;
+    assert!(
+        result.cases[0]
+            .trajectory
+            .execution_error
+            .as_ref()
+            .unwrap()
+            .contains("offline")
+    );
+    assert!(result.cases[0].judge.is_none());
+    assert!(result.cases[0].trajectory.answer.is_none());
+}
+
+#[tokio::test]
+async fn hook_failure_keeps_prior_model_and_tool_evidence() {
+    use tati::runtime::{Hook, HookError, HookEvent, HookKind, HookOutcome};
+    struct FailAfterTool;
+    #[async_trait::async_trait]
+    impl Hook for FailAfterTool {
+        async fn on_event(&self, event: &HookEvent) -> Result<HookOutcome, HookError> {
+            if matches!(event.kind, HookKind::BeforeModelCall { .. }) && event.turn > 1 {
+                return Err(HookError::new("stopped"));
+            }
+            Ok(HookOutcome::Continue)
+        }
+    }
+    let model = Arc::new(MockModel::new([Turn::tool_calls(vec![ToolCall::new(
+        "1",
+        "missing",
+        serde_json::json!({}),
+    )])]));
+    let agent = Agent::builder("test", model)
+        .instructions("Answer.")
+        .hook(FailAfterTool)
+        .build()
+        .unwrap();
+    let report = Suite {
+        cases: vec![case("test", vec![], None)],
+        judge: None,
+    }
+    .run_detailed(&agent)
+    .await;
+    let trajectory = &report.cases[0].trajectory;
+    assert!(
+        trajectory
+            .execution_error
+            .as_ref()
+            .unwrap()
+            .contains("stopped")
+    );
+    assert!(trajectory.messages.is_none());
+    assert!(
+        trajectory
+            .events
+            .iter()
+            .any(|e| matches!(e, tati::eval::TrajectoryEvent::ModelResponse { .. }))
+    );
+    assert!(
+        trajectory
+            .events
+            .iter()
+            .any(|e| matches!(e, tati::eval::TrajectoryEvent::ToolResult { .. }))
+    );
+}
+
+#[tokio::test]
+async fn repair_marks_tool_call_evidence_incomplete() {
+    use tati::agent::ToolRepairPolicy;
+    let model = Arc::new(MockModel::new([
+        Turn::tool_calls(vec![ToolCall::new("1", "unknown", serde_json::json!({}))]),
+        Turn::text("recovered"),
+    ]));
+    let agent = Agent::builder("test", model)
+        .instructions("Answer.")
+        .tool_repair(ToolRepairPolicy::new(1))
+        .build()
+        .unwrap();
+    let report = Suite {
+        cases: vec![case("test", vec![Check::ToolCalls(vec![])], None)],
+        judge: None,
+    }
+    .run_detailed(&agent)
+    .await;
+    let case = &report.cases[0];
+    assert!(case.trajectory.tool_calls_incomplete);
+    assert!(
+        case.trajectory
+            .events
+            .iter()
+            .any(|e| matches!(e, tati::eval::TrajectoryEvent::ToolRepair { .. }))
+    );
+    assert!(!case.checks[0].passed);
+}
+
+#[test]
+fn colliding_other_finish_reason_round_trips() {
+    let t = tati::eval::Trajectory {
+        finish_reason: Some(tati::model::FinishReason::Other("error".into())),
+        ..Default::default()
+    };
+    let bytes = serde_json::to_string(&t).unwrap();
+    assert_eq!(
+        serde_json::from_str::<tati::eval::Trajectory>(&bytes).unwrap(),
+        t
+    );
+}
+
+#[tokio::test]
+async fn negative_judge_and_tool_details_survive_round_trip() {
+    use tati::eval::{DetailedReport, JudgeResult, TrajectoryEvent};
+    let model = Arc::new(MockModel::new([
+        Turn::tool_calls(vec![ToolCall::new(
+            "abc",
+            "missing",
+            serde_json::json!({"x": 3}),
+        )]),
+        Turn::text("done"),
+    ]));
+    let agent = Agent::builder("test", model)
+        .instructions("Answer.")
+        .build()
+        .unwrap();
+    let judge = Arc::new(MockModel::new([Turn::text(
+        r#"{"pass":false,"reason":"bad process"}"#,
+    )]));
+    let report = Suite {
+        cases: vec![case("test", vec![], Some("correct"))],
+        judge: Some(judge),
+    }
+    .run_detailed(&agent)
+    .await;
+    assert!(
+        matches!(&report.cases[0].judge, Some(JudgeResult::Verdict { pass: false, reason }) if reason == "bad process")
+    );
+    assert!(report.cases[0].trajectory.events.iter().any(|e| matches!(e, TrajectoryEvent::ToolCall(call) if call.id == "abc" && call.name == "missing" && call.arguments == serde_json::json!({"x":3}))));
+    assert!(report.cases[0].trajectory.events.iter().any(|e| matches!(e, TrajectoryEvent::ToolResult { call_id, output, .. } if call_id == "abc" && output.is_error)));
+    assert_eq!(
+        serde_json::from_str::<DetailedReport>(&serde_json::to_string(&report).unwrap()).unwrap(),
+        report
+    );
+}
+
+#[tokio::test]
+async fn invalid_tool_call_preserves_raw_reply() {
+    use tati::error::ModelError;
+    use tati::eval::TrajectoryEvent;
+    let model = Arc::new(MockModel::new([Turn::error(ModelError::InvalidToolCall {
+        message: "bad".into(),
+        reply: "broken reply".into(),
+    })]));
+    let agent = Agent::builder("test", model)
+        .instructions("Answer.")
+        .build()
+        .unwrap();
+    let report = Suite {
+        cases: vec![case("test", vec![Check::ToolCalls(vec![])], None)],
+        judge: None,
+    }
+    .run_detailed(&agent)
+    .await;
+    let trajectory = &report.cases[0].trajectory;
+    assert!(!report.cases[0].checks[0].passed);
+    assert!(trajectory.tool_calls_incomplete);
+    assert!(trajectory.events.iter().any(
+        |e| matches!(e, TrajectoryEvent::InvalidToolCall { reply, .. } if reply == "broken reply")
+    ));
+    let json = serde_json::to_string(&report).unwrap();
+    assert_eq!(
+        serde_json::from_str::<tati::eval::DetailedReport>(&json).unwrap(),
+        report
+    );
+}
+
+#[test]
+fn compact_report_keeps_existing_struct_literals() {
+    let report = tati::eval::Report {
+        cases: vec![tati::eval::CaseResult {
+            name: "x".into(),
+            failures: vec![],
+        }],
+    };
+    assert_eq!(report.pass_rate(), Some(1.0));
+}
+
+#[tokio::test]
+async fn model_error_is_preserved_when_run_end_hook_fails() {
+    use tati::runtime::{Hook, HookError, HookEvent, HookKind, HookOutcome};
+    struct FailRunEnd;
+    #[async_trait::async_trait]
+    impl Hook for FailRunEnd {
+        async fn on_event(&self, event: &HookEvent) -> Result<HookOutcome, HookError> {
+            if matches!(event.kind, HookKind::RunEnd { .. }) {
+                return Err(HookError::new("hook failed"));
+            }
+            Ok(HookOutcome::Continue)
+        }
+    }
+    let model = Arc::new(MockModel::new([Turn::error(
+        tati::error::ModelError::Transport("network down".into()),
+    )]));
+    let agent = Agent::builder("test", model)
+        .instructions("Answer.")
+        .hook(FailRunEnd)
+        .build()
+        .unwrap();
+    let report = Suite {
+        cases: vec![case("test", vec![], None)],
+        judge: None,
+    }
+    .run_detailed(&agent)
+    .await;
+    let trajectory = &report.cases[0].trajectory;
+    assert!(
+        trajectory
+            .execution_error
+            .as_ref()
+            .unwrap()
+            .contains("hook failed")
+    );
+    assert!(trajectory.events.iter().any(|e| matches!(e, tati::eval::TrajectoryEvent::ModelError(message) if message.contains("network down"))));
 }

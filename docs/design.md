@@ -885,4 +885,4 @@ Deferred (not added until needed):
 
 ### Evaluation (feature `eval`)
 
-A sequential suite runs named cases with fresh contexts. Deterministic checks cover answers, tool call order and tool errors. An injected model may judge a recorded trajectory against a rubric. Agent failures, incomplete responses and invalid judge replies fail the case. Reports remain in memory.
+A sequential suite runs named cases with fresh contexts. Deterministic checks cover answers, tool call order and tool errors. An injected model may judge a recorded trajectory against a rubric. Agent failures, incomplete responses and invalid judge replies fail the case. Detailed reports provide serializable trajectories, per-check results, judge verdicts and distinct execution errors. The event subset includes model responses, tool calls, results and repairs, including partial evidence when a run fails. Reports remain in memory until a caller saves them.

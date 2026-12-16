@@ -1,17 +1,19 @@
 //! Lightweight evaluation of agent answers and recorded trajectories.
 //!
-//! Each case runs with a fresh context. A judge receives the full trajectory, which can
+//! Each case runs with a fresh context. A judge receives conversation history and model replies, which can
 //! contain sensitive task data and tool output. Use a model you trust with that data.
 
 use std::sync::Arc;
 
 use crate::agent::{Agent, AgentEvent, Context};
 use crate::message::Message;
+use crate::message::{ToolCall, Usage};
 use crate::model::{ChatModel, ChatRequest, FinishReason};
-use serde::Deserialize;
+use crate::tool::ToolOutput;
+use serde::{Deserialize, Serialize};
 
 /// A deterministic assertion applied to a completed run.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Check {
     /// Require the final answer to equal this string.
     AnswerEquals(String),
@@ -36,24 +38,126 @@ pub struct Case {
     pub rubric: Option<String>,
 }
 
+/// Evidence captured from a run. Partial evidence remains available if a run fails.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Trajectory {
+    /// Original task.
+    pub task: String,
+    /// Final text, when a response was produced.
+    pub answer: Option<String>,
+    /// Final reason, when a response was produced.
+    #[serde(with = "optional_finish_reason")]
+    pub finish_reason: Option<FinishReason>,
+    /// Usage from the completed response, if available.
+    pub usage: Option<Usage>,
+    /// Conversation history from the final response, if available.
+    pub messages: Option<Vec<Message>>,
+    /// Recorded model replies and tool events in emission order.
+    pub events: Vec<TrajectoryEvent>,
+    /// Whether a tool repair occurred, making requested call evidence incomplete.
+    pub tool_calls_incomplete: bool,
+    /// Execution failure, including an incomplete or missing response.
+    pub execution_error: Option<String>,
+}
+
+/// The subset of agent events retained in an evaluation trajectory.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum TrajectoryEvent {
+    /// A completed model response.
+    ModelResponse {
+        message: Message,
+        /// Model call iteration.
+        iteration: usize,
+        /// Usage reported by this model call.
+        usage: Usage,
+        #[serde(with = "finish_reason")]
+        finish_reason: FinishReason,
+    },
+    /// A tool call started.
+    ToolCall(ToolCall),
+    /// A tool call completed.
+    ToolResult {
+        call_id: String,
+        tool_name: String,
+        output: ToolOutput,
+    },
+    /// An error emitted by the model during the run.
+    ModelError(String),
+    /// A model returned a malformed tool call, with the offending reply where available.
+    InvalidToolCall { message: String, reply: String },
+    /// A malformed tool request was rejected.
+    ToolRepair { iteration: usize, problem: String },
+}
+
+/// The outcome of one deterministic check.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CheckResult {
+    /// Check applied.
+    pub check: Check,
+    /// Whether it passed.
+    pub passed: bool,
+}
+
+/// Result of an optional model judge.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum JudgeResult {
+    /// Judge returned a verdict and explanation.
+    Verdict { pass: bool, reason: String },
+    /// Judge was missing, failed, or returned an invalid reply.
+    Error(String),
+}
+
 /// Outcome of one case. Failure messages include failed checks and execution errors.
-#[derive(Debug)]
-pub struct CaseResult {
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DetailedCaseResult {
     /// Case name.
     pub name: String,
     /// Reasons the case failed. An empty list means the case passed.
     pub failures: Vec<String>,
+    /// Captured run evidence, including partial evidence for failures.
+    pub trajectory: Trajectory,
+    /// Outcomes of checks that were run.
+    pub checks: Vec<CheckResult>,
+    /// Judge result, absent when no rubric was supplied or no response was produced.
+    pub judge: Option<JudgeResult>,
 }
 
 /// Results for all cases in execution order.
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DetailedReport {
+    /// Individual results.
+    pub cases: Vec<DetailedCaseResult>,
+}
+
+impl DetailedReport {
+    /// Fraction of cases that passed, or `None` for an empty suite.
+    pub fn pass_rate(&self) -> Option<f64> {
+        (!self.cases.is_empty()).then(|| {
+            self.cases
+                .iter()
+                .filter(|case| case.failures.is_empty())
+                .count() as f64
+                / self.cases.len() as f64
+        })
+    }
+}
+
+/// Compact outcome of a case, retained for source compatibility.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CaseResult {
+    /// Case name.
+    pub name: String,
+    /// Failure reasons.
+    pub failures: Vec<String>,
+}
+/// Compact results returned by [`Suite::run`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Report {
     /// Individual results.
     pub cases: Vec<CaseResult>,
 }
-
 impl Report {
-    /// Fraction of cases that passed, or `None` for an empty suite.
+    /// Fraction passed, or `None` for an empty suite.
     pub fn pass_rate(&self) -> Option<f64> {
         (!self.cases.is_empty()).then(|| {
             self.cases
@@ -80,33 +184,119 @@ struct Verdict {
 }
 
 impl Suite {
-    /// Run all cases. A failed case does not prevent subsequent cases from running.
+    /// Run all cases and return compact outcomes.
     pub async fn run(&self, agent: &Agent) -> Report {
+        let mut cases = Vec::with_capacity(self.cases.len());
+        for case in &self.cases {
+            let suite = Suite {
+                cases: vec![case.clone()],
+                judge: self.judge.clone(),
+            };
+            let detailed = suite.run_detailed(agent).await;
+            cases.extend(detailed.cases.into_iter().map(|case| CaseResult {
+                name: case.name,
+                failures: case.failures,
+            }));
+        }
+        Report { cases }
+    }
+    /// Run all cases. A failed case does not prevent subsequent cases from running.
+    pub async fn run_detailed(&self, agent: &Agent) -> DetailedReport {
         let mut results = Vec::with_capacity(self.cases.len());
         for case in &self.cases {
             let mut failures = Vec::new();
+            let mut trajectory = Trajectory {
+                task: case.task.clone(),
+                ..Trajectory::default()
+            };
+            let mut checks = Vec::new();
+            let mut judge_result = None;
             let mut stream = agent.run_stream(&case.task, Context::new());
             let mut requested = Vec::new();
             let mut model_replies = Vec::new();
-            let mut repaired = false;
             let mut run_result = None;
             while let Some(event) = stream.next().await {
                 match event {
-                    AgentEvent::ModelResponse { message, .. } => {
+                    AgentEvent::ModelResponse {
+                        message,
+                        finish_reason,
+                        iteration,
+                        usage,
+                    } => {
+                        trajectory.events.push(TrajectoryEvent::ModelResponse {
+                            message: message.clone(),
+                            finish_reason,
+                            iteration,
+                            usage,
+                        });
                         requested.extend(message.tool_calls().iter().map(|call| call.name.clone()));
                         model_replies.push(message);
                     }
-                    AgentEvent::ToolRepair { .. } => repaired = true,
+                    AgentEvent::ToolCall(call) => {
+                        trajectory.events.push(TrajectoryEvent::ToolCall(call))
+                    }
+                    AgentEvent::ToolResult {
+                        call_id,
+                        tool_name,
+                        output,
+                    } => trajectory.events.push(TrajectoryEvent::ToolResult {
+                        call_id,
+                        tool_name,
+                        output,
+                    }),
+                    AgentEvent::Error(crate::error::ModelError::InvalidToolCall {
+                        message,
+                        reply,
+                    }) => {
+                        trajectory.tool_calls_incomplete = true;
+                        trajectory
+                            .events
+                            .push(TrajectoryEvent::InvalidToolCall { message, reply });
+                    }
+                    AgentEvent::Error(error) => trajectory
+                        .events
+                        .push(TrajectoryEvent::ModelError(error.to_string())),
+                    AgentEvent::ToolRepair { iteration, problem } => {
+                        trajectory.tool_calls_incomplete = true;
+                        trajectory
+                            .events
+                            .push(TrajectoryEvent::ToolRepair { iteration, problem });
+                    }
                     AgentEvent::Done(response) => run_result = Some(Ok(*response)),
                     AgentEvent::HookFailed(error) => run_result = Some(Err(error.to_string())),
                     _ => {}
                 }
             }
             match run_result {
-                None => failures.push("agent ended without a final response".into()),
-                Some(Err(error)) => failures.push(format!("agent error: {error}")),
+                None => {
+                    let error = "agent ended without a final response".to_owned();
+                    trajectory.execution_error = Some(error.clone());
+                    failures.push(error);
+                }
+                Some(Err(error)) => {
+                    let error = format!("agent error: {error}");
+                    trajectory.execution_error = Some(error.clone());
+                    failures.push(error);
+                }
                 Some(Ok(response)) => {
+                    trajectory.answer = response
+                        .message
+                        .as_ref()
+                        .map(|message| message.content().to_owned());
+                    trajectory.finish_reason = Some(response.finish_reason.clone());
+                    trajectory.usage = Some(response.usage);
+                    trajectory.messages = Some(response.context.messages.clone());
                     if response.finish_reason != FinishReason::EndTurn {
+                        let error = format!(
+                            "agent did not finish: {}{}",
+                            response.finish_reason.as_str(),
+                            response
+                                .error
+                                .as_ref()
+                                .map(|error| format!(": {error}"))
+                                .unwrap_or_default()
+                        );
+                        trajectory.execution_error = Some(error.clone());
                         failures.push(format!(
                             "agent did not finish: {}",
                             response.finish_reason.as_str()
@@ -117,18 +307,28 @@ impl Suite {
                         let passed = match check {
                             Check::AnswerEquals(expected) => response.text() == expected,
                             Check::AnswerContains(expected) => response.text().contains(expected),
-                            Check::ToolCalls(expected) => !repaired && requested == *expected,
+                            Check::ToolCalls(expected) => {
+                                !trajectory.tool_calls_incomplete && requested == *expected
+                            }
                             Check::NoToolErrors => !messages.iter().any(|message| {
                                 matches!(message, Message::Tool { is_error: true, .. })
                             }),
                         };
+                        checks.push(CheckResult {
+                            check: check.clone(),
+                            passed,
+                        });
                         if !passed {
                             failures.push(format!("check failed: {check:?}"));
                         }
                     }
                     if let Some(rubric) = &case.rubric {
                         match &self.judge {
-                            None => failures.push("judge required by rubric".into()),
+                            None => {
+                                let error = "judge required by rubric".to_owned();
+                                judge_result = Some(JudgeResult::Error(error.clone()));
+                                failures.push(error);
+                            }
                             Some(judge) => {
                                 let trajectory = match serde_json::to_string(messages) {
                                     Ok(value) => value,
@@ -136,9 +336,12 @@ impl Suite {
                                         failures.push(format!(
                                             "trajectory serialization error: {error}"
                                         ));
-                                        results.push(CaseResult {
+                                        results.push(DetailedCaseResult {
                                             name: case.name.clone(),
                                             failures,
+                                            trajectory,
+                                            checks,
+                                            judge: Some(JudgeResult::Error(error.to_string())),
                                         });
                                         continue;
                                     }
@@ -148,15 +351,21 @@ impl Suite {
                                     Message::user(serde_json::json!({"task":case.task,"rubric":rubric,"trajectory":trajectory,"model_replies":model_replies}).to_string()),
                                 ]);
                                 match judge.chat(request).await {
-                                    Err(error) => failures.push(format!("judge error: {error}")),
+                                    Err(error) => {
+                                        let message = format!("judge error: {error}");
+                                        judge_result = Some(JudgeResult::Error(message.clone()));
+                                        failures.push(message);
+                                    }
                                     Ok(reply)
                                         if reply.finish_reason != FinishReason::EndTurn
                                             || !reply.message.tool_calls().is_empty() =>
                                     {
-                                        failures.push(format!(
+                                        let message = format!(
                                             "judge did not finish: {}",
                                             reply.finish_reason.as_str()
-                                        ))
+                                        );
+                                        judge_result = Some(JudgeResult::Error(message.clone()));
+                                        failures.push(message)
                                     }
                                     Ok(reply) => match serde_json::from_str::<serde_json::Value>(
                                         reply.message.content(),
@@ -168,12 +377,26 @@ impl Suite {
                                             serde_json::from_str::<Verdict>("{}")
                                         }
                                     }) {
-                                        Ok(verdict) if verdict.pass => {}
-                                        Ok(verdict) => {
-                                            failures.push(format!("judge: {}", verdict.reason))
+                                        Ok(verdict) if verdict.pass => {
+                                            judge_result = Some(JudgeResult::Verdict {
+                                                pass: true,
+                                                reason: verdict.reason,
+                                            });
                                         }
-                                        Err(error) => failures
-                                            .push(format!("invalid judge response: {error}")),
+                                        Ok(verdict) => {
+                                            failures.push(format!("judge: {}", verdict.reason));
+                                            judge_result = Some(JudgeResult::Verdict {
+                                                pass: false,
+                                                reason: verdict.reason,
+                                            });
+                                        }
+                                        Err(error) => {
+                                            let message =
+                                                format!("invalid judge response: {error}");
+                                            judge_result =
+                                                Some(JudgeResult::Error(message.clone()));
+                                            failures.push(message);
+                                        }
                                     },
                                 }
                             }
@@ -181,11 +404,65 @@ impl Suite {
                     }
                 }
             }
-            results.push(CaseResult {
+            results.push(DetailedCaseResult {
                 name: case.name.clone(),
                 failures,
+                trajectory,
+                checks,
+                judge: judge_result,
             });
         }
-        Report { cases: results }
+        DetailedReport { cases: results }
+    }
+}
+
+// Keep unknown provider values distinct from framework names even when they collide.
+mod finish_reason {
+    use crate::model::FinishReason;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    #[derive(Serialize, Deserialize)]
+    struct Wire {
+        other: bool,
+        value: String,
+    }
+    pub fn serialize<S: Serializer>(
+        value: &FinishReason,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        Wire {
+            other: matches!(value, FinishReason::Other(_)),
+            value: value.as_str().to_owned(),
+        }
+        .serialize(serializer)
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<FinishReason, D::Error> {
+        let wire = Wire::deserialize(deserializer)?;
+        Ok(if wire.other {
+            FinishReason::Other(wire.value)
+        } else {
+            FinishReason::parse(&wire.value)
+        })
+    }
+}
+mod optional_finish_reason {
+    use crate::model::FinishReason;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    #[derive(Serialize, Deserialize)]
+    struct Value(#[serde(with = "super::finish_reason")] FinishReason);
+    pub fn serialize<S: Serializer>(
+        value: &Option<FinishReason>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        value
+            .as_ref()
+            .map(|v| Value(v.clone()))
+            .serialize(serializer)
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<FinishReason>, D::Error> {
+        Ok(Option::<Value>::deserialize(deserializer)?.map(|v| v.0))
     }
 }

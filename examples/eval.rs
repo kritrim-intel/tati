@@ -24,7 +24,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }],
         judge: Some(judge),
     };
-    let report = suite.run(&agent).await;
-    println!("{report:#?}, pass rate: {:?}", report.pass_rate());
+    let report = suite.run_detailed(&agent).await;
+    println!("{}", serde_json::to_string_pretty(&report)?);
+    println!("pass rate: {:?}", report.pass_rate());
     Ok(())
 }

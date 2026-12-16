@@ -8,10 +8,21 @@ Each case may include a rubric. Supply a `ChatModel` as the suite's judge to eva
 its recorded messages. The judge must return a JSON object with boolean `pass` and string
 `reason`. Invalid responses, model errors, and missing judges fail the case. A model judge
 can be inconsistent or manipulated by task data, so use deterministic checks where possible.
-The complete trajectory, including tool inputs and outputs, is sent to the judge. Only use
-a judge trusted with that data.
+The judge receives completed conversation history and model replies, including tool inputs and outputs. Runtime events such as timing and tool progress are not sent. Only use a judge trusted with that data.
 
 Run the offline example with `cargo run --features eval --example eval`. Replace its
 `MockModel` with an `OpenAiCompatClient` to evaluate a local model. The same agent and judge
 instances are reused across cases. Stateful models and tools may retain state even though
 contexts are fresh. This feature does not store reports or enforce test isolation for tools.
+
+## Results and captured evidence
+
+`Suite::run_detailed` returns a `DetailedReport` whose cases retain a `Trajectory`, individual `CheckResult` values and an optional
+`JudgeResult`. A trajectory contains the task, completed response and usage when available,
+model responses, tool starts, tool results and repair events. Partial events remain available
+when a hook fails. `tool_calls_incomplete` marks repairs that may have hidden malformed calls.
+The captured events are a subset of runtime events and exclude tool progress and timing.
+
+`DetailedReport` serializes with `serde_json`, so callers can save or transport it. The library does
+not write files. Reports may contain sensitive prompts, model output and tool data. Handle
+stored reports accordingly. Stateful models and tools may retain state across cases.
