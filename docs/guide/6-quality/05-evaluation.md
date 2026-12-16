@@ -37,3 +37,18 @@ error for that criterion; other criteria still run. Rubrics can examine partial 
 and the judge receives the entire trajectory, including sensitive data. Evaluation verdicts
 do not erase `execution_error`: inspect it separately when deciding whether a run succeeded.
 See the runnable example for saving and re-evaluating a trajectory.
+
+## Datasets and repeated runs
+
+`Dataset` names a collection of cases and can be serialized with `serde_json` for reuse.
+Call `run_repeated` with an agent, an optional judge, and a `NonZeroUsize` repeat count.
+Each repeat executes all cases in dataset order. Every case starts with a fresh context,
+but the same agent, model, tools and judge are reused and may retain state across attempts.
+
+The serializable `RepeatedReport` keeps a detailed report and trajectory for each attempt.
+`pass_rate()` is the fraction of all case attempts that passed; `case_pass_rate(index)`
+uses a zero-based case position, so duplicate names remain distinct. An empty dataset has
+no pass rate. Inspect failures and execution errors as well as aggregate rates. The library
+does not persist datasets or reports; callers choose how to store sensitive evidence.
+Dataset cases use the suite's checks and optional single rubric; named criteria can be
+applied separately to each saved trajectory with `evaluate_trajectory`.

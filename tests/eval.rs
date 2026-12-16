@@ -595,3 +595,166 @@ async fn recheck_tool_order_and_repair() {
         evaluate_trajectory(&trajectory, &[criterion(vec!["first", "second"])], None).await;
     assert!(matches!(results[0].outcome, JudgeResult::Error(_)));
 }
+
+#[tokio::test]
+async fn dataset_repeats_keep_attempts_and_aggregate_by_position() {
+    use std::num::NonZeroUsize;
+    use tati::eval::{Dataset, RepeatedReport};
+    let mut dataset = Dataset {
+        name: "geography".into(),
+        cases: vec![
+            case("same name", vec![Check::AnswerEquals("yes".into())], None),
+            case("same name", vec![Check::AnswerEquals("yes".into())], None),
+        ],
+    };
+    dataset.cases[0].task = "first task".into();
+    dataset.cases[1].task = "second task".into();
+    let decoded: Dataset = serde_json::from_str(&serde_json::to_string(&dataset).unwrap()).unwrap();
+    assert_eq!(decoded, dataset);
+    let model = Arc::new(MockModel::new([
+        Turn::text("yes"),
+        Turn::text("no"),
+        Turn::text("no"),
+        Turn::text("no"),
+    ]));
+    let agent = Agent::builder("test", model.clone())
+        .instructions("Answer.")
+        .build()
+        .unwrap();
+    let report = dataset
+        .run_repeated(&agent, None, NonZeroUsize::new(2).unwrap())
+        .await;
+    assert_eq!(report.dataset, "geography");
+    assert_eq!(report.runs.len(), 2);
+    assert_eq!(report.pass_rate(), Some(0.25));
+    assert_eq!(report.case_pass_rate(0), Some(0.5));
+    assert_eq!(report.case_pass_rate(1), Some(0.0));
+    assert_eq!(report.case_pass_rate(2), None);
+    assert_eq!(
+        report.runs[1].cases[0].trajectory.answer.as_deref(),
+        Some("no")
+    );
+    assert!(!report.runs[1].cases[0].failures.is_empty());
+    assert_eq!(
+        serde_json::from_str::<RepeatedReport>(&serde_json::to_string(&report).unwrap()).unwrap(),
+        report
+    );
+    let requests = model.requests();
+    assert_eq!(requests.len(), 4);
+    assert!(requests.iter().all(|request| {
+        request
+            .messages
+            .iter()
+            .filter(|message| matches!(message, tati::message::Message::User { .. }))
+            .count()
+            == 1
+    }));
+    let tasks: Vec<_> = requests
+        .iter()
+        .map(|request| {
+            request
+                .messages
+                .iter()
+                .find(|message| matches!(message, tati::message::Message::User { .. }))
+                .unwrap()
+                .content()
+        })
+        .collect();
+    assert_eq!(
+        tasks,
+        vec!["first task", "second task", "first task", "second task"]
+    );
+}
+
+#[tokio::test]
+async fn repeated_empty_dataset_has_no_pass_rates() {
+    use std::num::NonZeroUsize;
+    use tati::eval::Dataset;
+    let model = Arc::new(MockModel::new([]));
+    let agent = Agent::builder("test", model.clone())
+        .instructions("Answer.")
+        .build()
+        .unwrap();
+    let report = Dataset {
+        name: "empty".into(),
+        cases: vec![],
+    }
+    .run_repeated(&agent, None, NonZeroUsize::new(2).unwrap())
+    .await;
+    assert_eq!(report.runs.len(), 2);
+    assert_eq!(report.pass_rate(), None);
+    assert_eq!(report.case_pass_rate(0), None);
+    assert!(model.requests().is_empty());
+}
+
+#[test]
+fn incomplete_repeated_report_does_not_invent_per_case_rate() {
+    use tati::eval::{DetailedCaseResult, DetailedReport, RepeatedReport, Trajectory};
+    let report = RepeatedReport {
+        dataset: "x".into(),
+        runs: vec![],
+    };
+    assert_eq!(report.case_pass_rate(0), None);
+    let report = RepeatedReport {
+        dataset: "x".into(),
+        runs: vec![DetailedReport { cases: vec![] }],
+    };
+    assert_eq!(report.case_pass_rate(0), None);
+    let report = RepeatedReport {
+        dataset: "x".into(),
+        runs: vec![
+            DetailedReport {
+                cases: vec![DetailedCaseResult {
+                    name: "case".into(),
+                    failures: vec![],
+                    trajectory: Trajectory::default(),
+                    checks: vec![],
+                    judge: None,
+                }],
+            },
+            DetailedReport { cases: vec![] },
+        ],
+    };
+    assert_eq!(report.case_pass_rate(0), None);
+}
+
+#[tokio::test]
+async fn repeated_runs_continue_after_model_and_judge_errors() {
+    use std::num::NonZeroUsize;
+    use tati::eval::{Dataset, JudgeResult};
+    let model = Arc::new(MockModel::new([
+        Turn::error(tati::error::ModelError::Transport("offline".into())),
+        Turn::text("answer"),
+        Turn::text("answer"),
+    ]));
+    let judge = Arc::new(MockModel::new([
+        Turn::text(r#"{"pass":true,"reason":"partial"}"#),
+        Turn::text("invalid"),
+        Turn::text(r#"{"pass":true,"reason":"ok"}"#),
+    ]));
+    let agent = Agent::builder("test", model)
+        .instructions("Answer.")
+        .build()
+        .unwrap();
+    let dataset = Dataset {
+        name: "errors".into(),
+        cases: vec![case("test", vec![], Some("quality"))],
+    };
+    let report = dataset
+        .run_repeated(&agent, Some(judge), NonZeroUsize::new(3).unwrap())
+        .await;
+    assert!(
+        report.runs[0].cases[0]
+            .trajectory
+            .execution_error
+            .as_deref()
+            .unwrap()
+            .contains("offline")
+    );
+    assert!(
+        matches!(&report.runs[1].cases[0].judge, Some(JudgeResult::Error(error)) if error.contains("invalid judge response"))
+    );
+    assert!(report.runs[2].cases[0].failures.is_empty());
+    assert_eq!(report.pass_rate(), Some(1.0 / 3.0));
+    assert_eq!(report.case_pass_rate(0), Some(1.0 / 3.0));
+}

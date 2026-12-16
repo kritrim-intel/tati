@@ -3,7 +3,7 @@
 //! Each case runs with a fresh context. A judge receives conversation history and model replies, which can
 //! contain sensitive task data and tool output. Use a model you trust with that data.
 
-use std::sync::Arc;
+use std::{num::NonZeroUsize, sync::Arc};
 
 use crate::agent::{Agent, AgentEvent, Context};
 use crate::message::Message;
@@ -26,7 +26,7 @@ pub enum Check {
 }
 
 /// A named task and its assertions. Every check must pass.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Case {
     /// Name shown in reports.
     pub name: String,
@@ -36,6 +36,39 @@ pub struct Case {
     pub checks: Vec<Check>,
     /// Optional rubric used by the suite's model judge.
     pub rubric: Option<String>,
+}
+
+/// A named, serializable collection of evaluation cases.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Dataset {
+    /// Dataset name recorded in repeated reports.
+    pub name: String,
+    /// Cases evaluated in this order on every repeat.
+    pub cases: Vec<Case>,
+}
+
+impl Dataset {
+    /// Run every case sequentially for each repeat, with a fresh context for each case.
+    /// The agent, its tools, and the optional judge are reused and can retain state.
+    pub async fn run_repeated(
+        &self,
+        agent: &Agent,
+        judge: Option<Arc<dyn ChatModel>>,
+        repeats: NonZeroUsize,
+    ) -> RepeatedReport {
+        let suite = Suite {
+            cases: self.cases.clone(),
+            judge,
+        };
+        let mut runs = Vec::new();
+        for _ in 0..repeats.get() {
+            runs.push(suite.run_detailed(agent).await);
+        }
+        RepeatedReport {
+            dataset: self.name.clone(),
+            runs,
+        }
+    }
 }
 
 /// Evidence captured from a run. Partial evidence remains available if a run fails.
@@ -139,6 +172,41 @@ impl DetailedReport {
                 .count() as f64
                 / self.cases.len() as f64
         })
+    }
+}
+
+/// Detailed results for every repeat, in execution order.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RepeatedReport {
+    /// Name of the dataset evaluated.
+    pub dataset: String,
+    /// One detailed report per repeat, with cases in dataset order.
+    pub runs: Vec<DetailedReport>,
+}
+
+impl RepeatedReport {
+    /// Fraction of all case attempts that passed, or `None` when there are no attempts.
+    pub fn pass_rate(&self) -> Option<f64> {
+        let mut total = 0usize;
+        let mut passed = 0usize;
+        for case in self.runs.iter().flat_map(|run| &run.cases) {
+            total += 1;
+            passed += usize::from(case.failures.is_empty());
+        }
+        (total != 0).then(|| passed as f64 / total as f64)
+    }
+
+    /// Fraction of repeats in which the case at `index` passed. Returns `None` if
+    /// there are no repeats or if any repeat lacks that index. Indices are zero-based.
+    pub fn case_pass_rate(&self, index: usize) -> Option<f64> {
+        if self.runs.is_empty() {
+            return None;
+        }
+        let mut passed = 0usize;
+        for run in &self.runs {
+            passed += usize::from(run.cases.get(index)?.failures.is_empty());
+        }
+        Some(passed as f64 / self.runs.len() as f64)
     }
 }
 

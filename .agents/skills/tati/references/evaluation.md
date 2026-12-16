@@ -4,4 +4,6 @@ Enable `eval`. Define `Case` values with deterministic `Check` assertions and op
 
 Use `evaluate_trajectory` with named `Criterion` values to apply checks and multiple rubrics to a saved `Trajectory` without rerunning the agent. Each result contains a verdict or an error; inspect the trajectory's execution error separately. Rubric judges receive the full trajectory, including sensitive data.
 
+Serialize `Dataset { name, cases }` with `serde_json` for reuse. `Dataset::run_repeated` takes the agent, an optional judge, and a `NonZeroUsize`, and returns a serializable `RepeatedReport` with each detailed attempt, `pass_rate()` across attempts, and zero-based `case_pass_rate(index)`. Contexts are fresh for each case, but the model, tools and judge can retain state. Dataset cases use the suite's checks and optional single rubric; named criteria can be applied afterward to each trajectory.
+
 `DetailedReport` is serializable and includes each trajectory, per-check outcomes and judge result. Captured events are a subset of runtime events. Treat reports as potentially sensitive.
