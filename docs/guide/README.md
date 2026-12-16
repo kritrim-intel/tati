@@ -97,6 +97,6 @@ secrets are handled. It cuts across the layers, so it has no number.
 
 ## Related
 
-- [Design record](../design.md): decisions, dependencies and rationale.
+- Design record (`docs/design.md` in the repository): decisions, dependencies and rationale.
 - [Examples](../../examples): a runnable program for each topic.
-- [Roadmap](../roadmap): milestone plans.
+- Roadmap (`docs/roadmap/` in the repository): milestone plans.

@@ -7,8 +7,12 @@ description = "Tati (তাঁতি, the weaver): a lightweight, local-first, m
 readme = "README.md"
 license = "MIT"
 repository = "https://gitlab.com/kritrim-intelligence/core-libs/tati"
+include = ["/src/**", "/examples/*.rs", "!/examples/skills.rs", "/tests/**", "/README.md", "/LICENSE", "/CHANGELOG.md", "/docs/guide/**"]
 keywords = ["ai", "agent", "llm", "local-first", "workflow"]
 categories = ["asynchronous", "development-tools"]
+
+[package.metadata.docs.rs]
+all-features = true
 
 [workspace]
 members = ["tati-macros"]

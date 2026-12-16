@@ -51,7 +51,7 @@ provider-specific type. The builder methods are `base_url`, `api_key`, `api_key_
   `OllamaDialect` also refuses `top_k` and `min_p`, which its endpoint ignores. For another
   OpenAI-compatible provider implement the `Dialect` trait (`sampling`, `thinking`,
   `tool_choice`, `reasoning`) and pass it in. A provider with a different wire format implements `ChatModel` instead. See the
-  [provider plan](../../roadmap/providers-plan.md).
+  provider plan in the repository (`docs/roadmap/providers-plan.md`).
 
 ## Tool choice
 

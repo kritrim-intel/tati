@@ -32,7 +32,7 @@ configure a policy, and `.context_policy(ContextPolicy::default())` is the small
 
 ## Status
 
-Milestone 1 is in progress. Shipped: core types, the OpenAI-compatible client for Ollama and
+The first crates.io release is in preparation. Implemented so far: core types, the OpenAI-compatible client for Ollama and
 llama.cpp, tools, the agent loop, retry, constrained output, context management, hooks,
 approval and resume, sessions, memory (in RAM or in a file), agents as tools, delegation, workflows, and optional
 sandboxed tools and an MCP client. Configuration comes later. The guides cover each topic.
@@ -41,7 +41,7 @@ sandboxed tools and an MCP client. Configuration comes later. The guides cover e
 
 Start with the [guide index](docs/guide/README.md): [your first agent](docs/guide/0-start/01-first-agent.md),
 then topics grouped by layer (tools, models, context, agents, multi-agent, quality) and a
-[security overview](docs/guide/security/01-overview.md). [`docs/design.md`](docs/design.md)
+[security overview](docs/guide/security/01-overview.md). `docs/design.md` in the repository
 records the decisions and dependencies; `examples/` has a runnable program per topic.
 
 ## Features

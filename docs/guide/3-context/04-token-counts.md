@@ -106,7 +106,7 @@ tokenizer for that model.
 - Summarising old turns when the context reaches a cutoff, so the user can keep going with the
   gist of what was dropped. Today `ContextPolicy` drops old turns from the request, and your
   application can build a summary itself. See the plan in
-  [`docs/roadmap/agent-gaps-plan.md`](../../roadmap/agent-gaps-plan.md), step G6.
+  `docs/roadmap/agent-gaps-plan.md` in the repository, step G6.
 - A reasoning-token field in `Usage`.
 - A "context used" figure from the library. Compute it as above.
 

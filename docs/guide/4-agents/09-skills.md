@@ -1,6 +1,6 @@
 # Skills
 
-Feature `skills` (no dependencies). Runnable: [`examples/skills.rs`](../../../examples/skills.rs).
+Feature `skills` (no dependencies). Run `examples/skills.rs` from the repository checkout. The sample skills are excluded from crates.io packages.
 
 A skill is a directory with a `SKILL.md`: a name, a description and instructions. `Skills` is a
 [plugin](08-extension-points.md). The system prompt lists only each skill's name and
