@@ -756,7 +756,7 @@ replaced (crate unreleased, no shim). Guide: `docs/guide/5-multi-agent/03-workfl
 
 Context providers, multimodal messages, orchestration patterns
 (round-robin, plan-based), agent-to-agent protocol, pricing tables (a caller's own prices are supported),
-evaluation, and the web UI. Workflow arrived after the agent loop (Milestone 3.6).
+and the web UI. Workflow arrived after the agent loop (Milestone 3.6). Lightweight evaluation is available under the `eval` feature.
 
 ## 3. Build order
 
@@ -882,3 +882,7 @@ Deferred (not added until needed):
    `rust-anything` port: retry backoff, pricing math, parameter validation, message
    conversion. The interfaces above are written by hand. The port runs in a scratch copy
    of agentbyte so the original stays intact.
+
+### Evaluation (feature `eval`)
+
+A sequential suite runs named cases with fresh contexts. Deterministic checks cover answers, tool call order and tool errors. An injected model may judge a recorded trajectory against a rubric. Agent failures, incomplete responses and invalid judge replies fail the case. Reports remain in memory.

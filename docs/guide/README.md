@@ -100,3 +100,5 @@ secrets are handled. It cuts across the layers, so it has no number.
 - Design record (`docs/design.md` in the repository): decisions, dependencies and rationale.
 - [Examples](../../examples): a runnable program for each topic.
 - Roadmap (`docs/roadmap/` in the repository): milestone plans.
+
+Evaluation suites are described in [Evaluating an agent](6-quality/05-evaluation.md).

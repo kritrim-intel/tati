@@ -12,6 +12,8 @@
 
 pub mod agent;
 pub mod error;
+#[cfg(feature = "eval")]
+pub mod eval;
 #[cfg(feature = "mcp")]
 pub mod mcp;
 pub mod memory;
