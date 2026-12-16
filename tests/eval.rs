@@ -975,3 +975,125 @@ async fn comparison_accepts_partial_run_failure() {
         Some(ChangeDirection::Unchanged)
     );
 }
+
+#[tokio::test]
+async fn snapshot_store_round_trip_listing_and_errors() {
+    use std::{
+        num::NonZeroUsize,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+    use tati::eval::{Dataset, SnapshotStore, SnapshotStoreError};
+
+    let dir = std::env::temp_dir().join(format!(
+        "tati-eval-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let store = SnapshotStore::new(&dir);
+    assert!(store.list().await.unwrap().is_empty());
+    let agent = Agent::builder("test", Arc::new(MockModel::new([Turn::text("answer")])))
+        .instructions("Answer the task.")
+        .build()
+        .unwrap();
+    let dataset = Dataset {
+        name: "dataset".into(),
+        cases: vec![case(
+            "case",
+            vec![Check::AnswerEquals("answer".into())],
+            None,
+        )],
+    };
+    let snapshot = dataset
+        .run_snapshot(&agent, None, NonZeroUsize::new(1).unwrap())
+        .await;
+    let mut previous = snapshot.clone();
+    previous.dataset.name = "previous".into();
+    store.save("baseline", &previous).await.unwrap();
+    store.save("candidate", &snapshot).await.unwrap();
+    store.save("baseline", &snapshot).await.unwrap();
+    assert_eq!(store.list().await.unwrap(), ["baseline", "candidate"]);
+    let loaded = store.load("baseline").await.unwrap();
+    assert_eq!(loaded, snapshot);
+    let mut deeply_nested = serde_json::Value::Null;
+    for _ in 0..140 {
+        deeply_nested = serde_json::Value::Array(vec![deeply_nested]);
+    }
+    let mut unreadable = snapshot.clone();
+    unreadable.report.runs[0].cases[0].trajectory.events.push(
+        tati::eval::TrajectoryEvent::ToolCall(ToolCall::new("id", "tool", deeply_nested)),
+    );
+    assert!(matches!(
+        store.save("baseline", &unreadable).await,
+        Err(SnapshotStoreError::Corrupt(_))
+    ));
+    assert_eq!(store.load("baseline").await.unwrap(), snapshot);
+    assert_eq!(
+        loaded
+            .compare(&store.load("candidate").await.unwrap())
+            .unwrap()
+            .overall
+            .delta(),
+        Some(0.0)
+    );
+    for name in ["", "../escape", ".hidden", "bad/name", "bad.json"] {
+        assert!(matches!(
+            store.save(name, &snapshot).await,
+            Err(SnapshotStoreError::InvalidName(_))
+        ));
+        assert!(matches!(
+            store.load(name).await,
+            Err(SnapshotStoreError::InvalidName(_))
+        ));
+    }
+    assert!(matches!(
+        store.load("missing").await,
+        Err(SnapshotStoreError::NotFound(_))
+    ));
+    std::fs::write(dir.join("broken.json"), b"not json").unwrap();
+    assert!(matches!(
+        store.load("broken").await,
+        Err(SnapshotStoreError::Corrupt(_))
+    ));
+    std::fs::write(dir.join("ignored.txt"), b"").unwrap();
+    std::fs::create_dir(dir.join("directory.json")).unwrap();
+    assert_eq!(
+        store.list().await.unwrap(),
+        ["baseline", "broken", "candidate"]
+    );
+    assert!(matches!(
+        store.save("directory", &snapshot).await,
+        Err(SnapshotStoreError::NotRegular(_))
+    ));
+    assert!(dir.join("directory.json").is_dir());
+    assert!(matches!(
+        store.load("directory").await,
+        Err(SnapshotStoreError::NotRegular(_))
+    ));
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(dir.join("baseline.json"), dir.join("link.json")).unwrap();
+        assert!(matches!(
+            store.save("link", &snapshot).await,
+            Err(SnapshotStoreError::NotRegular(_))
+        ));
+        assert!(
+            std::fs::symlink_metadata(dir.join("link.json"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert!(matches!(
+            store.load("link").await,
+            Err(SnapshotStoreError::NotRegular(_))
+        ));
+    }
+    let blocked = SnapshotStore::new(dir.join("ignored.txt"));
+    assert!(matches!(
+        blocked.save("name", &snapshot).await,
+        Err(SnapshotStoreError::Io(_))
+    ));
+    std::fs::remove_dir_all(dir).unwrap();
+}

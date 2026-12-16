@@ -2,9 +2,20 @@
 use std::{num::NonZeroUsize, sync::Arc};
 use tati::{
     agent::Agent,
-    eval::{Case, Check, Criterion, CriterionKind, Dataset, Trajectory, evaluate_trajectory},
+    eval::{
+        Case, Check, Criterion, CriterionKind, Dataset, SnapshotStore, Trajectory,
+        evaluate_trajectory,
+    },
     testing::{MockModel, Turn},
 };
+
+struct TempDirectory(std::path::PathBuf);
+
+impl Drop for TempDirectory {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -39,7 +50,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .run_snapshot(&agent, Some(judge.clone()), repeats)
         .await;
     let candidate = dataset.run_snapshot(&agent, Some(judge), repeats).await;
-    let comparison = baseline.compare(&candidate)?;
+    // Choose a directory for your own evaluations. These files contain trajectory data.
+    let directory = std::env::temp_dir().join(format!(
+        "tati-eval-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos()
+    ));
+    std::fs::create_dir(&directory)?;
+    let directory = TempDirectory(directory);
+    let store = SnapshotStore::new(&directory.0);
+    store.save("baseline", &baseline).await?;
+    store.save("candidate", &candidate).await?;
+    println!("saved snapshots: {:?}", store.list().await?);
+    let comparison = store
+        .load("baseline")
+        .await?
+        .compare(&store.load("candidate").await?)?;
     println!("comparison: {}", serde_json::to_string_pretty(&comparison)?);
     let report = &candidate.report;
     println!("{}", serde_json::to_string_pretty(&report)?);

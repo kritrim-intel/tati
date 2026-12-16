@@ -9,3 +9,5 @@ Serialize `Dataset { name, cases }` with `serde_json` for reuse. `Dataset::run_r
 Use `Dataset::run_snapshot` to retain the dataset definition alongside a report, then `baseline.compare(&candidate)` for overall and per-case pass counts, rates, fractional deltas and directions. Snapshots must have identical datasets and valid, nonempty reports, but may use different repeat counts. Old reports lack dataset definitions; do not assume their criteria match. Snapshots are not tamper-proof, and comparison does not verify model, judge, tool or environment settings. See the evaluation guide and example.
 
 `DetailedReport` is serializable and includes each trajectory, per-check outcomes and judge result. Captured events are a subset of runtime events. Treat reports as potentially sensitive.
+
+Use `SnapshotStore::new(directory)` with async `save`, `load` and `list` to manage named local JSON snapshots. Names allow ASCII letters, digits, underscores and hyphens, 1–128 characters. Files contain trajectory data; protect the directory. Loading parses JSON; `compare` checks report consistency.

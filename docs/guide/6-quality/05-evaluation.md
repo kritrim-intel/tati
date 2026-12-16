@@ -68,3 +68,18 @@ the full dataset definition, so they cannot prove which checks or rubrics were u
 new snapshots for comparison. Snapshots are caller-owned data, not tamper-proof provenance.
 Comparison cannot verify model, judge, tool, or environment configuration. Record those
 separately and consider them when interpreting changes. No files are written automatically.
+
+## Local snapshot history
+
+`SnapshotStore::new(directory)` saves named snapshots with `save(name, &snapshot).await`,
+loads them with `load(name).await`, and lists available names in sorted order with
+`list().await`. Names contain 1–128 ASCII letters, digits, underscores or hyphens. Saving
+creates the directory and replaces the same name using a temporary file and rename. Atomic
+replacement depends on the filesystem; writes are not guaranteed durable after a crash.
+A missing directory lists as empty. Missing snapshots, invalid names, nonregular files, corrupt JSON and I/O
+failures return distinct errors. Loading does not validate report consistency; `compare`
+performs that check. See `examples/eval.rs` for a save, load and comparison.
+
+Snapshot files include task, conversation and tool data. Choose a directory with appropriate
+access controls and retention for that data. The store assumes its directory is not modified
+by untrusted processes while operations are in progress.

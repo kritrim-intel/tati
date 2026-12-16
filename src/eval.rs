@@ -3,6 +3,9 @@
 //! Each case runs with a fresh context. A judge receives conversation history and model replies, which can
 //! contain sensitive task data and tool output. Use a model you trust with that data.
 
+mod history;
+pub use history::{SnapshotStore, SnapshotStoreError};
+
 use std::{num::NonZeroUsize, sync::Arc};
 
 use crate::agent::{Agent, AgentEvent, Context};

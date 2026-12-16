@@ -50,7 +50,7 @@ The default build has no optional parts.
 
 | Feature | Adds |
 | --- | --- |
-| `eval` | Run evaluation datasets repeatedly, compare snapshots, and re-evaluate saved trajectories. |
+| `eval` | Run evaluation datasets repeatedly, store and compare snapshots, and re-evaluate saved trajectories. |
 | `tracing` | Runs, model calls, tool calls and recall are reported as [`tracing` spans and events](docs/guide/6-quality/04-observability.md), without content. |
 | `otel` | [Export traces to Jaeger or any OTLP backend](docs/guide/6-quality/04-observability.md#export-to-jaeger-or-another-otlp-backend): set `TATI_ENABLE_OTEL=true`, no telemetry code. Implies `tracing`; no content is exported. |
 | `jsonschema` | Tool arguments are checked against [every JSON Schema keyword](docs/guide/1-tools/01-tools.md#every-keyword), `pattern` and `format` included. |
