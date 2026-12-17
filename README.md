@@ -46,6 +46,8 @@ then topics grouped by layer (tools, models, context, agents, multi-agent, quali
 [security overview](docs/guide/security/01-overview.md). `docs/design.md` in the repository
 records the decisions and dependencies; `examples/` has a runnable program per topic.
 
+For current priorities and open work, see the [development roadmap](docs/roadmap/status.md).
+
 ## Features
 
 The default build has no optional parts.

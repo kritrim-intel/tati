@@ -1,8 +1,10 @@
 # Milestone 4 plan: qualified and shippable
 
+For current priorities and open tracking issues, see [roadmap status](status.md).
+
 Status: proposed, revised after a read-only Codex review. Milestone 3 (hooks, sessions, memory,
-`as_tool`, delegation, workflow) is on `main`. Trajectory capture and reward export live in
-Kritrim OS, not here.
+`as_tool`, delegation, workflow) is on `main`. Tati now captures evaluation trajectories;
+reward export remains in Kritrim OS.
 
 ## Goal
 
@@ -23,7 +25,7 @@ qualification critical path. M4.4 splits in two. M4.5 last.
 ### M4.1 Reproducible 32k qualification
 
 - Four cells: Qwen3.5 4B and 9B on Ollama and llama-server. Each passes tool call, two tools,
-  verdict and delegation. Delegation live test is Ollama-only today: add llama-server.
+  verdict and delegation. Opt-in delegation live tests exist for both backends.
 - Pin backend build, model file and quantization, the llama-server chat template, `--jinja`,
   slot count (`-np 1`) and context. Verify effective per-slot context from `/props`.
 - Measure a near-limit request including tool schemas and output reserve. Test overflow
@@ -92,7 +94,7 @@ OpenAI and Anthropic are planned, not part of this milestone: see
 
 ## Out of scope
 
-Trajectory and reward export (Kritrim OS), training, graphs and checkpoints in workflow, vector
+Reward export (Kritrim OS), training, graphs and checkpoints in workflow, vector
 stores, cloud telemetry.
 
 ## Risks
