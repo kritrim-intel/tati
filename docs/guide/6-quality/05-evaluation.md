@@ -95,6 +95,9 @@ atomic replacement contract. Use `SnapshotStoreError::Io` for backend-specific e
 The existing `SnapshotStore` implements the trait and retains its inherent methods.
 
 Enable `eval-sqlite` to use `SqliteSnapshotStore::open(path).await`; it also enables `eval`.
+Tati currently uses bundled `rusqlite` 0.44; applications with an incompatible SQLite
+native dependency can align their `rusqlite` version or use `eval` with a custom
+`EvalSnapshotStore`. Verify dependency resolution in your application.
 Import `EvalSnapshotStore` to call the trait methods. The store uses a file-backed SQLite
 database, opens a connection per operation and stores complete snapshots as JSON blobs.
 Writes replace a name in a SQLite transaction. The database parent must exist, and
