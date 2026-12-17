@@ -1,5 +1,9 @@
 # Issue tracker: GitHub
 
+Until GitHub authentication is available, create local specifications and tickets under
+`.scratch/<feature>/spec.md` and `.scratch/<feature>/issues/<NN>-<slug>.md`, respectively.
+Migrate them to GitHub when authentication is available, retaining their status and context.
+
 Use GitHub Issues in `kritrim-intel/tati` for new issues and specifications. Use an
 authenticated GitHub connector, API or `gh`; verify each created issue by reading it back.
 Read the issue and comments before starting work. Close an issue only after its acceptance

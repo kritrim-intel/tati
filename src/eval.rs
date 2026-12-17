@@ -638,6 +638,152 @@ fn calls_are_subsequence<'a>(
         .all(|call| remaining.by_ref().any(|recorded| *recorded == call))
 }
 
+// A background acknowledgement is not the tool's result. Its task ID is carried in the
+// synthetic task_result call that later delivers the output.
+fn background_task<'a>(name: &str, output: &'a ToolOutput) -> Option<&'a str> {
+    if output.is_error {
+        return None;
+    }
+    let prefix = format!("Started `{name}` in the background (task ");
+    let rest = output.content.strip_prefix(&prefix)?;
+    let (task, suffix) =
+        rest.split_once("). Its result will arrive later as a `task_result` call.")?;
+    (!task.is_empty() && suffix.starts_with(" Do not wait for it or guess it;")).then_some(task)
+}
+
+fn tool_result_check(trajectory: &Trajectory, tool_name: &str, expected: &str) -> Option<bool> {
+    let requests: Vec<_> = trajectory
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            TrajectoryEvent::ModelResponse { message, .. } => Some(message.tool_calls()),
+            _ => None,
+        })
+        .flatten()
+        .filter(|call| call.name == tool_name)
+        .collect();
+    let calls: Vec<_> = trajectory
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            TrajectoryEvent::ToolCall(call) if call.name == tool_name => Some(call),
+            _ => None,
+        })
+        .collect();
+    if requests != calls {
+        return None;
+    }
+    let mut results = Vec::new();
+    let mut deliveries = Vec::new();
+    for event in &trajectory.events {
+        match event {
+            TrajectoryEvent::ToolCall(call) if call.name == "task_result" => deliveries.push(call),
+            TrajectoryEvent::ToolResult {
+                call_id,
+                tool_name: name,
+                output,
+            } => {
+                results.push((call_id.as_str(), name.as_str(), output));
+            }
+            _ => {}
+        }
+    }
+    // Match occurrences, not IDs: providers can reuse IDs in later turns.
+    if let Some(messages) = &trajectory.messages {
+        let mut matched = vec![false; results.len()];
+        for message in messages {
+            if let Message::Tool {
+                call_id,
+                tool_name: name,
+                content,
+                is_error,
+                blocks,
+            } = message
+            {
+                let found = results
+                    .iter()
+                    .enumerate()
+                    .position(|(i, (id, event_name, output))| {
+                        !matched[i]
+                            && *id == call_id
+                            && *event_name == name
+                            && output.content == *content
+                            && output.is_error == *is_error
+                            && output.blocks == *blocks
+                    });
+                if let Some(i) = found {
+                    matched[i] = true;
+                } else if name == tool_name || name == "task_result" {
+                    return None;
+                }
+            }
+        }
+        if results
+            .iter()
+            .enumerate()
+            .any(|(i, (_, name, _))| !matched[i] && (*name == tool_name || *name == "task_result"))
+        {
+            return None;
+        }
+    }
+    let mut pending = false;
+    let mut matched_result = false;
+    for (id, name, output) in &results {
+        if *name != tool_name {
+            continue;
+        }
+        if let Some(task) = background_task(name, output) {
+            let synthetic: Vec<_> = deliveries
+                .iter()
+                .filter(|call| {
+                    call.id == format!("task-{task}")
+                        && call.arguments.get("task").and_then(|v| v.as_str()) == Some(task)
+                        && call.arguments.get("call_id").and_then(|v| v.as_str()) == Some(*id)
+                        && call.arguments.get("tool").and_then(|v| v.as_str()) == Some(tool_name)
+                })
+                .collect();
+            if synthetic.len() != 1 {
+                pending = true;
+                continue;
+            }
+            let delivered: Vec<_> = results
+                .iter()
+                .filter(|(result_id, result_name, _)| {
+                    *result_id == synthetic[0].id && *result_name == "task_result"
+                })
+                .collect();
+            if delivered.len() != 1 {
+                pending = true;
+                continue;
+            }
+            let result = delivered[0].2;
+            matched_result |= !result.is_error && result.content == expected;
+        } else {
+            matched_result |= !output.is_error && output.content == expected;
+        }
+    }
+    if matched_result {
+        return Some(true);
+    }
+    if pending || trajectory.messages.is_none() || trajectory.execution_error.is_some() {
+        return None;
+    }
+    // A recorded requested call without a result is incomplete evidence.
+    let requested = trajectory
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            TrajectoryEvent::ToolCall(call) if call.name == tool_name => Some(call),
+            _ => None,
+        })
+        .count();
+    let completed = results
+        .iter()
+        .filter(|(_, name, _)| *name == tool_name)
+        .count();
+    (requested <= completed).then_some(false)
+}
+
 fn new_tool_check(trajectory: &Trajectory, check: &Check) -> Option<bool> {
     match check {
         Check::ToolCallsWithArguments(expected) => {
@@ -735,55 +881,7 @@ fn new_tool_check(trajectory: &Trajectory, check: &Check) -> Option<bool> {
             )
         }
         Check::ToolResultEquals { tool_name, content } => {
-            let results: Vec<_> = trajectory
-                .events
-                .iter()
-                .filter_map(|event| match event {
-                    TrajectoryEvent::ToolResult {
-                        call_id,
-                        tool_name: name,
-                        output,
-                    } if name == tool_name => Some((call_id, name, output)),
-                    _ => None,
-                })
-                .collect();
-            if let Some(messages) = &trajectory.messages {
-                for (id, name, output) in &results {
-                    if messages.iter().filter(|message| matches!(message, Message::Tool { call_id, .. } if call_id == *id)).any(|message| !matches!(message,
-                        Message::Tool { tool_name, content, is_error, .. } if tool_name == *name && content == &output.content && *is_error == output.is_error)) { return None; }
-                }
-                for message in messages {
-                    if let Message::Tool {
-                        call_id,
-                        tool_name: name,
-                        content,
-                        is_error,
-                        ..
-                    } = message
-                        && name == tool_name
-                        && !results.iter().any(|(id, event_name, output)| {
-                            *id == call_id
-                                && *event_name == name
-                                && output.content == *content
-                                && output.is_error == *is_error
-                        })
-                    {
-                        return None;
-                    }
-                }
-                Some(
-                    results
-                        .iter()
-                        .any(|(_, _, output)| !output.is_error && output.content == *content),
-                )
-            } else if results
-                .iter()
-                .any(|(_, _, output)| !output.is_error && output.content == *content)
-            {
-                Some(true)
-            } else {
-                None
-            }
+            tool_result_check(trajectory, tool_name, content)
         }
         _ => None,
     }

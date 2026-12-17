@@ -1492,6 +1492,117 @@ async fn tool_argument_and_result_checks_work_across_snapshot_and_reevaluation()
         evaluate_trajectory(&failed, &checks[1..2], None).await[0].outcome,
         JudgeResult::Verdict { pass: false, .. }
     ));
+    // A provider may reuse a call ID for a different result on the next turn.
+    let mut reused = trajectory.clone();
+    let (mut second_event, mut second_message) = (
+        reused
+            .events
+            .iter()
+            .find(|e| matches!(e, tati::eval::TrajectoryEvent::ToolResult { .. }))
+            .unwrap()
+            .clone(),
+        reused
+            .messages
+            .as_ref()
+            .unwrap()
+            .iter()
+            .find(|m| matches!(m, tati::message::Message::Tool { .. }))
+            .unwrap()
+            .clone(),
+    );
+    if let tati::eval::TrajectoryEvent::ToolResult { output, .. } = &mut second_event {
+        output.content = "shipped".into();
+    }
+    if let tati::message::Message::Tool { content, .. } = &mut second_message {
+        *content = "shipped".into();
+    }
+    reused.events.push(second_event);
+    reused.messages.as_mut().unwrap().push(second_message);
+    assert!(matches!(
+        evaluate_trajectory(&reused, &checks[1..2], None).await[0].outcome,
+        JudgeResult::Verdict { pass: true, .. }
+    ));
+
+    let mut background_result = trajectory.clone();
+    let ack = "Started `lookup` in the background (task 1). Its result will arrive later as a `task_result` call. Do not wait for it or guess it; carry on, or answer if nothing else is left.";
+    for event in &mut background_result.events {
+        if let tati::eval::TrajectoryEvent::ToolResult { output, .. } = event {
+            output.content = ack.into();
+        }
+    }
+    for message in background_result.messages.as_mut().unwrap() {
+        if let tati::message::Message::Tool { content, .. } = message {
+            *content = ack.into();
+        }
+    }
+    let ack_check = Criterion {
+        name: "ack".into(),
+        kind: CriterionKind::Check(Check::ToolResultEquals {
+            tool_name: "lookup".into(),
+            content: ack.into(),
+        }),
+    };
+    assert!(matches!(
+        evaluate_trajectory(&background_result, std::slice::from_ref(&ack_check), None).await[0]
+            .outcome,
+        JudgeResult::Error(_)
+    ));
+    let delivery = ToolCall::new(
+        "task-1",
+        "task_result",
+        json!({"task":"1", "call_id":"random-id", "tool":"lookup"}),
+    );
+    background_result
+        .events
+        .push(tati::eval::TrajectoryEvent::ToolCall(delivery.clone()));
+    background_result
+        .events
+        .push(tati::eval::TrajectoryEvent::ToolResult {
+            call_id: "task-1".into(),
+            tool_name: "task_result".into(),
+            output: ToolOutput::new("processing"),
+        });
+    background_result.messages.as_mut().unwrap().push(
+        tati::message::Message::assistant_with_tools("", vec![delivery]),
+    );
+    background_result
+        .messages
+        .as_mut()
+        .unwrap()
+        .push(tati::message::Message::Tool {
+            call_id: "task-1".into(),
+            tool_name: "task_result".into(),
+            content: "processing".into(),
+            is_error: false,
+            blocks: vec![],
+        });
+    assert!(matches!(
+        evaluate_trajectory(&background_result, &checks[1..2], None).await[0].outcome,
+        JudgeResult::Verdict { pass: true, .. }
+    ));
+    assert!(matches!(
+        evaluate_trajectory(&background_result, &[ack_check], None).await[0].outcome,
+        JudgeResult::Verdict { pass: false, .. }
+    ));
+    // A model request whose call and result were lost is insufficient evidence,
+    // even if the remaining conversation has a final answer.
+    let mut lost_evidence = trajectory.clone();
+    lost_evidence.events.retain(|event| {
+        !matches!(
+            event,
+            tati::eval::TrajectoryEvent::ToolCall(_)
+                | tati::eval::TrajectoryEvent::ToolResult { .. }
+        )
+    });
+    lost_evidence
+        .messages
+        .as_mut()
+        .unwrap()
+        .retain(|message| !matches!(message, tati::message::Message::Tool { .. }));
+    assert!(matches!(
+        evaluate_trajectory(&lost_evidence, &checks[3..4], None).await[0].outcome,
+        JudgeResult::Error(_)
+    ));
     let mut tampered = restored;
     tampered.report.runs[0].cases[0].checks[0].passed = false;
     assert!(snapshot.compare(&tampered).is_err());
