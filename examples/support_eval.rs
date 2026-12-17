@@ -5,7 +5,10 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use tati::{
     agent::Agent,
-    eval::{Case, Check, Dataset, EvalSnapshotStore, EvaluationSnapshot, SnapshotStore},
+    eval::{
+        Case, Check, Dataset, EvalSnapshotStore, EvaluationSnapshot, ExpectedToolCall,
+        SnapshotStore,
+    },
     message::ToolCall,
     testing::{MockModel, Turn},
     tool::{Tool, ToolContext, ToolError, ToolOutput},
@@ -66,16 +69,28 @@ fn dataset() -> Dataset {
     Dataset {
         name: "synthetic order support".into(),
         cases: [
-            ("shipped order", "A100", "Order A100 is shipped."),
-            ("processing order", "B200", "Order B200 is processing."),
+            ("shipped order", "A100", "Order A100 is shipped.", "shipped"),
+            (
+                "processing order",
+                "B200",
+                "Order B200 is processing.",
+                "processing",
+            ),
         ]
         .into_iter()
-        .map(|(name, id, answer)| Case {
+        .map(|(name, id, answer, status)| Case {
             name: name.into(),
             task: format!("What is the status of order {id}?"),
             checks: vec![
                 Check::AnswerEquals(answer.into()),
-                Check::ToolCalls(vec!["lookup_order".into()]),
+                Check::ToolCallsWithArguments(vec![ExpectedToolCall {
+                    name: "lookup_order".into(),
+                    arguments: json!({"id": id}),
+                }]),
+                Check::ToolResultEquals {
+                    tool_name: "lookup_order".into(),
+                    content: status.into(),
+                },
                 Check::NoToolErrors,
             ],
             rubric: None,

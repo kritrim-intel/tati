@@ -28,8 +28,22 @@ pub enum Check {
     AnswerContains(String),
     /// Require exactly these model-requested tool names, in order, including rejected calls. A repair makes this check fail because malformed calls may be unavailable.
     ToolCalls(Vec<String>),
+    /// Require these recorded requested tool names and JSON arguments, in order; IDs are ignored.
+    /// Recognized tool names are normalized by the runtime before recording.
+    ToolCallsWithArguments(Vec<ExpectedToolCall>),
+    /// Require at least one successful result from the named tool with exactly this text.
+    ToolResultEquals { tool_name: String, content: String },
     /// Require no recorded tool result to report an error.
     NoToolErrors,
+}
+
+/// A model-requested tool name and its exact JSON arguments.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExpectedToolCall {
+    /// Tool name.
+    pub name: String,
+    /// Exact JSON arguments.
+    pub arguments: serde_json::Value,
 }
 
 /// A named task and its assertions. Every check must pass.
@@ -378,6 +392,11 @@ impl EvaluationSnapshot {
                                                     .map(|call| &call.name)
                                                     .eq(value.iter())
                                         }
+                                        Check::ToolCallsWithArguments(_)
+                                        | Check::ToolResultEquals { .. } => {
+                                            new_tool_check(&result.trajectory, expected)
+                                                .unwrap_or(false)
+                                        }
                                         Check::NoToolErrors => {
                                             result.trajectory.messages.as_ref().is_some_and(
                                                 |messages| {
@@ -594,8 +613,185 @@ pub async fn evaluate_trajectory(
     results
 }
 
+fn is_background_delivery(call: &ToolCall, requested: &[&ToolCall]) -> bool {
+    let (Some(task), Some(origin_id), Some(tool)) = (
+        call.arguments.get("task").and_then(|v| v.as_str()),
+        call.arguments.get("call_id").and_then(|v| v.as_str()),
+        call.arguments.get("tool").and_then(|v| v.as_str()),
+    ) else {
+        return false;
+    };
+    call.name == "task_result"
+        && call.id == format!("task-{task}")
+        && requested
+            .iter()
+            .any(|origin| origin.id == origin_id && origin.name == tool)
+}
+
+fn calls_are_subsequence<'a>(
+    calls: impl Iterator<Item = &'a ToolCall>,
+    requested: &[&ToolCall],
+) -> bool {
+    let mut remaining = requested.iter();
+    calls
+        .filter(|call| !is_background_delivery(call, requested))
+        .all(|call| remaining.by_ref().any(|recorded| *recorded == call))
+}
+
+fn new_tool_check(trajectory: &Trajectory, check: &Check) -> Option<bool> {
+    match check {
+        Check::ToolCallsWithArguments(expected) => {
+            if trajectory.tool_calls_incomplete
+                || trajectory.messages.is_none()
+                || !trajectory
+                    .events
+                    .iter()
+                    .any(|e| matches!(e, TrajectoryEvent::ModelResponse { .. }))
+            {
+                return None;
+            }
+            if trajectory.events.iter().any(|e| {
+                matches!(
+                    e,
+                    TrajectoryEvent::InvalidToolCall { .. } | TrajectoryEvent::ToolRepair { .. }
+                )
+            }) {
+                return None;
+            }
+            let iterations: Vec<_> = trajectory
+                .events
+                .iter()
+                .filter_map(|e| match e {
+                    TrajectoryEvent::ModelResponse { iteration, .. } => Some(*iteration),
+                    _ => None,
+                })
+                .collect();
+            if !iterations.iter().copied().eq(1..=iterations.len()) {
+                return None;
+            }
+            let recorded: Vec<_> = trajectory
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    TrajectoryEvent::ModelResponse { message, .. } => Some(message.tool_calls()),
+                    _ => None,
+                })
+                .flatten()
+                .collect();
+            let event_calls = trajectory.events.iter().filter_map(|event| match event {
+                TrajectoryEvent::ToolCall(call) => Some(call),
+                _ => None,
+            });
+            let history_calls = trajectory
+                .messages
+                .as_ref()?
+                .iter()
+                .flat_map(Message::tool_calls);
+            if !calls_are_subsequence(event_calls, &recorded)
+                || !calls_are_subsequence(history_calls, &recorded)
+            {
+                return None;
+            }
+            let responses: Vec<_> = trajectory
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    TrajectoryEvent::ModelResponse { message, .. } => Some(message),
+                    _ => None,
+                })
+                .collect();
+            let mut remaining = responses.iter();
+            for message in trajectory
+                .messages
+                .as_ref()?
+                .iter()
+                .filter(|message| matches!(message, Message::Assistant { .. }))
+            {
+                if message
+                    .tool_calls()
+                    .iter()
+                    .all(|call| is_background_delivery(call, &recorded))
+                    && !message.tool_calls().is_empty()
+                {
+                    continue;
+                }
+                if !remaining.by_ref().any(|response| *response == message) {
+                    return None;
+                }
+            }
+            Some(
+                trajectory
+                    .events
+                    .iter()
+                    .filter_map(|event| match event {
+                        TrajectoryEvent::ModelResponse { message, .. } => {
+                            Some(message.tool_calls())
+                        }
+                        _ => None,
+                    })
+                    .flatten()
+                    .map(|call| (&call.name, &call.arguments))
+                    .eq(expected.iter().map(|call| (&call.name, &call.arguments))),
+            )
+        }
+        Check::ToolResultEquals { tool_name, content } => {
+            let results: Vec<_> = trajectory
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    TrajectoryEvent::ToolResult {
+                        call_id,
+                        tool_name: name,
+                        output,
+                    } if name == tool_name => Some((call_id, name, output)),
+                    _ => None,
+                })
+                .collect();
+            if let Some(messages) = &trajectory.messages {
+                for (id, name, output) in &results {
+                    if messages.iter().filter(|message| matches!(message, Message::Tool { call_id, .. } if call_id == *id)).any(|message| !matches!(message,
+                        Message::Tool { tool_name, content, is_error, .. } if tool_name == *name && content == &output.content && *is_error == output.is_error)) { return None; }
+                }
+                for message in messages {
+                    if let Message::Tool {
+                        call_id,
+                        tool_name: name,
+                        content,
+                        is_error,
+                        ..
+                    } = message
+                        && name == tool_name
+                        && !results.iter().any(|(id, event_name, output)| {
+                            *id == call_id
+                                && *event_name == name
+                                && output.content == *content
+                                && output.is_error == *is_error
+                        })
+                    {
+                        return None;
+                    }
+                }
+                Some(
+                    results
+                        .iter()
+                        .any(|(_, _, output)| !output.is_error && output.content == *content),
+                )
+            } else if results
+                .iter()
+                .any(|(_, _, output)| !output.is_error && output.content == *content)
+            {
+                Some(true)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
 fn evaluate_check(trajectory: &Trajectory, check: &Check) -> JudgeResult {
     let result = match check {
+        Check::ToolCallsWithArguments(_) | Check::ToolResultEquals { .. } => new_tool_check(trajectory, check),
         Check::AnswerEquals(expected) => {
             trajectory.answer.as_ref().map(|answer| answer == expected)
         }
@@ -808,6 +1004,9 @@ impl Suite {
                             Check::AnswerContains(expected) => response.text().contains(expected),
                             Check::ToolCalls(expected) => {
                                 !trajectory.tool_calls_incomplete && requested == *expected
+                            }
+                            Check::ToolCallsWithArguments(_) | Check::ToolResultEquals { .. } => {
+                                new_tool_check(&trajectory, check).unwrap_or(false)
                             }
                             Check::NoToolErrors => !messages.iter().any(|message| {
                                 matches!(message, Message::Tool { is_error: true, .. })

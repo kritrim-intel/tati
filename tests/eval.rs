@@ -1270,3 +1270,229 @@ async fn sqlite_snapshot_store_persists_through_trait() {
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[tokio::test]
+async fn tool_argument_and_result_checks_work_across_snapshot_and_reevaluation() {
+    use serde_json::{Value, json};
+    use tati::eval::{
+        Criterion, CriterionKind, Dataset, ExpectedToolCall, JudgeResult, evaluate_trajectory,
+    };
+    use tati::tool::{Tool, ToolContext, ToolError, ToolOutput};
+    struct Lookup;
+    #[async_trait::async_trait]
+    impl Tool for Lookup {
+        fn name(&self) -> &str {
+            "lookup"
+        }
+        fn description(&self) -> &str {
+            "Look up a status."
+        }
+        fn parameters(&self) -> Value {
+            json!({"type":"object", "properties":{"id":{"type":"string"}}, "required":["id"]})
+        }
+        async fn call(&self, _: Value, _: &ToolContext) -> Result<ToolOutput, ToolError> {
+            Ok(ToolOutput::new("processing"))
+        }
+    }
+    let model = Arc::new(MockModel::new([
+        Turn::tool_calls(vec![ToolCall::new(
+            "random-id",
+            "lookup",
+            json!({"id":"B200"}),
+        )]),
+        Turn::text("done"),
+    ]));
+    let agent = Agent::builder("test", model)
+        .instructions("Look up the order.")
+        .tool(Lookup)
+        .build()
+        .unwrap();
+    let calls = Check::ToolCallsWithArguments(vec![ExpectedToolCall {
+        name: "lookup".into(),
+        arguments: json!({"id":"B200"}),
+    }]);
+    let result = Check::ToolResultEquals {
+        tool_name: "lookup".into(),
+        content: "processing".into(),
+    };
+    let dataset = Dataset {
+        name: "orders".into(),
+        cases: vec![case("order", vec![calls.clone(), result.clone()], None)],
+    };
+    let snapshot = dataset
+        .run_snapshot(&agent, None, std::num::NonZeroUsize::new(1).unwrap())
+        .await;
+    assert_eq!(
+        snapshot.report.pass_rate(),
+        Some(1.0),
+        "{:?}",
+        snapshot.report.runs[0].cases[0].failures
+    );
+    let restored = serde_json::from_str::<tati::eval::EvaluationSnapshot>(
+        &serde_json::to_string(&snapshot).unwrap(),
+    )
+    .unwrap();
+    assert!(snapshot.compare(&restored).is_ok());
+    let trajectory = &snapshot.report.runs[0].cases[0].trajectory;
+    let wrong = Check::ToolCallsWithArguments(vec![ExpectedToolCall {
+        name: "lookup".into(),
+        arguments: json!({"id":"A100"}),
+    }]);
+    let wrong_result = Check::ToolResultEquals {
+        tool_name: "lookup".into(),
+        content: "shipped".into(),
+    };
+    let checks = [calls, result, wrong, wrong_result]
+        .into_iter()
+        .enumerate()
+        .map(|(i, check)| Criterion {
+            name: i.to_string(),
+            kind: CriterionKind::Check(check),
+        })
+        .collect::<Vec<_>>();
+    let outcomes = evaluate_trajectory(trajectory, &checks, None).await;
+    for (i, outcome) in outcomes.iter().enumerate() {
+        assert!(matches!(outcome.outcome, JudgeResult::Verdict { pass, .. } if pass == (i < 2)));
+    }
+    let empty = tati::eval::Trajectory::default();
+    assert!(
+        evaluate_trajectory(&empty, &checks, None)
+            .await
+            .iter()
+            .all(|v| matches!(v.outcome, JudgeResult::Error(_)))
+    );
+    let mut missing = trajectory.clone();
+    missing.events.retain(|event| {
+        !matches!(
+            event,
+            tati::eval::TrajectoryEvent::ModelResponse { iteration: 1, .. }
+        )
+    });
+    assert!(matches!(
+        evaluate_trajectory(&missing, &checks[..1], None).await[0].outcome,
+        JudgeResult::Error(_)
+    ));
+    let mut missing_result = trajectory.clone();
+    missing_result
+        .events
+        .retain(|event| !matches!(event, tati::eval::TrajectoryEvent::ToolResult { .. }));
+    assert!(matches!(
+        evaluate_trajectory(&missing_result, &checks[1..2], None).await[0].outcome,
+        JudgeResult::Error(_)
+    ));
+    let mut missing_calls = trajectory.clone();
+    missing_calls.events.retain(|event| {
+        !matches!(
+            event,
+            tati::eval::TrajectoryEvent::ModelResponse { iteration: 1, .. }
+        )
+    });
+    assert!(matches!(
+        evaluate_trajectory(&missing_calls, &checks[..1], None).await[0].outcome,
+        JudgeResult::Error(_)
+    ));
+    let mut partial = trajectory.clone();
+    partial.messages = None;
+    assert!(matches!(
+        evaluate_trajectory(&partial, &checks[1..2], None).await[0].outcome,
+        JudgeResult::Verdict { pass: true, .. }
+    ));
+    let mut repair_event = trajectory.clone();
+    repair_event
+        .events
+        .push(tati::eval::TrajectoryEvent::ToolRepair {
+            iteration: 1,
+            problem: "bad call".into(),
+        });
+    assert!(matches!(
+        evaluate_trajectory(&repair_event, &checks[..1], None).await[0].outcome,
+        JudgeResult::Error(_)
+    ));
+    let mut missing_final = trajectory.clone();
+    missing_final.events.retain(|event| {
+        !matches!(
+            event,
+            tati::eval::TrajectoryEvent::ModelResponse { iteration: 2, .. }
+        )
+    });
+    assert!(matches!(
+        evaluate_trajectory(&missing_final, &checks[..1], None).await[0].outcome,
+        JudgeResult::Error(_)
+    ));
+    let mut contradiction = trajectory.clone();
+    for message in contradiction.messages.as_mut().unwrap() {
+        if let tati::message::Message::Tool { is_error, .. } = message {
+            *is_error = true;
+        }
+    }
+    assert!(matches!(
+        evaluate_trajectory(&contradiction, &checks[1..2], None).await[0].outcome,
+        JudgeResult::Error(_)
+    ));
+    let mut background = trajectory.clone();
+    let synthetic = ToolCall::new(
+        "task-1",
+        "task_result",
+        json!({"task":"1", "call_id":"random-id", "tool":"lookup"}),
+    );
+    background
+        .events
+        .push(tati::eval::TrajectoryEvent::ToolCall(synthetic.clone()));
+    background
+        .messages
+        .as_mut()
+        .unwrap()
+        .push(tati::message::Message::assistant_with_tools(
+            "",
+            vec![synthetic],
+        ));
+    assert!(matches!(
+        evaluate_trajectory(&background, &checks[..1], None).await[0].outcome,
+        JudgeResult::Verdict { pass: true, .. }
+    ));
+    let mut duplicated = trajectory.clone();
+    let repeated = ToolCall::new("random-id", "lookup", json!({"id":"B200"}));
+    duplicated
+        .events
+        .push(tati::eval::TrajectoryEvent::ToolCall(repeated));
+    assert!(matches!(
+        evaluate_trajectory(&duplicated, &checks[..1], None).await[0].outcome,
+        JudgeResult::Error(_)
+    ));
+    let mut fake_background = trajectory.clone();
+    fake_background
+        .events
+        .push(tati::eval::TrajectoryEvent::ToolCall(ToolCall::new(
+            "task-wrong",
+            "task_result",
+            json!({"task":"1", "call_id":"random-id", "tool":"lookup"}),
+        )));
+    assert!(matches!(
+        evaluate_trajectory(&fake_background, &checks[..1], None).await[0].outcome,
+        JudgeResult::Error(_)
+    ));
+    let mut repaired = trajectory.clone();
+    repaired.tool_calls_incomplete = true;
+    assert!(matches!(
+        evaluate_trajectory(&repaired, &checks[..1], None).await[0].outcome,
+        JudgeResult::Error(_)
+    ));
+    let mut failed = trajectory.clone();
+    for event in &mut failed.events {
+        if let tati::eval::TrajectoryEvent::ToolResult { output, .. } = event {
+            output.is_error = true;
+        }
+    }
+    for message in failed.messages.as_mut().unwrap() {
+        if let tati::message::Message::Tool { is_error, .. } = message {
+            *is_error = true;
+        }
+    }
+    assert!(matches!(
+        evaluate_trajectory(&failed, &checks[1..2], None).await[0].outcome,
+        JudgeResult::Verdict { pass: false, .. }
+    ));
+    let mut tampered = restored;
+    tampered.report.runs[0].cases[0].checks[0].passed = false;
+    assert!(snapshot.compare(&tampered).is_err());
+}

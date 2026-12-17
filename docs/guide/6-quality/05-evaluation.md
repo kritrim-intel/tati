@@ -106,12 +106,18 @@ Run [the support example](../../../examples/support_eval.rs) with
 `cargo run --features eval --example support_eval` for a complete offline example.
 A support agent uses a synthetic `lookup_order` tool for two orders. The scripted baseline
 calls the tool but reports the wrong status for one order; the candidate reports both
-correctly. Each case checks the exact answer, the ordered tool names and tool errors. Two
+correctly. Each case checks the exact answer, ordered tool names and JSON arguments, the successful tool result text, and tool errors. Two
 repeats are saved to a temporary file store, reloaded and compared; the example removes the
 files on exit. The baseline passes 2 of 4 attempts and the candidate passes 4 of 4.
 
 Both models are scripted: the repeat results demonstrate evaluation and storage, not real
-model reliability or a measured improvement. Tool-name checks do not verify arguments or
-prove the agent used the tool result; inspect trajectory evidence or add application-specific
-checks when those details matter. Use a real model and representative cases for a quality
+model reliability or a measured improvement. The tool checks match recorded inputs and outputs, but do not prove the agent used the tool result; inspect trajectory evidence or add application-specific checks when that matters. Use a real model and representative cases for a quality
 assessment.
+
+`Check::ToolCallsWithArguments` matches the entire ordered sequence of model-requested
+tool names and exact JSON arguments, ignoring call IDs. The runtime normalizes recognized
+tool names before recording them. Incomplete evidence or a repaired
+request cannot pass. `Check::ToolResultEquals` requires a successful result from the named
+tool whose text equals the expected content; it does not inspect additional content blocks or
+associate the result with a particular call. A completed run with no matching result fails.
+Saved partial trajectories without enough evidence return an error when re-evaluated.
