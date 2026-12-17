@@ -71,8 +71,8 @@ let model = Arc::new(OpenAiCompatClient::ollama("qwen3.5:4b").build()?);
 ```
 
 `OpenAiCompatClient::llama_server("name")` is the llama-server equivalent, and `.base_url(..)`
-points at another address. Tati targets small local models (Qwen3.5 4B and 9B) with at least a
-32k context window; see [Small-model readiness](../6-quality/02-small-model-readiness.md).
+points at another address. Tati targets small local models (Qwen3.5 4B and 9B) and supports
+configurable context windows; see [Small-model readiness](../6-quality/02-small-model-readiness.md).
 
 ## Where next
 

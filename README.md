@@ -23,11 +23,12 @@ tools, memory, and context management.
 
 TaTi is designed for small local language models, such as **Qwen3.5 4B and 9B** running
 on Ollama or llama.cpp, where context windows are limited and must be managed carefully.
-Context management is opt-in and requires a **32k minimum context window** when configured;
-`.context_policy(ContextPolicy::default())` is the small-model setup
-(`ContextBudget` refuses a smaller window). See
-[small-model readiness](docs/guide/6-quality/02-small-model-readiness.md) and the live baseline
-`examples/small_model_eval.rs`.
+Context management is opt-in. The default policy uses a 32k window; configure
+`ContextPolicy::new(ContextBudget::new(8_192, 1_024).with_protocol_overhead(256))` for an 8k server window, or
+choose another window and reply reserve. Match the server configuration and allow room for
+tool schemas and template overhead. Estimates are approximate. See
+[small-model readiness](docs/guide/6-quality/02-small-model-readiness.md) and the 32k live
+baseline `examples/small_model_eval.rs`.
 
 ## Status
 

@@ -14,7 +14,7 @@ trimmed to fit while the conversation history stays whole.
 ## Enable it
 
 ```rust
-let policy = ContextPolicy::new(ContextBudget::new(32_768, 4_096)) // window, reply reserve
+let policy = ContextPolicy::new(ContextBudget::new(32_768, 4_096).with_protocol_overhead(256)) // window, reply reserve
     .with_window(SlidingWindow::default().with_max_tool_result_tokens(500))
     .with_max_overflow_retries(2);                              // default 2
 let agent = Agent::builder("helper", model)
@@ -27,11 +27,11 @@ Opt-in: no policy, no change. Exported from `tati::agent` and `tati::runtime`:
 `ContextBudget`, `ContextPolicy`, `SlidingWindow`, `TokenEstimator`, `CharTokenEstimator`.
 
 - `ContextBudget::new(window, reserve)`: the window the server really runs with; the reserve
-  is kept for the reply. `.with_protocol_overhead(n)` covers template and prompt-JSON text.
-  `available()` must be above zero (`AgentBuildError::EmptyContextBudget`). The window must
-  be at least 32,768 (`ContextBudget::MIN_CONTEXT_WINDOW`; `ContextBudget::default()` is the
-  floor with a 4,096 reserve and 256 overhead), else `AgentBuildError::ContextWindowTooSmall`. Tests opt out
-  with `ContextBudget::below_floor(window, reserve)`.
+  is kept for the reply. `.with_protocol_overhead(n)` covers template overhead; prompt-JSON text is counted automatically.
+  `available()` must be above zero (`AgentBuildError::EmptyContextBudget`). Any window
+  may be configured; the default is 32,768 with a 4,096 reserve and 256 overhead. Match
+  the effective server window and leave headroom for estimation errors. `below_floor` is
+  retained for compatibility but is no longer required.
 - `ContextPolicy::with_estimator(Arc<dyn TokenEstimator>)` replaces the default
   guess: letters and spaces 1/4 token, digits (and a space before one) 1, punctuation and
   non-ASCII 3/4. With `ContextBudget::new` and tools, add `.with_protocol_overhead(256)`.
@@ -73,4 +73,4 @@ a trimmed request.
 - Set the window to the server's real context, and the reserve at least `max_tokens`.
 - Without a policy a `ContextOverflow` stays `FinishReason::Error`.
 - Do not add tool schema size to the protocol overhead; schemas are counted already.
-- Only a sliding window exists: no summaries.
+- Sliding-window trimming and opt-in summarization are available.

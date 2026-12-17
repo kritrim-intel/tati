@@ -12,7 +12,7 @@ and workflows into intelligent systems. Goals: lightweight, local-first, modular
 developer-friendly.
 
 Primary inference targets are Ollama and llama.cpp (`llama-server`), serving small models:
-Qwen3.5 4B and 9B, with a 32k minimum context window. Both expose
+Qwen3.5 4B and 9B, with a configurable context window (32k by default). Both expose
 OpenAI-compatible HTTP endpoints, so Tati has one shared OpenAI-compatible client, not
 one implementation per provider.
 
@@ -287,7 +287,7 @@ Repairs are per run and spend the run's iterations; an exhausted budget ends the
 `docs/guide/4-agents/02-tool-call-repair.md`.
 
 **Context management (M2.5, implemented).** `runtime::ContextPolicy` (default off;
-`AgentBuilder::context_policy`) = `ContextBudget` (effective window, minimum and default
+`AgentBuilder::context_policy`) = `ContextBudget` (effective window, default
 32,768 tokens, generation reserve,
 protocol overhead) + injectable `TokenEstimator` (default `CharTokenEstimator`, weighted by
 character kind and checked against the Qwen3.5 tokenizer) + `SlidingWindow`. Each model call is built from a *projection* of the history
@@ -308,11 +308,9 @@ to trimming. `AgentEvent::{ContextSummarized, ContextSummaryFailed, RequestSized
 `rust-anything` is not required. See `docs/guide/3-context/01-context-management.md`.
 
 **Small-model readiness (M2.7, implemented).** Tati targets Qwen3.5 4B and 9B served by
-Ollama or llama.cpp, with a 32k context floor. The floor applies to agents that configure a
-context policy; the policy stays opt-in, and `.context_policy(ContextPolicy::default())` (32k
-window, 4,096 reserve) is the documented small-model setup. `ContextBudget::MIN_CONTEXT_WINDOW` is 32,768
-and the default window; a smaller window is `AgentBuildError::ContextWindowTooSmall` unless
-the budget is made with `ContextBudget::below_floor` (tests). `OutputConstraint` schemas add
+Ollama or llama.cpp. Context policies are opt-in and accept configurable windows with a
+nonempty request budget; the default remains 32,768 tokens with a 4,096-token reserve.
+The 32k live qualification does not establish smaller-window model quality. `OutputConstraint` schemas add
 `minimum`/`maximum` to integer types whose schemars `format` is `uint8`..`uint64` or
 `int8`..`int64` (the true bounds, 64-bit included), unless the schema already bounds them or composes
 it with `allOf`/`anyOf`/`oneOf`/`not`, so a grammar cannot emit an endless number. The live

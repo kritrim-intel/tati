@@ -9,7 +9,7 @@ scripted `MockModel` unless `TATI_MODEL` names a local model.
 ## Turning it on
 
 ```rust
-let policy = ContextPolicy::new(ContextBudget::new(32_768, 4_096)); // window, reply reserve
+let policy = ContextPolicy::new(ContextBudget::new(32_768, 4_096).with_protocol_overhead(256)); // window, reply reserve
 let agent = Agent::builder("helper", model)
     .instructions("..")
     .context_policy(policy)
@@ -33,14 +33,16 @@ required to build or change this module.
   from the client's wire view (`ChatModel::wire_request`). Tool schemas
   themselves are counted from the request, so do not add them again.
 
-The window must be at least 32,768 tokens (`ContextBudget::MIN_CONTEXT_WINDOW`; see
-[small-model readiness](../6-quality/02-small-model-readiness.md)). `ContextBudget::default()` is
-exactly that floor with a 4,096-token reserve and 256 tokens of overhead.
+Choose the actual server window, including 4,096 or 8,192 if appropriate. For example,
+`ContextBudget::new(8_192, 1_024).with_protocol_overhead(256)` reserves 1,024 tokens
+for the reply and 256 for the template. `ContextBudget::default()` uses a 32,768-token
+window, a 4,096-token reserve and 256 tokens of overhead. Smaller windows leave less space
+for instructions, recall, tool schemas and history; the estimator is approximate, so leave
+additional headroom and test your workload. Configure the server separately.
 
-`available()` is the window minus both. `build()` refuses a budget with nothing available
-(`AgentBuildError::EmptyContextBudget`) and one whose window is under the floor
-(`AgentBuildError::ContextWindowTooSmall`).
-`ContextBudget::below_floor(window, reserve)` is the explicit opt-out for tests.
+`available()` is the window minus reserve and overhead. `build()` refuses a budget with
+nothing available (`AgentBuildError::EmptyContextBudget`). `below_floor` remains available
+for compatibility but is no longer needed for small windows.
 
 ## What a request keeps
 
@@ -88,7 +90,7 @@ Trimming drops old turns, and the model forgets what was in them. A summary keep
 Runnable: [`examples/context_summary.rs`](../../../examples/context_summary.rs).
 
 ```rust
-let policy = ContextPolicy::new(ContextBudget::new(32_768, 4_096)).with_summarizer(
+let policy = ContextPolicy::new(ContextBudget::new(32_768, 4_096).with_protocol_overhead(256)).with_summarizer(
     summarizer_model, // a small local model is enough
     SummaryPolicy::new(24_000, 12_000), // summarise above 24k, come down to about 12k
 );
@@ -177,8 +179,8 @@ iteration.
 
 ## Limits
 
-Only a sliding window exists. There is no summarizing, no archive and no per-message
-priority beyond the task. The estimate and the server's own count differ, so the reserve and
+Sliding-window trimming and optional summarization are supported; there is no archive or
+per-message priority beyond the task. The estimate and the server's own count differ, so the reserve and
 the retry loop are the safety margin. Live check: run the example with `TATI_MODEL` and a
 small `TATI_CTX`, or the opt-in test with `TATI_LIVE_LLAMA_SERVER_MODEL` and `TATI_CTX` set
 (`cargo test --test context live_context_window`).

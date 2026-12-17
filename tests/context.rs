@@ -118,6 +118,41 @@ async fn the_request_is_trimmed_to_the_budget_and_canonical_history_stays_whole(
 }
 
 #[tokio::test]
+async fn configured_small_windows_trim_and_protect_requests() {
+    for window in [4_096, 8_192] {
+        let stub = StubServer::start(vec![sse_text("ok")]).await;
+        let budget = ContextBudget::new(window, 512).with_protocol_overhead(128);
+        assert_eq!(budget.available(), window - 512 - 128);
+        let policy = ContextPolicy::new(budget);
+        let response = agent(model(&stub), Some(policy))
+            .run("the task", history(12, window / 4))
+            .await
+            .unwrap();
+        assert_eq!(response.finish_reason, FinishReason::EndTurn);
+        let sent = contents(&stub.requests()[0]);
+        assert_eq!(sent.first().unwrap(), "Be brief.");
+        assert_eq!(sent.last().unwrap(), "the task");
+        assert!(sent.len() < 26);
+        assert_eq!(response.context.messages.len(), 26);
+
+        let stub = StubServer::start(vec![sse_text("never")]).await;
+        let policy = ContextPolicy::new(ContextBudget::new(window, 512));
+        let agent = Agent::builder("helper", model(&stub))
+            .instructions(words(window))
+            .context_policy(policy)
+            .build()
+            .unwrap();
+        let response = agent.run("task", Context::new()).await.unwrap();
+        assert_eq!(response.finish_reason, FinishReason::ContextWindowExceeded);
+        assert!(matches!(
+            response.error,
+            Some(ModelError::ContextBudgetExceeded { available, .. }) if available == window - 512
+        ));
+        assert!(stub.requests().is_empty());
+    }
+}
+
+#[tokio::test]
 async fn without_a_policy_the_whole_history_is_sent() {
     let stub = StubServer::start(vec![sse_text("ok")]).await;
     agent(model(&stub), None)
@@ -302,6 +337,27 @@ impl Tool for Heavy {
     }
 }
 
+#[tokio::test]
+async fn oversized_tool_schema_fails_preflight_for_small_windows() {
+    for window in [4_096, 8_192] {
+        let stub = StubServer::start(vec![sse_text("never")]).await;
+        let policy = ContextPolicy::new(ContextBudget::new(window, window - 200));
+        let agent = Agent::builder("helper", model(&stub))
+            .instructions("Be brief.")
+            .tool(Heavy)
+            .context_policy(policy)
+            .build()
+            .unwrap();
+        let response = agent.run("task", Context::new()).await.unwrap();
+        assert_eq!(response.finish_reason, FinishReason::ContextWindowExceeded);
+        assert!(matches!(
+            response.error,
+            Some(ModelError::ContextBudgetExceeded { available: 200, .. })
+        ));
+        assert!(stub.requests().is_empty());
+    }
+}
+
 async fn sent_len(builder: tati::agent::AgentBuilder, stub: &StubServer) -> usize {
     builder
         .build()
@@ -314,7 +370,7 @@ async fn sent_len(builder: tati::agent::AgentBuilder, stub: &StubServer) -> usiz
 
 #[tokio::test]
 async fn tool_schemas_and_protocol_overhead_count_against_the_budget() {
-    let policy = || ContextPolicy::new(ContextBudget::below_floor(1_600, 100));
+    let policy = || ContextPolicy::new(ContextBudget::new(4_096, 2_596));
     let base = |stub: &StubServer| Agent::builder("helper", model(stub)).instructions("Be brief.");
 
     let stub = StubServer::start(vec![sse_text("ok")]).await;
@@ -324,7 +380,7 @@ async fn tool_schemas_and_protocol_overhead_count_against_the_budget() {
     let with_tool = sent_len(base(&stub).tool(Heavy).context_policy(policy()), &stub).await;
 
     let stub = StubServer::start(vec![sse_text("ok")]).await;
-    let overhead = ContextBudget::below_floor(1_600, 100).with_protocol_overhead(600);
+    let overhead = ContextBudget::new(4_096, 2_596).with_protocol_overhead(600);
     let with_overhead = sent_len(
         base(&stub).context_policy(ContextPolicy::new(overhead)),
         &stub,
@@ -451,7 +507,7 @@ async fn live_context_window() {
             .build()
             .unwrap(),
     );
-    let policy = ContextPolicy::new(ContextBudget::below_floor(window, window / 4));
+    let policy = ContextPolicy::new(ContextBudget::new(window, window / 4));
     let turns = (window * 4 / 100).max(4); // far more than fits
     let response = agent(model, Some(policy))
         .run("Reply with the single word: ready.", history(turns, 25))
@@ -467,11 +523,13 @@ async fn live_context_window() {
 }
 
 #[test]
-fn a_window_below_the_32k_floor_is_refused_at_build_time() {
+fn configurable_windows_require_a_nonempty_budget() {
     use tati::agent::AgentBuildError;
-    let stub_url = "http://127.0.0.1:1/v1";
-    let model: Arc<dyn ChatModel> =
-        Arc::new(OpenAiCompatClient::builder(stub_url, "m").build().unwrap());
+    let model: Arc<dyn ChatModel> = Arc::new(
+        OpenAiCompatClient::builder("http://127.0.0.1:1/v1", "m")
+            .build()
+            .unwrap(),
+    );
     let build = |budget: ContextBudget| {
         Agent::builder("helper", model.clone())
             .instructions("x")
@@ -479,17 +537,22 @@ fn a_window_below_the_32k_floor_is_refused_at_build_time() {
             .build()
             .err()
     };
-    assert_eq!(
-        build(ContextBudget::new(4_096, 512)),
-        Some(AgentBuildError::ContextWindowTooSmall {
-            window: 4_096,
-            minimum: 32_768
-        })
-    );
-    // The floor itself, the default, and the named opt-out are accepted.
-    assert_eq!(build(ContextBudget::new(32_768, 2_048)), None);
-    assert_eq!(build(ContextBudget::default()), None);
+    for window in [4_096, 8_192, 16_384, 32_768, 65_536] {
+        assert_eq!(build(ContextBudget::new(window, 512)), None);
+    }
     assert_eq!(build(ContextBudget::below_floor(4_096, 512)), None);
+    assert_eq!(
+        build(ContextBudget::new(0, 0)),
+        Some(AgentBuildError::EmptyContextBudget)
+    );
+    assert_eq!(
+        build(ContextBudget::new(4_096, 4_096)),
+        Some(AgentBuildError::EmptyContextBudget)
+    );
+    assert_eq!(
+        build(ContextBudget::new(4_096, 4_000).with_protocol_overhead(96)),
+        Some(AgentBuildError::EmptyContextBudget)
+    );
     assert_eq!(ContextBudget::default().context_window(), 32_768);
 }
 

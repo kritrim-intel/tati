@@ -200,11 +200,28 @@ async fn recall_is_visible_in_the_before_model_call_hook() {
 }
 
 fn tight(window: usize) -> ContextPolicy {
-    ContextPolicy::new(ContextBudget::below_floor(window, 0))
+    ContextPolicy::new(ContextBudget::new(window, 0))
 }
 
 fn fact() -> String {
     format!("budget {}", "detail ".repeat(40))
+}
+
+#[tokio::test]
+async fn recall_respects_configured_small_windows() {
+    for window in [4_096, 8_192] {
+        let store = store_with(&[("s", &fact())]).await;
+        let model = Arc::new(MockModel::from_texts(["ok"]));
+        let policy = ContextPolicy::new(ContextBudget::new(window, window - 60));
+        let agent = Agent::builder("a", model.clone())
+            .instructions("Be brief.")
+            .context_policy(policy)
+            .recall(store, RecallPolicy::new("s"))
+            .build()
+            .unwrap();
+        agent.run("budget", Context::new()).await.unwrap();
+        assert_eq!(system_of(&model.requests()[0]), "Be brief.");
+    }
 }
 
 #[tokio::test]

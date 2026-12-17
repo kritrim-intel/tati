@@ -132,5 +132,5 @@ per-turn re-recall. For a database, implement `Memory` over your own store.
 
 Seam: `Agent::run` with `MockModel` and an `InMemoryStore` (`tests/memory.rs`); `FileStore` is tested the same way plus reopen cases (`tests/file_memory.rs`). Assert on
 `mock.requests()[0].messages[0]` for the recall block and on `response.context.messages` for
-the clean history; use `ContextBudget::below_floor` with a small window to exercise the
+the clean history; use `ContextBudget::new` with a small window to exercise the
 tight-budget path.

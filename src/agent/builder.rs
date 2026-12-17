@@ -10,8 +10,7 @@ use crate::memory::{Memory, Recall, RecallPolicy};
 use crate::model::{ChatModel, ModelMiddleware, ResponseFormat};
 use crate::output::OutputConstraint;
 use crate::runtime::{
-    CancelPolicy, ContextBudget, ContextPolicy, Hook, LoopConfig, RunLimits, ToolExecution,
-    ToolRepairPolicy,
+    CancelPolicy, ContextPolicy, Hook, LoopConfig, RunLimits, ToolExecution, ToolRepairPolicy,
 };
 use crate::tool::{LiveTools, Tool, ToolMiddleware, ToolSet, ToolSetError, ToolSource};
 
@@ -31,13 +30,12 @@ pub enum AgentBuildError {
     /// A token limit is zero.
     #[error("token limits must be at least 1")]
     ZeroTokenLimit,
-    /// The context window is under the 32k floor and the budget did not opt out with
-    /// `ContextBudget::below_floor`.
+    /// Retained for compatibility; configurable context windows are no longer rejected here.
     #[error("context window of {window} tokens is below the {minimum}-token minimum")]
     ContextWindowTooSmall {
         /// The configured window.
         window: usize,
-        /// The minimum, `ContextBudget::MIN_CONTEXT_WINDOW`.
+        /// The previous minimum, `ContextBudget::MIN_CONTEXT_WINDOW`.
         minimum: usize,
     },
     /// The context budget leaves no room for a request (reserve and overhead use the whole
@@ -420,15 +418,6 @@ impl AgentBuilder {
         }
         if self.limits.is_zero() {
             return Err(AgentBuildError::ZeroTokenLimit);
-        }
-        if let Some(policy) = &self.context_policy
-            && !policy.budget().allows_small_window()
-            && policy.budget().context_window() < ContextBudget::MIN_CONTEXT_WINDOW
-        {
-            return Err(AgentBuildError::ContextWindowTooSmall {
-                window: policy.budget().context_window(),
-                minimum: ContextBudget::MIN_CONTEXT_WINDOW,
-            });
         }
         if let Some(policy) = &self.context_policy
             && policy.budget().available() == 0

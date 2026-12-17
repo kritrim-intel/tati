@@ -4,7 +4,7 @@
 //!
 //! Run with `cargo run --example context_management`. With `TATI_MODEL=<model>` it talks to
 //! a local Ollama (`TATI_BACKEND=llama-server` or `TATI_BASE_URL` change the endpoint) and
-//! `TATI_CTX` sets the window you serve it with (default 4096); without it a scripted
+//! `TATI_CTX` sets the window you serve it with (default 32768); without it a scripted
 //! `MockModel` plays the server, including one context-overflow error.
 
 use std::sync::Arc;
@@ -33,7 +33,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let Ok(url) = std::env::var("TATI_BASE_URL") {
                 builder = builder.base_url(url);
             }
-            // Without TATI_CTX use the 32k default; only an explicit value may go below it.
+            // Without TATI_CTX use the 32k default.
             let window = std::env::var("TATI_CTX")
                 .ok()
                 .and_then(|v| v.parse().ok())
@@ -46,14 +46,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
-    // Window as the server runs it, 256 tokens kept free for the reply. `below_floor` opts out
-    // of the 32k minimum so the demo can trim with a small window (the scripted run, or an
-    // explicit TATI_CTX below 32k); `new` would refuse it at build time. Real use keeps 32k.
-    let policy = ContextPolicy::new(if window < ContextBudget::MIN_CONTEXT_WINDOW {
-        ContextBudget::below_floor(window, 256)
-    } else {
-        ContextBudget::new(window, 256)
-    });
+    // Match the server window, keeping 256 tokens for the reply.
+    let policy = ContextPolicy::new(ContextBudget::new(window, 256).with_protocol_overhead(256));
     let agent = Agent::builder("notes", model)
         .instructions("You keep short notes.")
         .context_policy(policy)

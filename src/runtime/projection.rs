@@ -344,6 +344,16 @@ mod tests {
     }
 
     #[test]
+    fn protected_payload_exactly_at_budget_fits() {
+        let history = vec![Message::user("task")];
+        let tokens = message_tokens(&CharTokenEstimator::default(), &history[0]);
+        let exact = ContextPolicy::new(ContextBudget::new(tokens, 0));
+        assert!(project(&exact, true, 0, &history, 0, 0, None).is_ok());
+        let short = ContextPolicy::new(ContextBudget::new(tokens - 1, 0));
+        assert!(project(&short, true, 0, &history, 0, 0, None).is_err());
+    }
+
+    #[test]
     fn blocks_are_counted_and_shortened_to_the_same_limit() {
         let est = crate::runtime::CharTokenEstimator::default();
         let image = ContentBlock::image(crate::message::ImageFormat::Png, "x".repeat(100_000));

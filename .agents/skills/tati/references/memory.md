@@ -47,4 +47,4 @@ block. Never stored in `Context.messages`; visible in `HookKind::BeforeModelCall
 
 - Writes are explicit; there is no automatic extraction.
 - Do not put instructions in memory text expecting them to be obeyed: it is data.
-- Test with `MockModel` and `mock.requests()`; use `ContextBudget::below_floor` for tight budgets.
+- Test with `MockModel` and `mock.requests()`; use `ContextBudget::new` for tight budgets.

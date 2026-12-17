@@ -4,30 +4,26 @@ Tati targets small local models: **Qwen3.5 4B and 9B**, served by Ollama or `lla
 which will be fine-tuned later. This page lists the rules that follow from that choice and
 the harness that measures them.
 
-## The 32k context floor
+## Choosing a context window
 
-`ContextBudget` has a minimum and default window of 32,768 tokens
-(`ContextBudget::MIN_CONTEXT_WINDOW`). Tool schemas, history and a reply do not fit a small
-window reliably.
+The optional default context policy uses a 32,768-token window, a 4,096-token reply reserve
+and 256 tokens of template overhead. A smaller or larger window can be configured explicitly:
 
 ```rust
+let policy = ContextPolicy::new(ContextBudget::new(8_192, 1_024)
+    .with_protocol_overhead(256));
 let agent = Agent::builder("helper", model)
     .instructions("..")
-    .context_policy(ContextPolicy::default()) // 32,768 window, 4,096 reserve
+    .context_policy(policy)
     .build()?;
 ```
 
-The context policy is opt-in: an agent built without `.context_policy(..)` sends its whole
-history and the floor does not apply to it. The 32k floor binds agents that configure a
-policy, and `.context_policy(ContextPolicy::default())` is the recommended small-model setup.
-
-`ContextBudget::new(4_096, 512)` still constructs, but `build()` returns
-`AgentBuildError::ContextWindowTooSmall { window, minimum }`. The explicit opt-out is
-`ContextBudget::below_floor(window, reserve)`; use it in tests that need a tiny window, not
-for a real model.
-
-The budget describes the window the server really runs with. Ollama's default is smaller:
-start it with `OLLAMA_CONTEXT_LENGTH=32768`, and `llama-server` with `--ctx-size 32768`.
+Match the effective server window, for example Ollama's `num_ctx` or llama-server's
+`--ctx-size`. Tati does not configure the server. Smaller windows leave less room for tool
+schemas, prompts and history; token estimates are approximate. A protected payload that does
+not fit fails before the model call. The qualification below measures 32k, not 4k or 8k;
+measure your workload and hardware separately. Without a context policy, Tati sends the whole
+history and does not automatically fit it to the server window.
 
 ## Bounded integers in output schemas
 

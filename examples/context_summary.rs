@@ -26,7 +26,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "The user asked twelve questions. Their favourite colour is blue.",
     )]));
     // Summarise above 600 estimated tokens and come down to about 300.
-    let policy = ContextPolicy::new(ContextBudget::below_floor(4_000, 0)).with_summarizer(
+    let policy = ContextPolicy::new(ContextBudget::new(4_000, 0)).with_summarizer(
         summarizer,
         SummaryPolicy::new(600, 300).with_max_summary_tokens(60),
     );

@@ -76,16 +76,12 @@ impl TokenEstimator for CharTokenEstimator {
 /// `context_window` is the *effective* window the server runs with (for example Ollama's
 /// `num_ctx` or `llama-server --ctx-size`), not the model's advertised maximum. The
 /// generation reserve is kept free for the reply; the protocol overhead covers text the
-/// model layer adds that the agent cannot see (a chat template, the prompt-JSON tool
-/// protocol of `ToolCallMode::PromptJson`).
+/// model layer adds that the agent cannot see, such as a chat template. Prompt-JSON
+/// protocol text is counted automatically from the wire request.
 ///
-/// Tati targets small local models (Qwen3.5 4B and 9B) and needs room for tool schemas,
-/// history and a reply, so the window must be at least [`MIN_CONTEXT_WINDOW`]
-/// (32,768 tokens). `AgentBuilder::build` refuses a smaller window with
-/// `AgentBuildError::ContextWindowTooSmall`; [`below_floor`](Self::below_floor) is the
-/// explicit opt-out, meant for tests.
-///
-/// [`MIN_CONTEXT_WINDOW`]: Self::MIN_CONTEXT_WINDOW
+/// Choose a window that matches the server and leave room for the reply, templates and
+/// protected content. Small windows may need fewer tools or shorter prompts. Estimates are
+/// approximate and do not change the server's own context configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContextBudget {
     context_window: usize,
@@ -95,13 +91,13 @@ pub struct ContextBudget {
 }
 
 impl ContextBudget {
-    /// The smallest supported context window, in tokens.
+    /// The historical minimum and current default window, in tokens.
     pub const MIN_CONTEXT_WINDOW: usize = 32_768;
 
     /// A window of `context_window` tokens with `generation_reserve` tokens held back.
     ///
-    /// A window under [`MIN_CONTEXT_WINDOW`](Self::MIN_CONTEXT_WINDOW) is accepted here but
-    /// rejected when the agent is built; use [`below_floor`](Self::below_floor) to opt out.
+    /// Constructs any window; agent building rejects a zero request budget after reserve
+    /// and overhead.
     pub const fn new(context_window: usize, generation_reserve: usize) -> Self {
         Self {
             context_window,
@@ -111,8 +107,7 @@ impl ContextBudget {
         }
     }
 
-    /// Like [`new`](Self::new) but allowed to be smaller than the 32k floor. This is the
-    /// explicit opt-out for tests and tiny experiments; do not use it for a real model.
+    /// Legacy opt-out from the former 32k floor. [`new`](Self::new) now supports small windows.
     pub const fn below_floor(context_window: usize, generation_reserve: usize) -> Self {
         Self {
             allow_small_window: true,
@@ -120,7 +115,8 @@ impl ContextBudget {
         }
     }
 
-    /// Whether this budget is allowed to be under the 32k floor.
+    /// Whether the legacy small-window opt-out was selected; all windows are now permitted.
+    /// Budgets made with this opt-out retain their historical distinct equality value.
     pub const fn allows_small_window(&self) -> bool {
         self.allow_small_window
     }
@@ -157,7 +153,7 @@ impl ContextBudget {
 }
 
 impl Default for ContextBudget {
-    /// The 32,768-token floor with 4,096 tokens held back for the reply and 256 for what the
+    /// The 32,768-token default with 4,096 tokens held back for the reply and 256 for what the
     /// chat template adds around tools (about 240 for Qwen3.5).
     fn default() -> Self {
         Self::new(Self::MIN_CONTEXT_WINDOW, 4_096).with_protocol_overhead(256)

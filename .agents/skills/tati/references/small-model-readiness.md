@@ -5,20 +5,19 @@ structured-output reliability.
 
 ## Contents
 
-- Target models and the 32k floor
+- Target models and context windows
 - Bounded integer schemas
 - Sampling and thinking
 - Known limits at 32k
 - The evaluation harness
 
-## Target models and the 32k floor
+## Target models and context windows
 
-Tati targets Qwen3.5 4B and 9B on Ollama or `llama-server`. `ContextBudget::MIN_CONTEXT_WINDOW`
-is 32,768 and `ContextBudget::default()` is that window with a 4,096 reserve and 256 for the chat template. The policy is opt-in: the floor applies to agents that configure one, and
-`.context_policy(ContextPolicy::default())` is the small-model setup. A smaller window
-fails `AgentBuilder::build()` with `AgentBuildError::ContextWindowTooSmall { window, minimum }`.
-Tests opt out with `ContextBudget::below_floor(window, reserve)`. The server must really run
-with the window (`OLLAMA_CONTEXT_LENGTH=32768`, `llama-server --ctx-size 32768`).
+Tati targets Qwen3.5 4B and 9B on Ollama or `llama-server`. `ContextBudget::default()`
+uses a 32,768 window, 4,096 reply reserve and 256 template overhead. `ContextBudget::new`
+accepts any window with a nonempty budget, including 4k and 8k; match the actual server
+configuration and allow headroom for estimates, prompts and tools. The policy is opt-in.
+Existing live qualification covers 32k, not smaller windows.
 
 ## Bounded integer schemas
 
