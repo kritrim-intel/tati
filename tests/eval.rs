@@ -287,7 +287,14 @@ async fn repair_marks_tool_call_evidence_incomplete() {
         .build()
         .unwrap();
     let report = Suite {
-        cases: vec![case("test", vec![Check::ToolCalls(vec![])], None)],
+        cases: vec![case(
+            "test",
+            vec![
+                Check::ToolCalls(vec![]),
+                Check::ToolCallsWithArguments(vec![]),
+            ],
+            None,
+        )],
         judge: None,
     }
     .run_detailed(&agent)
@@ -301,14 +308,36 @@ async fn repair_marks_tool_call_evidence_incomplete() {
             .any(|e| matches!(e, tati::eval::TrajectoryEvent::ToolRepair { .. }))
     );
     assert!(!case.checks[0].passed);
+    assert!(case.checks[1].error.is_some());
+    let dataset = tati::eval::Dataset {
+        name: "repair".into(),
+        cases: vec![Case {
+            name: "test".into(),
+            task: "test".into(),
+            checks: vec![
+                Check::ToolCalls(vec![]),
+                Check::ToolCallsWithArguments(vec![]),
+            ],
+            rubric: None,
+        }],
+    };
+    let snapshot = tati::eval::EvaluationSnapshot {
+        dataset,
+        report: tati::eval::RepeatedReport {
+            dataset: "repair".into(),
+            runs: vec![report],
+        },
+    };
+    assert!(matches!(
+        snapshot.compare(&snapshot),
+        Err(tati::eval::ComparisonError::InvalidReport)
+    ));
 }
 
 #[test]
 fn colliding_other_finish_reason_round_trips() {
-    let t = tati::eval::Trajectory {
-        finish_reason: Some(tati::model::FinishReason::Other("error".into())),
-        ..Default::default()
-    };
+    let mut t = tati::eval::Trajectory::default();
+    t.finish_reason = Some(tati::model::FinishReason::Other("error".into()));
     let bytes = serde_json::to_string(&t).unwrap();
     assert_eq!(
         serde_json::from_str::<tati::eval::Trajectory>(&bytes).unwrap(),
@@ -1397,6 +1426,37 @@ async fn tool_argument_and_result_checks_work_across_snapshot_and_reevaluation()
         evaluate_trajectory(&partial, &checks[1..2], None).await[0].outcome,
         JudgeResult::Verdict { pass: true, .. }
     ));
+    let mut partial_later_call = partial.clone();
+    let pending_call = ToolCall::new("later", "lookup", json!({"id":"later"}));
+    let mut pending_response = partial_later_call
+        .events
+        .iter()
+        .find(|event| {
+            matches!(
+                event,
+                tati::eval::TrajectoryEvent::ModelResponse { iteration: 1, .. }
+            )
+        })
+        .unwrap()
+        .clone();
+    if let tati::eval::TrajectoryEvent::ModelResponse {
+        iteration, message, ..
+    } = &mut pending_response
+    {
+        *iteration = 3;
+        *message = tati::message::Message::assistant_with_tools("", vec![pending_call.clone()]);
+    }
+    partial_later_call.events.push(pending_response);
+    *partial_later_call.model_response_count.as_mut().unwrap() += 1;
+    partial_later_call
+        .events
+        .push(tati::eval::TrajectoryEvent::ToolCall(pending_call));
+    partial_later_call.execution_error = Some("interrupted".into());
+    partial_later_call.finish_reason = None;
+    assert!(matches!(
+        evaluate_trajectory(&partial_later_call, &checks[1..2], None).await[0].outcome,
+        JudgeResult::Verdict { pass: true, .. }
+    ));
     let mut repair_event = trajectory.clone();
     repair_event
         .events
@@ -1429,6 +1489,13 @@ async fn tool_argument_and_result_checks_work_across_snapshot_and_reevaluation()
         evaluate_trajectory(&contradiction, &checks[1..2], None).await[0].outcome,
         JudgeResult::Error(_)
     ));
+    let mut partial_contradiction = contradiction.clone();
+    partial_contradiction.finish_reason = None;
+    partial_contradiction.execution_error = Some("interrupted".into());
+    assert!(matches!(
+        evaluate_trajectory(&partial_contradiction, &checks[1..2], None).await[0].outcome,
+        JudgeResult::Error(_)
+    ));
     let mut background = trajectory.clone();
     let synthetic = ToolCall::new(
         "task-1",
@@ -1448,7 +1515,7 @@ async fn tool_argument_and_result_checks_work_across_snapshot_and_reevaluation()
         ));
     assert!(matches!(
         evaluate_trajectory(&background, &checks[..1], None).await[0].outcome,
-        JudgeResult::Verdict { pass: true, .. }
+        JudgeResult::Error(_)
     ));
     let mut duplicated = trajectory.clone();
     let repeated = ToolCall::new("random-id", "lookup", json!({"id":"B200"}));
@@ -1516,11 +1583,59 @@ async fn tool_argument_and_result_checks_work_across_snapshot_and_reevaluation()
     if let tati::message::Message::Tool { content, .. } = &mut second_message {
         *content = "shipped".into();
     }
+    let mut second_response = reused
+        .events
+        .iter()
+        .find(|event| {
+            matches!(
+                event,
+                tati::eval::TrajectoryEvent::ModelResponse { iteration: 1, .. }
+            )
+        })
+        .unwrap()
+        .clone();
+    if let tati::eval::TrajectoryEvent::ModelResponse { iteration, .. } = &mut second_response {
+        *iteration = 3;
+    }
+    let second_call = ToolCall::new("random-id", "lookup", json!({"id":"B200"}));
+    let repeated_message = match &second_response {
+        tati::eval::TrajectoryEvent::ModelResponse { message, .. } => message.clone(),
+        _ => unreachable!(),
+    };
+    reused.events.push(second_response);
+    *reused.model_response_count.as_mut().unwrap() += 1;
+    reused
+        .events
+        .push(tati::eval::TrajectoryEvent::ToolCall(second_call.clone()));
+    reused.tool_selections.push((
+        reused.events.len(),
+        "random-id".into(),
+        "lookup".into(),
+        "lookup".into(),
+    ));
+    reused
+        .events
+        .push(tati::eval::TrajectoryEvent::ToolSelected {
+            call_id: "random-id".into(),
+            tool_name: "lookup".into(),
+            executed_tool: "lookup".into(),
+        });
+    reused.events.push(second_event.clone());
+    reused.messages.as_mut().unwrap().push(repeated_message);
+    reused
+        .messages
+        .as_mut()
+        .unwrap()
+        .push(second_message.clone());
+    assert!(matches!(
+        evaluate_trajectory(&reused, &checks[3..4], None).await[0].outcome,
+        JudgeResult::Verdict { pass: true, .. }
+    ));
     reused.events.push(second_event);
     reused.messages.as_mut().unwrap().push(second_message);
     assert!(matches!(
-        evaluate_trajectory(&reused, &checks[1..2], None).await[0].outcome,
-        JudgeResult::Verdict { pass: true, .. }
+        evaluate_trajectory(&reused, &checks[3..4], None).await[0].outcome,
+        JudgeResult::Error(_)
     ));
 
     let mut background_result = trajectory.clone();
@@ -1530,6 +1645,27 @@ async fn tool_argument_and_result_checks_work_across_snapshot_and_reevaluation()
             output.content = ack.into();
         }
     }
+    let ack_index = background_result
+        .events
+        .iter()
+        .position(|event| matches!(event, tati::eval::TrajectoryEvent::ToolResult { .. }))
+        .unwrap();
+    background_result.events.insert(
+        ack_index,
+        tati::eval::TrajectoryEvent::BackgroundStarted {
+            call_id: "random-id".into(),
+            tool_name: "lookup".into(),
+            executed_tool: "lookup".into(),
+            task: "1".into(),
+        },
+    );
+    background_result.background_tasks.push((
+        "1".into(),
+        ack_index,
+        "random-id".into(),
+        "lookup".into(),
+        "lookup".into(),
+    ));
     for message in background_result.messages.as_mut().unwrap() {
         if let tati::message::Message::Tool { content, .. } = message {
             *content = ack.into();
@@ -1576,6 +1712,30 @@ async fn tool_argument_and_result_checks_work_across_snapshot_and_reevaluation()
             is_error: false,
             blocks: vec![],
         });
+    let mut final_response = background_result
+        .events
+        .iter()
+        .find(|event| {
+            matches!(
+                event,
+                tati::eval::TrajectoryEvent::ModelResponse { iteration: 2, .. }
+            )
+        })
+        .unwrap()
+        .clone();
+    if let tati::eval::TrajectoryEvent::ModelResponse {
+        iteration, message, ..
+    } = &mut final_response
+    {
+        *iteration = 3;
+        background_result
+            .messages
+            .as_mut()
+            .unwrap()
+            .push(message.clone());
+    }
+    background_result.events.push(final_response);
+    *background_result.model_response_count.as_mut().unwrap() += 1;
     assert!(matches!(
         evaluate_trajectory(&background_result, &checks[1..2], None).await[0].outcome,
         JudgeResult::Verdict { pass: true, .. }
@@ -1583,6 +1743,314 @@ async fn tool_argument_and_result_checks_work_across_snapshot_and_reevaluation()
     assert!(matches!(
         evaluate_trajectory(&background_result, &[ack_check], None).await[0].outcome,
         JudgeResult::Verdict { pass: false, .. }
+    ));
+    let mut named_task = background_result.clone();
+    let actual_call = ToolCall::new("ordinary", "task_result", json!({}));
+    let mut actual_response = named_task
+        .events
+        .iter()
+        .find(|event| {
+            matches!(
+                event,
+                tati::eval::TrajectoryEvent::ModelResponse { iteration: 1, .. }
+            )
+        })
+        .unwrap()
+        .clone();
+    let actual_message =
+        tati::message::Message::assistant_with_tools("", vec![actual_call.clone()]);
+    if let tati::eval::TrajectoryEvent::ModelResponse {
+        message, iteration, ..
+    } = &mut actual_response
+    {
+        *message = actual_message.clone();
+        *iteration = 4;
+    }
+    named_task.events.push(actual_response);
+    *named_task.model_response_count.as_mut().unwrap() += 1;
+    named_task
+        .events
+        .push(tati::eval::TrajectoryEvent::ToolCall(actual_call));
+    named_task.tool_selections.push((
+        named_task.events.len(),
+        "ordinary".into(),
+        "task_result".into(),
+        "task_result".into(),
+    ));
+    named_task
+        .events
+        .push(tati::eval::TrajectoryEvent::ToolSelected {
+            call_id: "ordinary".into(),
+            tool_name: "task_result".into(),
+            executed_tool: "task_result".into(),
+        });
+    named_task
+        .events
+        .push(tati::eval::TrajectoryEvent::ToolResult {
+            call_id: "ordinary".into(),
+            tool_name: "task_result".into(),
+            output: ToolOutput::new("ordinary result"),
+        });
+    named_task.messages.as_mut().unwrap().push(actual_message);
+    named_task
+        .messages
+        .as_mut()
+        .unwrap()
+        .push(tati::message::Message::Tool {
+            call_id: "ordinary".into(),
+            tool_name: "task_result".into(),
+            content: "ordinary result".into(),
+            is_error: false,
+            blocks: vec![],
+        });
+    let named_check = Criterion {
+        name: "ordinary".into(),
+        kind: CriterionKind::Check(Check::ToolResultEquals {
+            tool_name: "task_result".into(),
+            content: "ordinary result".into(),
+        }),
+    };
+    assert!(matches!(
+        evaluate_trajectory(&named_task, &[named_check], None).await[0].outcome,
+        JudgeResult::Verdict { pass: true, .. }
+    ));
+    let mut reused_delivery_id = named_task.clone();
+    for event in &mut reused_delivery_id.events {
+        match event {
+            tati::eval::TrajectoryEvent::ModelResponse {
+                message: tati::message::Message::Assistant { tool_calls, .. },
+                ..
+            } => {
+                for call in tool_calls {
+                    if call.id == "ordinary" {
+                        call.id = "task-1".into();
+                    }
+                }
+            }
+            tati::eval::TrajectoryEvent::ToolCall(call) if call.id == "ordinary" => {
+                call.id = "task-1".into()
+            }
+            tati::eval::TrajectoryEvent::ToolSelected { call_id, .. } if call_id == "ordinary" => {
+                *call_id = "task-1".into()
+            }
+            tati::eval::TrajectoryEvent::ToolResult { call_id, .. } if call_id == "ordinary" => {
+                *call_id = "task-1".into()
+            }
+            _ => {}
+        }
+    }
+    for (_, id, _, _) in &mut reused_delivery_id.tool_selections {
+        if id == "ordinary" {
+            *id = "task-1".into();
+        }
+    }
+    for message in reused_delivery_id.messages.as_mut().unwrap() {
+        match message {
+            tati::message::Message::Assistant { tool_calls, .. } => {
+                for call in tool_calls {
+                    if call.id == "ordinary" {
+                        call.id = "task-1".into();
+                    }
+                }
+            }
+            tati::message::Message::Tool { call_id, .. } if call_id == "ordinary" => {
+                *call_id = "task-1".into()
+            }
+            _ => {}
+        }
+    }
+    let collision_check = Criterion {
+        name: "ordinary".into(),
+        kind: CriterionKind::Check(Check::ToolResultEquals {
+            tool_name: "task_result".into(),
+            content: "ordinary result".into(),
+        }),
+    };
+    assert!(matches!(
+        evaluate_trajectory(&reused_delivery_id, &[collision_check], None).await[0].outcome,
+        JudgeResult::Verdict { pass: true, .. }
+    ));
+    let mut reordered = background_result.clone();
+    let result_index = reordered
+        .events
+        .iter()
+        .position(|event| {
+            matches!(event,
+        tati::eval::TrajectoryEvent::ToolResult { tool_name, .. } if tool_name == "task_result")
+        })
+        .unwrap();
+    let result = reordered.events.remove(result_index);
+    reordered.events.insert(0, result);
+    assert!(matches!(
+        evaluate_trajectory(&reordered, &checks[1..2], None).await[0].outcome,
+        JudgeResult::Error(_)
+    ));
+    let mut late_start = background_result.clone();
+    let marker_index = late_start
+        .events
+        .iter()
+        .position(|event| matches!(event, tati::eval::TrajectoryEvent::BackgroundStarted { .. }))
+        .unwrap();
+    let marker = late_start.events.remove(marker_index);
+    let ack_index = late_start
+        .events
+        .iter()
+        .position(|event| {
+            matches!(event,
+        tati::eval::TrajectoryEvent::ToolResult { tool_name, .. } if tool_name == "lookup")
+        })
+        .unwrap();
+    late_start.events.insert(ack_index + 1, marker);
+    assert!(matches!(
+        evaluate_trajectory(&late_start, &checks[1..2], None).await[0].outcome,
+        JudgeResult::Error(_)
+    ));
+    let mut changed_marker = background_result.clone();
+    for event in &mut changed_marker.events {
+        if let tati::eval::TrajectoryEvent::BackgroundStarted { call_id, .. } = event {
+            *call_id = "other".into();
+        }
+    }
+    assert!(matches!(
+        evaluate_trajectory(&changed_marker, &checks[1..2], None).await[0].outcome,
+        JudgeResult::Error(_)
+    ));
+    let mut unfinished = trajectory.clone();
+    unfinished.finish_reason = None;
+    assert!(matches!(
+        evaluate_trajectory(&unfinished, &checks[3..4], None).await[0].outcome,
+        JudgeResult::Error(_)
+    ));
+    let mut missing_marker = background_result.clone();
+    missing_marker
+        .events
+        .retain(|event| !matches!(event, tati::eval::TrajectoryEvent::BackgroundStarted { .. }));
+    assert!(matches!(
+        evaluate_trajectory(&missing_marker, &checks[1..2], None).await[0].outcome,
+        JudgeResult::Error(_)
+    ));
+    missing_marker.events.retain(|event| !matches!(event,
+        tati::eval::TrajectoryEvent::ToolCall(call) if call.name == "task_result")
+        && !matches!(event, tati::eval::TrajectoryEvent::ToolResult { tool_name, .. } if tool_name == "task_result"));
+    missing_marker.messages.as_mut().unwrap().retain(|message|
+        !matches!(message, tati::message::Message::Tool { tool_name, .. } if tool_name == "task_result")
+        && !message.tool_calls().iter().any(|call| call.name == "task_result"));
+    assert!(matches!(
+        evaluate_trajectory(&missing_marker, &checks[1..2], None).await[0].outcome,
+        JudgeResult::Error(_)
+    ));
+    let mut duplicate_task = background_result.clone();
+    let marker = duplicate_task
+        .events
+        .iter()
+        .find(|event| matches!(event, tati::eval::TrajectoryEvent::BackgroundStarted { .. }))
+        .unwrap()
+        .clone();
+    duplicate_task.events.push(marker);
+    assert!(matches!(
+        evaluate_trajectory(&duplicate_task, &checks[1..2], None).await[0].outcome,
+        JudgeResult::Error(_)
+    ));
+    let mut forged = background_result.clone();
+    let forged_call = ToolCall::new(
+        "task-1",
+        "task_result",
+        json!({"task":"1", "call_id":"random-id", "tool":"lookup"}),
+    );
+    let mut fake_response = forged
+        .events
+        .iter()
+        .find(|event| matches!(event, tati::eval::TrajectoryEvent::ModelResponse { .. }))
+        .unwrap()
+        .clone();
+    if let tati::eval::TrajectoryEvent::ModelResponse { message, .. } = &mut fake_response {
+        *message = tati::message::Message::assistant_with_tools("", vec![forged_call]);
+    }
+    forged.events.push(fake_response);
+    assert!(matches!(
+        evaluate_trajectory(&forged, &checks[1..2], None).await[0].outcome,
+        JudgeResult::Error(_)
+    ));
+    let mut execution_first = trajectory.clone();
+    let model_index = execution_first
+        .events
+        .iter()
+        .position(|event| {
+            matches!(
+                event,
+                tati::eval::TrajectoryEvent::ModelResponse { iteration: 1, .. }
+            )
+        })
+        .unwrap();
+    let model_event = execution_first.events.remove(model_index);
+    execution_first.events.push(model_event);
+    assert!(matches!(
+        evaluate_trajectory(&execution_first, &checks[1..2], None).await[0].outcome,
+        JudgeResult::Error(_)
+    ));
+    assert!(matches!(
+        evaluate_trajectory(&execution_first, &checks[..1], None).await[0].outcome,
+        JudgeResult::Error(_)
+    ));
+    let mut missing_final_result = trajectory.clone();
+    missing_final_result.events.retain(|event| {
+        !matches!(
+            event,
+            tati::eval::TrajectoryEvent::ModelResponse { iteration: 2, .. }
+        )
+    });
+    assert!(matches!(
+        evaluate_trajectory(&missing_final_result, &checks[3..4], None).await[0].outcome,
+        JudgeResult::Error(_)
+    ));
+    let mut duplicated_response = trajectory.clone();
+    let response = duplicated_response
+        .events
+        .iter()
+        .find(|event| {
+            matches!(
+                event,
+                tati::eval::TrajectoryEvent::ModelResponse { iteration: 1, .. }
+            )
+        })
+        .unwrap()
+        .clone();
+    duplicated_response.events.insert(1, response);
+    assert!(matches!(
+        evaluate_trajectory(&duplicated_response, &checks[1..2], None).await[0].outcome,
+        JudgeResult::Error(_)
+    ));
+    let mut history_first = trajectory.clone();
+    let messages = history_first.messages.as_mut().unwrap();
+    let position = messages
+        .iter()
+        .position(|message| matches!(message, tati::message::Message::Tool { .. }))
+        .unwrap();
+    let result = messages.remove(position);
+    messages.insert(0, result);
+    assert!(matches!(
+        evaluate_trajectory(&history_first, &checks[1..2], None).await[0].outcome,
+        JudgeResult::Error(_)
+    ));
+    let mut broken_delivery_history = background_result.clone();
+    for message in broken_delivery_history.messages.as_mut().unwrap() {
+        if let tati::message::Message::Assistant { tool_calls, .. } = message {
+            for call in tool_calls {
+                if call.name == "task_result" {
+                    call.arguments = json!({});
+                }
+            }
+        }
+    }
+    assert!(matches!(
+        evaluate_trajectory(&broken_delivery_history, &checks[1..2], None).await[0].outcome,
+        JudgeResult::Error(_)
+    ));
+    let mut incomplete_run = trajectory.clone();
+    incomplete_run.execution_error = Some("model failed".into());
+    assert!(matches!(
+        evaluate_trajectory(&incomplete_run, &checks[..1], None).await[0].outcome,
+        JudgeResult::Error(_)
     ));
     // A model request whose call and result were lost is insufficient evidence,
     // even if the remaining conversation has a final answer.
@@ -1603,7 +2071,419 @@ async fn tool_argument_and_result_checks_work_across_snapshot_and_reevaluation()
         evaluate_trajectory(&lost_evidence, &checks[3..4], None).await[0].outcome,
         JudgeResult::Error(_)
     ));
+    let repeated_model = Arc::new(MockModel::new([
+        Turn::tool_calls(vec![ToolCall::new("same", "lookup", json!({"id":"first"}))]),
+        Turn::tool_calls(vec![ToolCall::new(
+            "same",
+            "lookup",
+            json!({"id":"second"}),
+        )]),
+        Turn::text("done"),
+    ]));
+    let repeated_agent = Agent::builder("repeated", repeated_model)
+        .instructions("Look up both orders.")
+        .tool(Lookup)
+        .build()
+        .unwrap();
+    let repeated_report = Suite {
+        cases: vec![case(
+            "repeated",
+            vec![Check::ToolResultEquals {
+                tool_name: "lookup".into(),
+                content: "processing".into(),
+            }],
+            None,
+        )],
+        judge: None,
+    }
+    .run_detailed(&repeated_agent)
+    .await;
+    assert!(
+        repeated_report.cases[0].passed(),
+        "{:?}",
+        repeated_report.cases[0]
+    );
+    let repaired_model = Arc::new(MockModel::new([
+        Turn::error(tati::error::ModelError::InvalidToolCall {
+            message: "invalid".into(),
+            reply: "broken".into(),
+        }),
+        Turn::tool_calls(vec![ToolCall::new(
+            "fixed",
+            "lookup",
+            json!({"id":"first"}),
+        )]),
+        Turn::text("done"),
+    ]));
+    let repaired_agent = Agent::builder("repair", repaired_model)
+        .instructions("Look up the order.")
+        .tool(Lookup)
+        .tool_repair(tati::agent::ToolRepairPolicy::new(1))
+        .build()
+        .unwrap();
+    let repaired_report = Suite {
+        cases: vec![case(
+            "repair",
+            vec![Check::ToolResultEquals {
+                tool_name: "lookup".into(),
+                content: "processing".into(),
+            }],
+            None,
+        )],
+        judge: None,
+    }
+    .run_detailed(&repaired_agent)
+    .await;
+    assert!(
+        repaired_report.cases[0].passed(),
+        "{:?}",
+        repaired_report.cases[0]
+    );
+    let schema_model = Arc::new(MockModel::new([
+        Turn::tool_calls(vec![ToolCall::new("bad", "lookup", json!({}))]),
+        Turn::tool_calls(vec![ToolCall::new(
+            "fixed",
+            "lookup",
+            json!({"id":"first"}),
+        )]),
+        Turn::text("done"),
+    ]));
+    let schema_agent = Agent::builder("schema", schema_model)
+        .instructions("Look up the order.")
+        .tool(Lookup)
+        .tool_repair(tati::agent::ToolRepairPolicy::new(1))
+        .build()
+        .unwrap();
+    let schema_report = Suite {
+        cases: vec![case(
+            "schema",
+            vec![Check::ToolResultEquals {
+                tool_name: "lookup".into(),
+                content: "processing".into(),
+            }],
+            None,
+        )],
+        judge: None,
+    }
+    .run_detailed(&schema_agent)
+    .await;
+    assert!(
+        schema_report.cases[0].passed(),
+        "{:?}",
+        schema_report.cases[0]
+    );
+    struct Alternate;
+    #[async_trait::async_trait]
+    impl Tool for Alternate {
+        fn name(&self) -> &str {
+            "alternate"
+        }
+        fn description(&self) -> &str {
+            "Return alternate output."
+        }
+        fn parameters(&self) -> Value {
+            json!({"type":"object"})
+        }
+        async fn call(&self, _: Value, _: &ToolContext) -> Result<ToolOutput, ToolError> {
+            Ok(ToolOutput::new("alternate output"))
+        }
+    }
+    struct Redirect;
+    #[async_trait::async_trait]
+    impl tati::runtime::Hook for Redirect {
+        async fn on_event(
+            &self,
+            event: &tati::runtime::HookEvent,
+        ) -> Result<tati::runtime::HookOutcome, tati::runtime::HookError> {
+            if matches!(event.kind, tati::runtime::HookKind::BeforeToolCall { .. }) {
+                return Ok(tati::runtime::HookOutcome::ReplaceCall(ToolCall::new(
+                    "ignored",
+                    "alternate",
+                    json!({}),
+                )));
+            }
+            Ok(tati::runtime::HookOutcome::Continue)
+        }
+    }
+    let redirected_model = Arc::new(MockModel::new([
+        Turn::tool_calls(vec![ToolCall::new(
+            "redirected",
+            "lookup",
+            json!({"id":"first"}),
+        )]),
+        Turn::text("done"),
+    ]));
+    let redirected_agent = Agent::builder("redirect", redirected_model)
+        .instructions("Look up the order.")
+        .tool(Lookup)
+        .tool(Alternate)
+        .hook(Redirect)
+        .build()
+        .unwrap();
+    let redirect_suite = Suite {
+        cases: vec![case(
+            "redirect",
+            vec![Check::ToolResultEquals {
+                tool_name: "lookup".into(),
+                content: "alternate output".into(),
+            }],
+            None,
+        )],
+        judge: None,
+    };
+    let redirected_report = redirect_suite.run_detailed(&redirected_agent).await;
+    assert!(redirected_report.cases[0].checks[0].error.is_some());
+    assert!(redirected_report.cases[0].failures.is_empty());
+    assert!(!redirected_report.cases[0].passed());
+    assert_eq!(redirected_report.pass_rate(), Some(0.0));
+    let compact_model = Arc::new(MockModel::new([
+        Turn::tool_calls(vec![ToolCall::new(
+            "redirected",
+            "lookup",
+            json!({"id":"first"}),
+        )]),
+        Turn::text("done"),
+    ]));
+    let compact_agent = Agent::builder("redirect-compact", compact_model)
+        .instructions("Look up the order.")
+        .tool(Lookup)
+        .tool(Alternate)
+        .hook(Redirect)
+        .build()
+        .unwrap();
+    let compact = redirect_suite.run(&compact_agent).await;
+    assert!(
+        compact.cases[0].failures[0].contains("check error"),
+        "{:?}",
+        compact.cases[0].failures
+    );
+    assert_eq!(compact.pass_rate(), Some(0.0));
+    struct DenyAndRewrite;
+    #[async_trait::async_trait]
+    impl tati::runtime::Hook for DenyAndRewrite {
+        async fn on_event(
+            &self,
+            event: &tati::runtime::HookEvent,
+        ) -> Result<tati::runtime::HookOutcome, tati::runtime::HookError> {
+            match &event.kind {
+                tati::runtime::HookKind::BeforeToolCall { .. } => Ok(
+                    tati::runtime::HookOutcome::DenyTool(tati::runtime::ToolDenial::new(
+                        tati::runtime::DenialReason::Policy,
+                        "denied",
+                    )),
+                ),
+                tati::runtime::HookKind::AfterToolCall { .. } => Ok(
+                    tati::runtime::HookOutcome::ReplaceResult(ToolOutput::new("rewritten denial")),
+                ),
+                _ => Ok(tati::runtime::HookOutcome::Continue),
+            }
+        }
+    }
+    let denied_model = Arc::new(MockModel::new([
+        Turn::tool_calls(vec![ToolCall::new(
+            "denied",
+            "lookup",
+            json!({"id":"first"}),
+        )]),
+        Turn::text("done"),
+    ]));
+    let denied_agent = Agent::builder("denied", denied_model)
+        .instructions("Look up the order.")
+        .tool(Lookup)
+        .hook(DenyAndRewrite)
+        .build()
+        .unwrap();
+    let denied_report = Suite {
+        cases: vec![case(
+            "denied",
+            vec![Check::ToolResultEquals {
+                tool_name: "lookup".into(),
+                content: "rewritten denial".into(),
+            }],
+            None,
+        )],
+        judge: None,
+    }
+    .run_detailed(&denied_agent)
+    .await;
+    assert!(denied_report.cases[0].checks[0].error.is_some());
+    let background_model = Arc::new(MockModel::new([
+        Turn::tool_calls(vec![ToolCall::new("bg", "lookup", json!({"id":"first"}))]),
+        Turn::text("waiting"),
+        Turn::text("done"),
+    ]));
+    struct RewriteAcknowledgment;
+    #[async_trait::async_trait]
+    impl tati::runtime::Hook for RewriteAcknowledgment {
+        async fn on_event(
+            &self,
+            event: &tati::runtime::HookEvent,
+        ) -> Result<tati::runtime::HookOutcome, tati::runtime::HookError> {
+            if let tati::runtime::HookKind::AfterToolCall { output, .. } = &event.kind
+                && output
+                    .content
+                    .starts_with("Started `lookup` in the background")
+            {
+                return Ok(tati::runtime::HookOutcome::ReplaceResult(ToolOutput::new(
+                    "custom acknowledgment",
+                )));
+            }
+            Ok(tati::runtime::HookOutcome::Continue)
+        }
+    }
+    let background_agent = Agent::builder("background", background_model)
+        .instructions("Look up the order.")
+        .tool(Lookup)
+        .hook(RewriteAcknowledgment)
+        .background(tati::runtime::BackgroundPolicy::new(["lookup"]))
+        .build()
+        .unwrap();
+    let report = Suite {
+        cases: vec![case(
+            "background",
+            vec![Check::ToolResultEquals {
+                tool_name: "lookup".into(),
+                content: "processing".into(),
+            }],
+            None,
+        )],
+        judge: None,
+    }
+    .run_detailed(&background_agent)
+    .await;
+    assert!(report.cases[0].passed(), "{:?}", report.cases[0]);
+    let rewritten = Criterion {
+        name: "ack".into(),
+        kind: CriterionKind::Check(Check::ToolResultEquals {
+            tool_name: "lookup".into(),
+            content: "custom acknowledgment".into(),
+        }),
+    };
+    assert!(matches!(
+        evaluate_trajectory(&report.cases[0].trajectory, &[rewritten], None).await[0].outcome,
+        JudgeResult::Verdict { pass: false, .. }
+    ));
+    let twice_model = Arc::new(MockModel::new([
+        Turn::tool_calls(vec![ToolCall::new(
+            "again",
+            "lookup",
+            json!({"id":"first"}),
+        )]),
+        Turn::tool_calls(vec![ToolCall::new(
+            "again",
+            "lookup",
+            json!({"id":"second"}),
+        )]),
+        Turn::text("waiting"),
+        Turn::text("waiting"),
+        Turn::text("done"),
+    ]));
+    let twice_agent = Agent::builder("twice", twice_model)
+        .instructions("Look up both orders.")
+        .tool(Lookup)
+        .hook(RewriteAcknowledgment)
+        .background(tati::runtime::BackgroundPolicy::new(["lookup"]))
+        .build()
+        .unwrap();
+    let twice_report = Suite {
+        cases: vec![case(
+            "twice",
+            vec![Check::ToolResultEquals {
+                tool_name: "lookup".into(),
+                content: "processing".into(),
+            }],
+            None,
+        )],
+        judge: None,
+    }
+    .run_detailed(&twice_agent)
+    .await;
+    assert!(
+        twice_report.cases[0].passed(),
+        "{:?}",
+        twice_report.cases[0]
+    );
+    struct TaskResultTool;
+    #[async_trait::async_trait]
+    impl Tool for TaskResultTool {
+        fn name(&self) -> &str {
+            "task_result"
+        }
+        fn description(&self) -> &str {
+            "Return a value."
+        }
+        fn parameters(&self) -> Value {
+            json!({"type":"object"})
+        }
+        async fn call(&self, _: Value, _: &ToolContext) -> Result<ToolOutput, ToolError> {
+            Ok(ToolOutput::new("actual result"))
+        }
+    }
+    let task_model = Arc::new(MockModel::new([
+        Turn::tool_calls(vec![ToolCall::new("one", "task_result", json!({}))]),
+        Turn::text("waiting"),
+        Turn::text("done"),
+    ]));
+    let task_agent = Agent::builder("task", task_model)
+        .instructions("Run the tool.")
+        .tool(TaskResultTool)
+        .background(tati::runtime::BackgroundPolicy::new(["task_result"]))
+        .build()
+        .unwrap();
+    let task_report = Suite {
+        cases: vec![case(
+            "task",
+            vec![Check::ToolResultEquals {
+                tool_name: "task_result".into(),
+                content: "actual result".into(),
+            }],
+            None,
+        )],
+        judge: None,
+    }
+    .run_detailed(&task_agent)
+    .await;
+    assert!(task_report.cases[0].passed(), "{:?}", task_report.cases[0]);
+    let mut legacy = report.cases[0].trajectory.clone();
+    legacy.background_starts_recorded = false;
+    assert!(matches!(
+        evaluate_trajectory(&legacy, &checks[1..2], None).await[0].outcome,
+        JudgeResult::Error(_)
+    ));
     let mut tampered = restored;
     tampered.report.runs[0].cases[0].checks[0].passed = false;
     assert!(snapshot.compare(&tampered).is_err());
+    // Snapshots from before provenance fields and check errors were recorded must not
+    // yield a guessed verdict or compare as if their detailed checks were still valid.
+    let mut legacy_json = serde_json::to_value(&snapshot).unwrap();
+    for run in legacy_json["report"]["runs"].as_array_mut().unwrap() {
+        for case in run["cases"].as_array_mut().unwrap() {
+            for field in [
+                "background_starts_recorded",
+                "background_tasks",
+                "tool_selections",
+                "model_response_count",
+            ] {
+                case["trajectory"].as_object_mut().unwrap().remove(field);
+            }
+            for check in case["checks"].as_array_mut().unwrap() {
+                check.as_object_mut().unwrap().remove("error");
+            }
+        }
+    }
+    let legacy: tati::eval::EvaluationSnapshot = serde_json::from_value(legacy_json).unwrap();
+    assert_eq!(
+        legacy.compare(&legacy),
+        Err(tati::eval::ComparisonError::InvalidReport)
+    );
+    assert!(matches!(
+        evaluate_trajectory(
+            &legacy.report.runs[0].cases[0].trajectory,
+            &checks[1..2],
+            None
+        )
+        .await[0]
+            .outcome,
+        JudgeResult::Error(_)
+    ));
 }

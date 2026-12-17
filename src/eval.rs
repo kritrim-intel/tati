@@ -1,7 +1,8 @@
 //! Lightweight evaluation of agent answers and recorded trajectories.
 //!
-//! Each case runs with a fresh context. A judge receives conversation history and model replies, which can
-//! contain sensitive task data and tool output. Use a model you trust with that data.
+//! Each case runs with a fresh context. A suite judge receives conversation history and model replies;
+//! a rubric judge on a saved trajectory receives the saved trajectory, including its captured events.
+//! Both can contain sensitive task data and tool output. Use a model you trust with that data.
 
 mod history;
 pub use history::{EvalSnapshotStore, SnapshotStore, SnapshotStoreError};
@@ -106,7 +107,12 @@ impl Dataset {
 }
 
 /// Evidence captured from a run. Partial evidence remains available if a run fails.
+///
+/// Trajectories captured by [`Suite::run_detailed`] carry the provenance events and
+/// bookkeeping fields required by detailed tool checks. Manually built or older
+/// trajectories without that provenance return an error for those checks.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct Trajectory {
     /// Original task.
     pub task: String,
@@ -123,12 +129,25 @@ pub struct Trajectory {
     pub events: Vec<TrajectoryEvent>,
     /// Whether a tool repair occurred, making requested call evidence incomplete.
     pub tool_calls_incomplete: bool,
+    /// Whether background starts were captured explicitly; absent in older snapshots.
+    #[serde(default)]
+    pub background_starts_recorded: bool,
+    /// Background starts independently retained for detecting missing event evidence.
+    #[serde(default)]
+    pub background_tasks: Vec<(String, usize, String, String, String)>,
+    /// Tool selections independently retained to detect missing event evidence.
+    #[serde(default)]
+    pub tool_selections: Vec<(usize, String, String, String)>,
+    /// Number of model responses recorded; absent in older snapshots.
+    #[serde(default)]
+    pub model_response_count: Option<usize>,
     /// Execution failure, including an incomplete or missing response.
     pub execution_error: Option<String>,
 }
 
 /// The subset of agent events retained in an evaluation trajectory.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum TrajectoryEvent {
     /// A completed model response.
     ModelResponse {
@@ -142,6 +161,19 @@ pub enum TrajectoryEvent {
     },
     /// A tool call started.
     ToolCall(ToolCall),
+    /// The actual tool selected after hooks.
+    ToolSelected {
+        call_id: String,
+        tool_name: String,
+        executed_tool: String,
+    },
+    /// A call began a background task; its immediate result is an acknowledgment.
+    BackgroundStarted {
+        call_id: String,
+        tool_name: String,
+        executed_tool: String,
+        task: String,
+    },
     /// A tool call completed.
     ToolResult {
         call_id: String,
@@ -158,11 +190,15 @@ pub enum TrajectoryEvent {
 
 /// The outcome of one deterministic check.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CheckResult {
     /// Check applied.
     pub check: Check,
-    /// Whether it passed.
+    /// Whether it passed. False when the check could not be evaluated.
     pub passed: bool,
+    /// Why the check could not be evaluated, if its evidence was insufficient.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// Result of an optional model judge.
@@ -174,12 +210,14 @@ pub enum JudgeResult {
     Error(String),
 }
 
-/// Outcome of one case. Failure messages include failed checks and execution errors.
+/// Outcome of one case. Failure messages include failed checks, judge failures and execution
+/// errors. Check evaluation errors are stored in their [`CheckResult::error`] instead.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DetailedCaseResult {
     /// Case name.
     pub name: String,
-    /// Reasons the case failed. An empty list means the case passed.
+    /// Reasons the case failed. Empty when no failure occurred; a case with an unevaluable
+    /// check has no failure entry and does not pass.
     pub failures: Vec<String>,
     /// Captured run evidence, including partial evidence for failures.
     pub trajectory: Trajectory,
@@ -187,6 +225,16 @@ pub struct DetailedCaseResult {
     pub checks: Vec<CheckResult>,
     /// Judge result, absent when no rubric was supplied or no response was produced.
     pub judge: Option<JudgeResult>,
+}
+
+impl DetailedCaseResult {
+    /// True when the case finished normally with no failures and no check evaluation errors.
+    pub fn passed(&self) -> bool {
+        self.failures.is_empty()
+            && self.checks.iter().all(|check| check.error.is_none())
+            && self.trajectory.execution_error.is_none()
+            && self.trajectory.finish_reason == Some(FinishReason::EndTurn)
+    }
 }
 
 /// Results for all cases in execution order.
@@ -197,14 +245,11 @@ pub struct DetailedReport {
 }
 
 impl DetailedReport {
-    /// Fraction of cases that passed, or `None` for an empty suite.
+    /// Fraction of cases that passed, or `None` for an empty suite. Cases with check
+    /// evaluation errors are not counted as passed.
     pub fn pass_rate(&self) -> Option<f64> {
         (!self.cases.is_empty()).then(|| {
-            self.cases
-                .iter()
-                .filter(|case| case.failures.is_empty())
-                .count() as f64
-                / self.cases.len() as f64
+            self.cases.iter().filter(|case| case.passed()).count() as f64 / self.cases.len() as f64
         })
     }
 }
@@ -220,12 +265,13 @@ pub struct RepeatedReport {
 
 impl RepeatedReport {
     /// Fraction of all case attempts that passed, or `None` when there are no attempts.
+    /// Attempts with check evaluation errors are not counted as passed.
     pub fn pass_rate(&self) -> Option<f64> {
         let mut total = 0usize;
         let mut passed = 0usize;
         for case in self.runs.iter().flat_map(|run| &run.cases) {
             total += 1;
-            passed += usize::from(case.failures.is_empty());
+            passed += usize::from(case.passed());
         }
         (total != 0).then(|| passed as f64 / total as f64)
     }
@@ -238,7 +284,7 @@ impl RepeatedReport {
         }
         let mut passed = 0usize;
         for run in &self.runs {
-            passed += usize::from(run.cases.get(index)?.failures.is_empty());
+            passed += usize::from(run.cases.get(index)?.passed());
         }
         Some(passed as f64 / self.runs.len() as f64)
     }
@@ -262,7 +308,7 @@ pub enum ComparisonError {
     /// A snapshot has no cases or no repeats.
     #[error("snapshot has no case attempts")]
     Empty,
-    /// Dataset name, case count, name, or task differs from the enclosed report.
+    /// The report is inconsistent or contains an unevaluable check.
     #[error("report does not match its dataset")]
     InvalidReport,
 }
@@ -410,25 +456,35 @@ impl EvaluationSnapshot {
                                             )
                                         }
                                     };
-                                    &actual.check == expected && actual.passed == expected_passed
+                                    let expected_error =
+                                        matches!(
+                                            expected,
+                                            Check::ToolCallsWithArguments(_)
+                                                | Check::ToolResultEquals { .. }
+                                        ) && new_tool_check(&result.trajectory, expected).is_none();
+                                    &actual.check == expected
+                                        && actual.passed == expected_passed
+                                        && actual.error.is_some() == expected_error
                                 });
                         let judge_matches = result.judge.is_some() == case.rubric.is_some();
-                        let has_failure = result.trajectory.execution_error.is_some()
+                        let failed_checks = result
+                            .checks
+                            .iter()
+                            .filter(|check| !check.passed && check.error.is_none())
+                            .count();
+                        let failure_count =
+                            usize::from(result.trajectory.execution_error.is_some())
+                                + failed_checks
+                                + usize::from(result.judge.as_ref().is_some_and(|judge| {
+                                    !matches!(judge, JudgeResult::Verdict { pass: true, .. })
+                                }));
+                        let has_failure = failure_count != 0
+                            || result.trajectory.execution_error.is_some()
                             || result
                                 .trajectory
                                 .finish_reason
                                 .as_ref()
-                                .is_some_and(|reason| *reason != FinishReason::EndTurn)
-                            || result.checks.iter().any(|check| !check.passed)
-                            || result.judge.as_ref().is_some_and(|judge| {
-                                !matches!(judge, JudgeResult::Verdict { pass: true, .. })
-                            });
-                        let failure_count =
-                            usize::from(result.trajectory.execution_error.is_some())
-                                + result.checks.iter().filter(|check| !check.passed).count()
-                                + usize::from(result.judge.as_ref().is_some_and(|judge| {
-                                    !matches!(judge, JudgeResult::Verdict { pass: true, .. })
-                                }));
+                                .is_some_and(|reason| *reason != FinishReason::EndTurn);
                         let has_repair = result.trajectory.events.iter().any(|event| {
                             matches!(
                                 event,
@@ -473,11 +529,31 @@ impl EvaluationSnapshot {
         }
         self.validate()?;
         candidate.validate()?;
+        if [self, candidate].iter().any(|snapshot| {
+            snapshot
+                .report
+                .runs
+                .iter()
+                .flat_map(|run| run.cases.iter().zip(&snapshot.dataset.cases))
+                .any(|(case, definition)| {
+                    case.checks.iter().any(|check| check.error.is_some())
+                        || (case.checks.len() != definition.checks.len()
+                            && definition.checks.iter().any(|check| {
+                                matches!(
+                                    check,
+                                    Check::ToolCallsWithArguments(_)
+                                        | Check::ToolResultEquals { .. }
+                                )
+                            }))
+                })
+        }) {
+            return Err(ComparisonError::InvalidReport);
+        }
         let counts = |snapshot: &Self| {
             let mut passes = vec![0usize; snapshot.dataset.cases.len()];
             for run in &snapshot.report.runs {
                 for (passed, case) in passes.iter_mut().zip(&run.cases) {
-                    *passed += usize::from(case.failures.is_empty());
+                    *passed += usize::from(case.passed());
                 }
             }
             passes
@@ -525,7 +601,7 @@ impl EvaluationSnapshot {
 pub struct CaseResult {
     /// Case name.
     pub name: String,
-    /// Failure reasons.
+    /// Failure reasons, including flattened check evaluation errors.
     pub failures: Vec<String>,
 }
 /// Compact results returned by [`Suite::run`].
@@ -590,7 +666,9 @@ pub struct CriterionResult {
 
 /// Evaluate criteria in order without executing an agent. Partial trajectories can be judged;
 /// checks that lack the evidence they require return an error rather than a passing verdict.
-/// The judge receives the full trajectory, which can contain sensitive data.
+/// The judge receives the saved trajectory's task, conversation, model replies and captured
+/// events (a subset of runtime events; timing and progress are excluded), which can contain
+/// sensitive data.
 pub async fn evaluate_trajectory(
     trajectory: &Trajectory,
     criteria: &[Criterion],
@@ -613,7 +691,7 @@ pub async fn evaluate_trajectory(
     results
 }
 
-fn is_background_delivery(call: &ToolCall, requested: &[&ToolCall]) -> bool {
+fn is_background_delivery(call: &ToolCall, events: &[TrajectoryEvent]) -> bool {
     let (Some(task), Some(origin_id), Some(tool)) = (
         call.arguments.get("task").and_then(|v| v.as_str()),
         call.arguments.get("call_id").and_then(|v| v.as_str()),
@@ -623,40 +701,137 @@ fn is_background_delivery(call: &ToolCall, requested: &[&ToolCall]) -> bool {
     };
     call.name == "task_result"
         && call.id == format!("task-{task}")
-        && requested
-            .iter()
-            .any(|origin| origin.id == origin_id && origin.name == tool)
-}
-
-fn calls_are_subsequence<'a>(
-    calls: impl Iterator<Item = &'a ToolCall>,
-    requested: &[&ToolCall],
-) -> bool {
-    let mut remaining = requested.iter();
-    calls
-        .filter(|call| !is_background_delivery(call, requested))
-        .all(|call| remaining.by_ref().any(|recorded| *recorded == call))
-}
-
-// A background acknowledgement is not the tool's result. Its task ID is carried in the
-// synthetic task_result call that later delivers the output.
-fn background_task<'a>(name: &str, output: &'a ToolOutput) -> Option<&'a str> {
-    if output.is_error {
-        return None;
-    }
-    let prefix = format!("Started `{name}` in the background (task ");
-    let rest = output.content.strip_prefix(&prefix)?;
-    let (task, suffix) =
-        rest.split_once("). Its result will arrive later as a `task_result` call.")?;
-    (!task.is_empty() && suffix.starts_with(" Do not wait for it or guess it;")).then_some(task)
+        && events.iter().any(|event| {
+            matches!(event, TrajectoryEvent::BackgroundStarted {
+            call_id, executed_tool, task: started, ..
+        } if call_id == origin_id && executed_tool == tool && started == task)
+        })
 }
 
 fn tool_result_check(trajectory: &Trajectory, tool_name: &str, expected: &str) -> Option<bool> {
+    if !trajectory.background_starts_recorded {
+        return None;
+    }
+    if trajectory.model_response_count
+        != Some(
+            trajectory
+                .events
+                .iter()
+                .filter(|event| matches!(event, TrajectoryEvent::ModelResponse { .. }))
+                .count(),
+        )
+    {
+        return None;
+    }
+    let selections: Vec<_> = trajectory
+        .events
+        .iter()
+        .enumerate()
+        .filter_map(|(index, event)| match event {
+            TrajectoryEvent::ToolSelected {
+                call_id,
+                tool_name,
+                executed_tool,
+            } => Some((
+                index,
+                call_id.clone(),
+                tool_name.clone(),
+                executed_tool.clone(),
+            )),
+            _ => None,
+        })
+        .collect();
+    if selections != trajectory.tool_selections {
+        return None;
+    }
+    let redirected_to = trajectory.events.iter().any(|event| {
+        matches!(event,
+        TrajectoryEvent::ToolSelected { tool_name: original, executed_tool, .. }
+            if original != executed_tool && executed_tool == tool_name)
+    });
+    let recorded_tasks: Vec<_> = trajectory
+        .events
+        .iter()
+        .enumerate()
+        .filter_map(|(index, event)| match event {
+            TrajectoryEvent::BackgroundStarted {
+                task,
+                call_id,
+                tool_name,
+                executed_tool,
+            } => Some((
+                task.clone(),
+                index,
+                call_id.clone(),
+                tool_name.clone(),
+                executed_tool.clone(),
+            )),
+            _ => None,
+        })
+        .collect();
+    if recorded_tasks != trajectory.background_tasks {
+        return None;
+    }
+    let responses: Vec<_> = trajectory
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            TrajectoryEvent::ModelResponse { iteration, .. } => Some(*iteration),
+            _ => None,
+        })
+        .collect();
+    if responses.windows(2).any(|pair| pair[0] >= pair[1]) {
+        return None;
+    }
+    let mut iterations: Vec<_> = trajectory
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            TrajectoryEvent::ModelResponse { iteration, .. } => Some(*iteration),
+            TrajectoryEvent::ToolRepair { iteration, .. } => Some(*iteration),
+            _ => None,
+        })
+        .collect();
+    let repairs: Vec<_> = trajectory
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            TrajectoryEvent::ToolRepair { iteration, .. } => Some(*iteration),
+            _ => None,
+        })
+        .collect();
+    if repairs.windows(2).any(|pair| pair[0] >= pair[1])
+        || (!repairs.is_empty() && !trajectory.tool_calls_incomplete)
+    {
+        return None;
+    }
+    iterations.sort_unstable();
+    iterations.dedup();
+    if !iterations.iter().copied().eq(1..=iterations.len()) {
+        return None;
+    }
+    if !trajectory
+        .events
+        .iter()
+        .any(|event| matches!(event, TrajectoryEvent::ModelResponse { .. }))
+    {
+        return None;
+    }
+    let repaired_iterations: std::collections::HashSet<_> = trajectory
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            TrajectoryEvent::ToolRepair { iteration, .. } => Some(*iteration),
+            _ => None,
+        })
+        .collect();
     let requests: Vec<_> = trajectory
         .events
         .iter()
         .filter_map(|event| match event {
-            TrajectoryEvent::ModelResponse { message, .. } => Some(message.tool_calls()),
+            TrajectoryEvent::ModelResponse {
+                message, iteration, ..
+            } if !repaired_iterations.contains(iteration) => Some(message.tool_calls()),
             _ => None,
         })
         .flatten()
@@ -666,32 +841,309 @@ fn tool_result_check(trajectory: &Trajectory, tool_name: &str, expected: &str) -
         .events
         .iter()
         .filter_map(|event| match event {
-            TrajectoryEvent::ToolCall(call) if call.name == tool_name => Some(call),
+            TrajectoryEvent::ToolCall(call)
+                if call.name == tool_name && !is_background_delivery(call, &trajectory.events) =>
+            {
+                Some(call)
+            }
             _ => None,
         })
         .collect();
-    if requests != calls {
+    if !requests.starts_with(&calls) {
         return None;
     }
-    let mut results = Vec::new();
-    let mut deliveries = Vec::new();
+    if let Some(messages) = &trajectory.messages
+        && trajectory.finish_reason == Some(FinishReason::EndTurn)
+    {
+        let history_requests: Vec<_> = messages
+            .iter()
+            .flat_map(Message::tool_calls)
+            .filter(|call| {
+                call.name == tool_name && !is_background_delivery(call, &trajectory.events)
+            })
+            .collect();
+        if history_requests != requests {
+            return None;
+        }
+    }
+    let delivery_for_result = |call_id: &str, output: &ToolOutput| -> Option<&ToolCall> {
+        let index = trajectory.events.iter().position(|event| matches!(event,
+            TrajectoryEvent::ToolResult { output: candidate, .. } if std::ptr::eq(candidate, output)))?;
+        trajectory.events[..index]
+            .iter()
+            .rev()
+            .find_map(|event| match event {
+                TrajectoryEvent::ToolCall(call)
+                    if call.id == call_id && call.name == "task_result" =>
+                {
+                    Some(call)
+                }
+                _ => None,
+            })
+    };
+    let is_other_delivery = |call: &ToolCall| {
+        is_background_delivery(call, &trajectory.events)
+            && trajectory.events.iter().any(|event| {
+                matches!(event,
+            TrajectoryEvent::BackgroundStarted { task, tool_name: original, .. }
+                if call.id == format!("task-{task}") && original != tool_name)
+            })
+    };
+    // A result must answer an outstanding occurrence, not merely share a name with
+    // some other call. IDs can be reused after a previous occurrence has finished.
+    let mut outstanding: Vec<&ToolCall> = Vec::new();
+    let mut unstarted: Vec<&ToolCall> = Vec::new();
+    let mut background_started: Vec<&ToolCall> = Vec::new();
     for event in &trajectory.events {
         match event {
-            TrajectoryEvent::ToolCall(call) if call.name == "task_result" => deliveries.push(call),
+            TrajectoryEvent::ModelResponse {
+                message, iteration, ..
+            } if !repaired_iterations.contains(iteration) => {
+                if !outstanding.is_empty() || !unstarted.is_empty() {
+                    return None;
+                }
+                let mut ids = std::collections::HashSet::new();
+                if message
+                    .tool_calls()
+                    .iter()
+                    .filter(|call| call.name == tool_name)
+                    .any(|call| !ids.insert(&call.id))
+                {
+                    return None;
+                }
+                unstarted.extend(
+                    message
+                        .tool_calls()
+                        .iter()
+                        .filter(|call| call.name == tool_name),
+                );
+            }
+            TrajectoryEvent::ToolCall(call)
+                if call.name == tool_name && !is_background_delivery(call, &trajectory.events) =>
+            {
+                let position = unstarted.iter().position(|requested| *requested == call)?;
+                unstarted.remove(position);
+                if outstanding.iter().any(|other| other.id == call.id) {
+                    return None;
+                }
+                outstanding.push(call);
+            }
+            TrajectoryEvent::BackgroundStarted {
+                call_id,
+                tool_name: name,
+                ..
+            } if name == tool_name => {
+                let call = *outstanding.iter().find(|call| call.id == *call_id)?;
+                if background_started
+                    .iter()
+                    .any(|other| std::ptr::eq(*other, call))
+                {
+                    return None;
+                }
+                background_started.push(call);
+            }
             TrajectoryEvent::ToolResult {
                 call_id,
                 tool_name: name,
                 output,
-            } => {
+            } if name == tool_name
+                && !(name == "task_result"
+                    && delivery_for_result(call_id, output)
+                        .is_some_and(|call| is_background_delivery(call, &trajectory.events))) =>
+            {
+                let position = outstanding.iter().position(|call| call.id == *call_id)?;
+                outstanding.remove(position);
+            }
+            _ => {}
+        }
+    }
+    let incomplete_calls = !outstanding.is_empty() || !unstarted.is_empty();
+    let mut results = Vec::new();
+    let mut deliveries = Vec::new();
+    let model_requested: Vec<_> = trajectory
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            TrajectoryEvent::ModelResponse { message, .. } => Some(message.tool_calls()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    for event in &trajectory.events {
+        match event {
+            TrajectoryEvent::ToolCall(call)
+                if call.name == "task_result" && !is_other_delivery(call) =>
+            {
+                if !model_requested.contains(&call) {
+                    deliveries.push(call);
+                }
+            }
+            TrajectoryEvent::ToolResult {
+                call_id,
+                tool_name: name,
+                output,
+            } if name != "task_result"
+                || !delivery_for_result(call_id, output).is_some_and(is_other_delivery) =>
+            {
                 results.push((call_id.as_str(), name.as_str(), output));
             }
             _ => {}
         }
     }
+    let mut tasks = std::collections::HashSet::new();
+    for (index, event) in trajectory.events.iter().enumerate() {
+        if let TrajectoryEvent::BackgroundStarted {
+            task,
+            call_id,
+            tool_name: original,
+            ..
+        } = event
+        {
+            if !tasks.insert(task.as_str()) {
+                return None;
+            }
+            if !trajectory.events[..index].iter().any(|event| {
+                matches!(event,
+                TrajectoryEvent::ToolCall(call) if call.id == *call_id && call.name == *original)
+            }) {
+                return None;
+            }
+        }
+    }
+    let mut pending_deliveries = Vec::new();
+    for event in &trajectory.events {
+        match event {
+            TrajectoryEvent::ToolCall(call)
+                if call.name == "task_result" && !is_other_delivery(call) =>
+            {
+                if pending_deliveries.contains(&&call.id) {
+                    return None;
+                }
+                pending_deliveries.push(&call.id)
+            }
+            TrajectoryEvent::ToolResult {
+                call_id,
+                tool_name,
+                output,
+            } if tool_name == "task_result"
+                && !delivery_for_result(call_id, output).is_some_and(is_other_delivery) =>
+            {
+                let position = pending_deliveries.iter().position(|id| *id == call_id)?;
+                pending_deliveries.remove(position);
+            }
+            _ => {}
+        }
+    }
+    if !pending_deliveries.is_empty() {
+        return None;
+    }
+    for delivery in &deliveries {
+        if trajectory.events.iter().any(|event| matches!(event,
+            TrajectoryEvent::BackgroundStarted { task, .. } if delivery.id == format!("task-{task}")))
+            && !is_background_delivery(delivery, &trajectory.events) { return None; }
+        if let (Some(task), Some(id), Some(name)) = (
+            delivery.arguments.get("task").and_then(|v| v.as_str()),
+            delivery.arguments.get("call_id").and_then(|v| v.as_str()),
+            delivery.arguments.get("tool").and_then(|v| v.as_str()),
+        ) && delivery.id == format!("task-{task}")
+            && !trajectory.events.iter().any(|event| {
+                matches!(event,
+                TrajectoryEvent::BackgroundStarted { task: started, call_id, executed_tool, .. }
+                    if started == task && call_id == id && executed_tool == name)
+            })
+        {
+            return None;
+        }
+    }
     // Match occurrences, not IDs: providers can reuse IDs in later turns.
-    if let Some(messages) = &trajectory.messages {
+    if let Some(messages) = &trajectory.messages
+        && trajectory.finish_reason == Some(FinishReason::EndTurn)
+    {
+        let is_other_history_result = |index: usize, id: &str| {
+            messages[..index]
+                .iter()
+                .rev()
+                .find_map(|message| {
+                    message
+                        .tool_calls()
+                        .iter()
+                        .find(|call| call.id == id && call.name == "task_result")
+                })
+                .is_some_and(is_other_delivery)
+        };
+        if trajectory.finish_reason == Some(FinishReason::EndTurn)
+            && !messages
+                .iter()
+                .any(|message| matches!(message, Message::Assistant { .. }))
+        {
+            return None;
+        }
+        let responses: Vec<_> = trajectory
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                TrajectoryEvent::ModelResponse { message, .. } => Some(message),
+                _ => None,
+            })
+            .collect();
+        let mut response_index = 0;
+        for (index, message) in messages
+            .iter()
+            .enumerate()
+            .filter(|(_, message)| matches!(message, Message::Assistant { .. }))
+        {
+            if !message.tool_calls().is_empty()
+                && message
+                    .tool_calls()
+                    .iter()
+                    .all(|call| is_background_delivery(call, &trajectory.events))
+            {
+                continue;
+            }
+            let repaired = message.tool_calls().is_empty() && trajectory.events.iter().any(|event| match event {
+                TrajectoryEvent::ToolRepair { problem, .. } => matches!(messages.get(index + 1), Some(Message::User { content })
+                    if content == &format!("Your tool call was rejected and nothing was run: {problem}. Reply again with a corrected tool call, or answer in plain text.")),
+                _ => false,
+            });
+            if repaired {
+                continue;
+            }
+            let position = responses[response_index..]
+                .iter()
+                .position(|response| *response == message)?;
+            response_index += position + 1;
+        }
+        let mut outstanding_history = Vec::new();
+        for (index, message) in messages.iter().enumerate() {
+            match message {
+                Message::Assistant { tool_calls, .. } => {
+                    if !outstanding_history.is_empty() {
+                        return None;
+                    }
+                    outstanding_history
+                        .extend(tool_calls.iter().filter(|call| !is_other_delivery(call)))
+                }
+                Message::Tool {
+                    call_id,
+                    tool_name: name,
+                    ..
+                } => {
+                    if name == "task_result" && is_other_history_result(index, call_id) {
+                        continue;
+                    }
+                    let position = outstanding_history
+                        .iter()
+                        .position(|call| call.id == *call_id && call.name == *name)?;
+                    outstanding_history.remove(position);
+                }
+                _ => {}
+            }
+        }
+        if !outstanding_history.is_empty() {
+            return None;
+        }
         let mut matched = vec![false; results.len()];
-        for message in messages {
+        for (index, message) in messages.iter().enumerate() {
             if let Message::Tool {
                 call_id,
                 tool_name: name,
@@ -700,6 +1152,9 @@ fn tool_result_check(trajectory: &Trajectory, tool_name: &str, expected: &str) -
                 blocks,
             } = message
             {
+                if name == "task_result" && is_other_history_result(index, call_id) {
+                    continue;
+                }
                 let found = results
                     .iter()
                     .enumerate()
@@ -707,6 +1162,11 @@ fn tool_result_check(trajectory: &Trajectory, tool_name: &str, expected: &str) -
                         !matched[i]
                             && *id == call_id
                             && *event_name == name
+                            && !results[..i].iter().enumerate().any(
+                                |(j, (prior_id, prior_name, _))| {
+                                    !matched[j] && *prior_id == call_id && *prior_name == name
+                                },
+                            )
                             && output.content == *content
                             && output.is_error == *is_error
                             && output.blocks == *blocks
@@ -726,46 +1186,208 @@ fn tool_result_check(trajectory: &Trajectory, tool_name: &str, expected: &str) -
             return None;
         }
     }
+    if let Some(messages) = &trajectory.messages
+        && trajectory.finish_reason != Some(FinishReason::EndTurn)
+    {
+        let mut matched = vec![false; results.len()];
+        for message in messages {
+            if let Message::Tool {
+                call_id,
+                tool_name: name,
+                content,
+                is_error,
+                blocks,
+            } = message
+                && (name == tool_name || name == "task_result")
+            {
+                let position =
+                    results
+                        .iter()
+                        .enumerate()
+                        .position(|(index, (id, event_name, output))| {
+                            !matched[index]
+                                && *id == call_id
+                                && *event_name == name
+                                && output.content == *content
+                                && output.is_error == *is_error
+                                && output.blocks == *blocks
+                        });
+                if let Some(position) = position {
+                    matched[position] = true;
+                } else if name == tool_name
+                    || results
+                        .iter()
+                        .any(|(id, event_name, _)| *id == call_id && *event_name == name)
+                {
+                    return None;
+                }
+            }
+        }
+    }
     let mut pending = false;
     let mut matched_result = false;
     for (id, name, output) in &results {
         if *name != tool_name {
             continue;
         }
-        if let Some(task) = background_task(name, output) {
+        if *name == "task_result"
+            && delivery_for_result(id, output)
+                .is_some_and(|call| is_background_delivery(call, &trajectory.events))
+        {
+            continue;
+        }
+        let ack_position = trajectory.events.iter().position(|event| {
+            matches!(event,
+            TrajectoryEvent::ToolResult { output: recorded, .. } if std::ptr::eq(recorded, *output))
+        })?;
+        let origin_position = trajectory.events[..ack_position]
+            .iter()
+            .rposition(|event| {
+                matches!(event,
+            TrajectoryEvent::ToolCall(call) if call.id == *id && call.name == *name)
+            })?;
+        let selected: Vec<_> = trajectory.events[origin_position + 1..ack_position]
+            .iter()
+            .filter_map(|event| match event {
+                TrajectoryEvent::ToolSelected {
+                    call_id,
+                    tool_name: selected_name,
+                    executed_tool,
+                } if call_id == id && selected_name == name => Some(executed_tool.as_str()),
+                _ => None,
+            })
+            .collect();
+        if selected.last().is_some_and(|selected| *selected != *name) {
+            pending = true;
+            continue;
+        }
+        if selected.is_empty() && !output.is_error {
+            pending = true;
+            continue;
+        }
+        let markers: Vec<_> = trajectory.events[origin_position + 1..ack_position]
+            .iter()
+            .filter_map(|event| match event {
+                TrajectoryEvent::BackgroundStarted {
+                    call_id,
+                    tool_name: marker_name,
+                    executed_tool,
+                    task,
+                } if call_id == id && marker_name == name => {
+                    Some((task.as_str(), executed_tool.as_str()))
+                }
+                _ => None,
+            })
+            .collect();
+        if markers.len() > 1 {
+            return None;
+        }
+        if let Some((task, executed_tool)) = markers.first().copied() {
             let synthetic: Vec<_> = deliveries
                 .iter()
                 .filter(|call| {
                     call.id == format!("task-{task}")
                         && call.arguments.get("task").and_then(|v| v.as_str()) == Some(task)
                         && call.arguments.get("call_id").and_then(|v| v.as_str()) == Some(*id)
-                        && call.arguments.get("tool").and_then(|v| v.as_str()) == Some(tool_name)
+                        && call.arguments.get("tool").and_then(|v| v.as_str())
+                            == Some(executed_tool)
                 })
                 .collect();
-            if synthetic.len() != 1 {
+            if synthetic.len() > 1 {
+                return None;
+            }
+            if synthetic.is_empty() {
                 pending = true;
                 continue;
             }
-            let delivered: Vec<_> = results
+            if let Some(messages) = &trajectory.messages
+                && trajectory.finish_reason == Some(FinishReason::EndTurn)
+            {
+                let matching = messages
+                    .iter()
+                    .flat_map(Message::tool_calls)
+                    .filter(|call| *call == *synthetic[0])
+                    .count();
+                if matching != 1 {
+                    return None;
+                }
+                let delivery_position = messages
+                    .iter()
+                    .position(|message| message.tool_calls().contains(synthetic[0]))?;
+                let final_position = messages.iter().rposition(|message| {
+                    matches!(message, Message::Assistant { .. })
+                        && !message
+                            .tool_calls()
+                            .iter()
+                            .any(|call| is_background_delivery(call, &trajectory.events))
+                })?;
+                if delivery_position >= final_position {
+                    return None;
+                }
+                let occurrence = trajectory.events[..ack_position].iter().filter(|event| matches!(event,
+                    TrajectoryEvent::ToolResult { call_id, tool_name: result_name, .. } if call_id == id && result_name == name)).count();
+                let (ack_index, ack_message) = messages.iter().enumerate().filter(|(_, message)| matches!(message,
+                    Message::Tool { call_id, tool_name: message_name, .. } if call_id == id && message_name == name)).nth(occurrence)?;
+                if ack_index >= delivery_position
+                    || !matches!(ack_message,
+                    Message::Tool { content, is_error, blocks, .. } if *content == output.content && *is_error == output.is_error && *blocks == output.blocks)
+                {
+                    return None;
+                }
+            }
+            let call_position = trajectory.events.iter().position(|event| {
+                matches!(event,
+                TrajectoryEvent::ToolCall(recorded) if std::ptr::eq(recorded, *synthetic[0]))
+            })?;
+            let result = results
                 .iter()
-                .filter(|(result_id, result_name, _)| {
-                    *result_id == synthetic[0].id && *result_name == "task_result"
+                .find(|(result_id, result_name, output)| {
+                    *result_id == synthetic[0].id
+                        && *result_name == "task_result"
+                        && delivery_for_result(result_id, output)
+                            .is_some_and(|call| std::ptr::eq(call, *synthetic[0]))
                 })
-                .collect();
-            if delivered.len() != 1 {
+                .map(|(_, _, output)| *output);
+            let Some(result) = result else {
                 pending = true;
                 continue;
+            };
+            let result_position = trajectory.events.iter().position(|event| matches!(event,
+                TrajectoryEvent::ToolResult { output: recorded, .. } if std::ptr::eq(recorded, result)))?;
+            if !(ack_position < call_position && call_position < result_position) {
+                return None;
             }
-            let result = delivered[0].2;
+            if trajectory.events[call_position + 1..result_position]
+                .iter()
+                .any(|event| matches!(event, TrajectoryEvent::ModelResponse { .. }))
+            {
+                return None;
+            }
+            if trajectory.finish_reason == Some(FinishReason::EndTurn)
+                && !trajectory.events[result_position + 1..]
+                    .iter()
+                    .any(|event| matches!(event, TrajectoryEvent::ModelResponse { .. }))
+            {
+                return None;
+            }
             matched_result |= !result.is_error && result.content == expected;
         } else {
             matched_result |= !output.is_error && output.content == expected;
         }
     }
+    if incomplete_calls && trajectory.finish_reason == Some(FinishReason::EndTurn) {
+        return None;
+    }
     if matched_result {
         return Some(true);
     }
-    if pending || trajectory.messages.is_none() || trajectory.execution_error.is_some() {
+    if pending
+        || redirected_to
+        || incomplete_calls
+        || trajectory.messages.is_none()
+        || trajectory.execution_error.is_some()
+        || trajectory.finish_reason != Some(FinishReason::EndTurn)
+    {
         return None;
     }
     // A recorded requested call without a result is incomplete evidence.
@@ -773,7 +1395,11 @@ fn tool_result_check(trajectory: &Trajectory, tool_name: &str, expected: &str) -
         .events
         .iter()
         .filter_map(|event| match event {
-            TrajectoryEvent::ToolCall(call) if call.name == tool_name => Some(call),
+            TrajectoryEvent::ToolCall(call)
+                if call.name == tool_name && !is_background_delivery(call, &trajectory.events) =>
+            {
+                Some(call)
+            }
             _ => None,
         })
         .count();
@@ -787,8 +1413,23 @@ fn tool_result_check(trajectory: &Trajectory, tool_name: &str, expected: &str) -
 fn new_tool_check(trajectory: &Trajectory, check: &Check) -> Option<bool> {
     match check {
         Check::ToolCallsWithArguments(expected) => {
-            if trajectory.tool_calls_incomplete
+            if trajectory.finish_reason != Some(FinishReason::EndTurn)
+                || trajectory.execution_error.is_some()
+                || trajectory.model_response_count
+                    != Some(
+                        trajectory
+                            .events
+                            .iter()
+                            .filter(|event| matches!(event, TrajectoryEvent::ModelResponse { .. }))
+                            .count(),
+                    )
+                || trajectory.tool_calls_incomplete
                 || trajectory.messages.is_none()
+                || !trajectory.messages.as_ref().is_some_and(|messages| {
+                    messages
+                        .iter()
+                        .any(|message| matches!(message, Message::Assistant { .. }))
+                })
                 || !trajectory
                     .events
                     .iter()
@@ -824,18 +1465,43 @@ fn new_tool_check(trajectory: &Trajectory, check: &Check) -> Option<bool> {
                 })
                 .flatten()
                 .collect();
-            let event_calls = trajectory.events.iter().filter_map(|event| match event {
-                TrajectoryEvent::ToolCall(call) => Some(call),
-                _ => None,
-            });
-            let history_calls = trajectory
+            let mut requested_so_far = Vec::new();
+            for event in &trajectory.events {
+                match event {
+                    TrajectoryEvent::ModelResponse { message, .. } => {
+                        if !requested_so_far.is_empty() {
+                            return None;
+                        }
+                        requested_so_far.extend(message.tool_calls())
+                    }
+                    TrajectoryEvent::ToolCall(call)
+                        if !is_background_delivery(call, &trajectory.events) =>
+                    {
+                        let position = requested_so_far
+                            .iter()
+                            .position(|requested| *requested == call)?;
+                        requested_so_far.remove(position);
+                    }
+                    _ => {}
+                }
+            }
+            let event_calls: Vec<_> = trajectory
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    TrajectoryEvent::ToolCall(call) => Some(call),
+                    _ => None,
+                })
+                .filter(|call| !is_background_delivery(call, &trajectory.events))
+                .collect();
+            let history_calls: Vec<_> = trajectory
                 .messages
                 .as_ref()?
                 .iter()
-                .flat_map(Message::tool_calls);
-            if !calls_are_subsequence(event_calls, &recorded)
-                || !calls_are_subsequence(history_calls, &recorded)
-            {
+                .flat_map(Message::tool_calls)
+                .filter(|call| !is_background_delivery(call, &trajectory.events))
+                .collect();
+            if event_calls != recorded || history_calls != recorded {
                 return None;
             }
             let responses: Vec<_> = trajectory
@@ -856,7 +1522,7 @@ fn new_tool_check(trajectory: &Trajectory, check: &Check) -> Option<bool> {
                 if message
                     .tool_calls()
                     .iter()
-                    .all(|call| is_background_delivery(call, &recorded))
+                    .all(|call| is_background_delivery(call, &trajectory.events))
                     && !message.tool_calls().is_empty()
                 {
                     continue;
@@ -977,7 +1643,8 @@ async fn judge_trajectory(
 }
 
 impl Suite {
-    /// Run all cases and return compact outcomes.
+    /// Run all cases and return compact outcomes. Check evaluation errors are flattened into
+    /// failure strings; use [`Suite::run_detailed`] to distinguish them from failed checks.
     pub async fn run(&self, agent: &Agent) -> Report {
         let mut cases = Vec::with_capacity(self.cases.len());
         for case in &self.cases {
@@ -986,9 +1653,18 @@ impl Suite {
                 judge: self.judge.clone(),
             };
             let detailed = suite.run_detailed(agent).await;
-            cases.extend(detailed.cases.into_iter().map(|case| CaseResult {
-                name: case.name,
-                failures: case.failures,
+            cases.extend(detailed.cases.into_iter().map(|case| {
+                let mut failures = case.failures;
+                failures.extend(case.checks.iter().filter_map(|check| {
+                    check
+                        .error
+                        .as_ref()
+                        .map(|error| format!("check error: {:?}: {error}", check.check))
+                }));
+                CaseResult {
+                    name: case.name,
+                    failures,
+                }
             }));
         }
         Report { cases }
@@ -1000,6 +1676,8 @@ impl Suite {
             let mut failures = Vec::new();
             let mut trajectory = Trajectory {
                 task: case.task.clone(),
+                background_starts_recorded: true,
+                model_response_count: Some(0),
                 ..Trajectory::default()
             };
             let mut checks = Vec::new();
@@ -1016,6 +1694,9 @@ impl Suite {
                         iteration,
                         usage,
                     } => {
+                        if let Some(count) = &mut trajectory.model_response_count {
+                            *count += 1;
+                        }
                         trajectory.events.push(TrajectoryEvent::ModelResponse {
                             message: message.clone(),
                             finish_reason,
@@ -1027,6 +1708,43 @@ impl Suite {
                     }
                     AgentEvent::ToolCall(call) => {
                         trajectory.events.push(TrajectoryEvent::ToolCall(call))
+                    }
+                    AgentEvent::ToolSelected {
+                        call_id,
+                        tool_name,
+                        executed_tool,
+                    } => {
+                        trajectory.tool_selections.push((
+                            trajectory.events.len(),
+                            call_id.clone(),
+                            tool_name.clone(),
+                            executed_tool.clone(),
+                        ));
+                        trajectory.events.push(TrajectoryEvent::ToolSelected {
+                            call_id,
+                            tool_name,
+                            executed_tool,
+                        });
+                    }
+                    AgentEvent::BackgroundStarted {
+                        call_id,
+                        tool_name,
+                        executed_tool,
+                        task,
+                    } => {
+                        trajectory.background_tasks.push((
+                            task.clone(),
+                            trajectory.events.len(),
+                            call_id.clone(),
+                            tool_name.clone(),
+                            executed_tool.clone(),
+                        ));
+                        trajectory.events.push(TrajectoryEvent::BackgroundStarted {
+                            call_id,
+                            tool_name,
+                            executed_tool,
+                            task,
+                        });
                     }
                     AgentEvent::ToolResult {
                         call_id,
@@ -1110,13 +1828,23 @@ impl Suite {
                                 matches!(message, Message::Tool { is_error: true, .. })
                             }),
                         };
+                        let error = if matches!(
+                            check,
+                            Check::ToolCallsWithArguments(_) | Check::ToolResultEquals { .. }
+                        ) && new_tool_check(&trajectory, check).is_none()
+                        {
+                            Some("insufficient or ambiguous evidence".to_owned())
+                        } else {
+                            None
+                        };
+                        if error.is_none() && !passed {
+                            failures.push(format!("check failed: {check:?}"));
+                        }
                         checks.push(CheckResult {
                             check: check.clone(),
                             passed,
+                            error,
                         });
-                        if !passed {
-                            failures.push(format!("check failed: {check:?}"));
-                        }
                     }
                     if let Some(rubric) = &case.rubric {
                         match &self.judge {

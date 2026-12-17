@@ -2083,11 +2083,24 @@ impl Run {
                         .background
                         .as_ref()
                         .is_some_and(|b| b.contains(&owned.name));
+                self.emit(AgentEvent::ToolSelected {
+                    call_id: calls[i].id.clone(),
+                    tool_name: calls[i].name.clone(),
+                    executed_tool: owned.name.clone(),
+                })
+                .await?;
                 let handle = if background {
                     // The tool runs on the run's own tasks; the batch gets an answer now.
                     let answer = self.start_background(&owned, &tools, &metadata, i, span.clone());
                     if !answer.is_error {
                         backgrounded.insert(i);
+                        self.emit(AgentEvent::BackgroundStarted {
+                            call_id: calls[i].id.clone(),
+                            tool_name: calls[i].name.clone(),
+                            executed_tool: owned.name.clone(),
+                            task: format!("t{}", self.started),
+                        })
+                        .await?;
                     }
                     set.spawn(async move { answer })
                 } else {

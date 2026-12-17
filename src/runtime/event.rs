@@ -17,8 +17,10 @@ use super::{Context, HookError, Interrupt, Pause};
 ///
 /// Order within one iteration: `ModelCall`, any number of `Model` events,
 /// `ModelResponse`, then for tool turns one `ToolCall` per call (request order) and one
-/// `ToolResult` per call (completion order). A call's `ToolProgress` events come before its
-/// `ToolResult`; those of concurrent calls interleave. The last event of a run is `Done`, or `HookFailed` when a hook failed.
+/// `ToolResult` per call (completion order). `ToolSelected` and `BackgroundStarted` come
+/// after a call starts and before its `ToolResult`. A call's `ToolProgress` events come before
+/// its `ToolResult`; those of concurrent calls interleave. The last event of a run is `Done`,
+/// or `HookFailed` when a hook failed.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum AgentEvent {
@@ -48,6 +50,26 @@ pub enum AgentEvent {
     },
     /// A tool call is starting.
     ToolCall(ToolCall),
+    /// The tool selected for a requested call after before-call hooks.
+    ToolSelected {
+        /// Requested call ID.
+        call_id: String,
+        /// Requested tool name.
+        tool_name: String,
+        /// Selected tool name.
+        executed_tool: String,
+    },
+    /// A tool call started a background task; its ordinary result is an acknowledgement.
+    BackgroundStarted {
+        /// Original call ID.
+        call_id: String,
+        /// Original tool name.
+        tool_name: String,
+        /// Name of the tool actually started after hooks.
+        executed_tool: String,
+        /// Background task ID.
+        task: String,
+    },
     /// A running tool reported progress (see `ToolContext::report_progress`).
     ToolProgress {
         /// Id of the call that reported.

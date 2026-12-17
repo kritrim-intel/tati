@@ -471,7 +471,8 @@ let response = agent.run("task", &mut ctx).await?;
   every limit above it, also while the parent waits for its tools. `Pause` keeps the tokens
   spent. Guide: `docs/guide/4-agents/01-agent-loop.md`.
 - **Events.** The loop is written once and emits events (`ModelCall`, `ModelResponse`,
-  `ToolCall`, `ToolProgress`, `ToolResult`, `Error`, `Done`) through a `tokio::sync::mpsc` channel.
+  `ToolCall`, `ToolSelected`, `BackgroundStarted`, `ToolProgress`, `ToolResult`, `Error`, `Done`)
+  through a `tokio::sync::mpsc` channel.
   `run()` consumes them and returns the final `AgentResponse`; `run_stream()` hands the
   receiver to the caller as an `AgentStream` (the last event is `Done`, or `HookFailed` when a hook failed). This mirrors agentbyte, where `run` drains `run_stream`.
 - **`AgentResponse`** holds the updated context, final message, `finish_reason`, this run's
@@ -889,6 +890,14 @@ Deferred (not added until needed):
 A sequential suite runs named cases with fresh contexts. Deterministic checks cover answers, tool call order and tool errors. An injected model may judge a recorded trajectory against a rubric. Agent failures, incomplete responses and invalid judge replies fail the case. Detailed reports provide serializable trajectories, per-check results, judge verdicts and distinct execution errors. The event subset includes model responses, tool calls, results and repairs, including partial evidence when a run fails. Reports remain in memory until saved.
 
 Deterministic checks include exact ordered tool names and JSON arguments and successful named tool-result text. Named deterministic checks and model rubrics can also evaluate a saved trajectory independently of execution. Each criterion produces its own verdict or error; callers separately consider execution errors. Partial evidence is available to judges, while checks requiring missing evidence return an error.
+
+Background-start and tool-selection events identify acknowledgments and redirected calls
+independently of their text. Detailed tool checks require the provenance events and recorded
+counts produced by current runs; older or manually built trajectories without that evidence
+return an error rather than a guessed verdict. Detailed check results retain an explicit error
+when evidence is insufficient; such cases have no failure entry and do not count as passes.
+Snapshot validation rejects reports containing unevaluable detailed checks, so older snapshots
+with those checks must be recaptured for comparison.
 
 Serializable named datasets hold suite cases. Repeated evaluation runs them sequentially with a fresh context per case and retains a detailed report per repeat. Reports expose overall attempt and positional per-case pass rates, while callers own state isolation of models and tools.
 

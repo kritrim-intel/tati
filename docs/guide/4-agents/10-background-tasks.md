@@ -22,6 +22,8 @@ The application decides which tools run in the background, never the model. Buil
 1. The call to `crawl` gets the result "Started `crawl` in the background (task t1). Its result
    will arrive later as a `task_result` call." The call goes through approval, before-hooks and
    middleware as any other. After-hooks see the acknowledgement, not the real result.
+   A `BackgroundStarted` event identifies the original call and task before the acknowledgement,
+   including when an after-hook replaces the acknowledgement text.
 2. When a task finishes, the history gets one assistant message with a `task_result` call for
    each finished task (arguments `task`, `call_id` and `tool`; task ids are unique in a run)
    and one result each, in the order they finished. A failed or panicked task is an error result. `ToolCall` and `ToolResult` events

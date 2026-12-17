@@ -4,7 +4,8 @@
 `AgentBuilder::background(policy)`; unknown name fails the build (`UnknownBackgroundTool`). No feature.
 
 - The application picks the tools. A call returns an acknowledgement at once; the tool (with
-  middleware) runs on the run's task set. After-hooks see the acknowledgement.
+  middleware) runs on the run's task set. After-hooks see the acknowledgement. A `BackgroundStarted`
+  event identifies the original call and task before the acknowledgement.
 - Finished tasks become one assistant message of `task_result` calls (args `call_id`, `tool`) plus
   results, completion order, at the start of each model turn, and (waiting) when the model would end
   or a batch would pause. `ToolCall`/`ToolResult` events are emitted. Failure or panic = error result.

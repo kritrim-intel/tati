@@ -34,7 +34,9 @@ and an optional judge. Use `CriterionKind::Check` for deterministic checks and
 `CriterionKind::Rubric` for independent model verdicts. Results preserve criterion order,
 names, verdicts and reasons. Missing evidence or a missing or invalid judge produces an
 error for that criterion; other criteria still run. Rubrics can examine partial trajectories,
-and the judge receives the entire trajectory, including sensitive data. Evaluation verdicts
+and the judge receives the saved trajectory's task, conversation, model replies and recorded
+events, including sensitive data. Those events are a captured subset of runtime events, not
+every runtime event; timing and tool progress are excluded. Evaluation verdicts
 do not erase `execution_error`: inspect it separately when deciding whether a run succeeded.
 See the runnable example for saving and re-evaluating a trajectory.
 
@@ -121,3 +123,16 @@ request cannot pass. `Check::ToolResultEquals` requires a successful result from
 tool whose text equals the expected content; it does not inspect additional content blocks or
 associate the result with a particular call. A completed run with no matching result fails.
 Saved partial trajectories without enough evidence return an error when re-evaluated.
+Background starts are recorded explicitly, so acknowledgments are not mistaken for results,
+even when hooks change their text. Detailed tool checks (`ToolCallsWithArguments` and
+`ToolResultEquals`) require the provenance events and counts recorded by current runs
+(`ToolSelected`, `BackgroundStarted`, model response count and tool selections). Trajectories
+saved before that provenance was recorded, or constructed manually without it, return an error
+for these checks rather than a guessed verdict. Snapshots containing such unevaluable checks
+fail validation and comparison instead of counting them as regressions; recapture them.
+`CheckResult::error` distinguishes insufficient evidence from a failed assertion in detailed
+suite reports. A case with a check error has no failure entry and is not counted as passed in
+pass rates. `Suite::run` is the compact legacy report; it flattens check errors into failure
+strings, so use `Suite::run_detailed` to distinguish them.
+When a hook redirects a call to a different tool, result attribution is ambiguous; a result
+check without another unambiguous match reports insufficient evidence.

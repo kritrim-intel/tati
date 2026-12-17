@@ -160,8 +160,8 @@ Approved set: `tokio`, `reqwest`, `serde`, `serde_json`, `thiserror`, `async-tra
 - Every ticket (feature, bug or task) is finished by this cycle, in this order. The ticket
   counts as complete only after the last step:
   1. Write the code and tests (the ticket exists first).
-  2. Have Codex review it (`codex exec`, read-only), then fix what holds up. Re-review when the
-     fixes were large.
+  2. Review it using the global OpenCode-first review process, then fix what holds up.
+     Re-review when the fixes were large.
   3. Update the docs and skills the change touches: guide, `docs/design.md`, `README.md`, the
      repo skill and its references, an example.
   4. Commit and push to `main`.

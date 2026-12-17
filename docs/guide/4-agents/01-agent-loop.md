@@ -147,6 +147,8 @@ inside a tokio runtime because the loop runs on a spawned task.
 | `ModelResponse { iteration, message, usage, finish_reason }` | when the reply is complete |
 | `ToolCall(ToolCall)` | per call, in request order, when the batch starts |
 | `ToolProgress { call_id, tool_name, data }` | when a running tool calls `ctx.report_progress`, before that call's result |
+| `ToolSelected { call_id, tool_name, executed_tool }` | after hooks select the tool that will run; emitted again for retries |
+| `BackgroundStarted { call_id, tool_name, executed_tool, task }` | a background task started before its acknowledgement |
 | `ToolResult { call_id, tool_name, output }` | per call, in completion order |
 | `ToolRepair { iteration, problem }` | a malformed tool call was rejected and a corrective turn follows (needs a `ToolRepairPolicy`) |
 | `Error(ModelError)` | when a model call fails |

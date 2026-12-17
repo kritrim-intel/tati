@@ -57,7 +57,9 @@ Other builder methods: `response_format(..)` (sampling and thinking live on the 
 ## Events
 
 `AgentEvent` is non-exhaustive: `ModelCall`, `Model(StreamEvent)`, `ModelResponse`, `ToolCall`
-(request order), `ToolProgress` (from `ToolContext::report_progress`, before that call's result),
+(request order), `ToolSelected` (tool chosen after before-call hooks), `BackgroundStarted`
+(a background task started and the call's result is an acknowledgement), `ToolProgress` (from
+`ToolContext::report_progress`, before that call's result),
 `ToolResult` (completion order), `ToolRepair` (a malformed call was rejected; see
 [tool-repair.md](tool-repair.md)), `OutputRepair` (see [constrained-output.md](constrained-output.md)), `Error`, `Done(Box<AgentResponse>)` (always
 last). Match with a wildcard arm.

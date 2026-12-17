@@ -2,7 +2,7 @@
 
 Enable `eval`. Define `Case` values with deterministic `Check` assertions and optionally a rubric. Run a `Suite` on an agent and inspect every `CaseResult` and `Report::pass_rate`. A rubric requires an injected judge model returning JSON with `pass` and `reason`. The judge receives conversation history and model replies. Contexts are fresh, but models and tools may retain state. See `docs/guide/6-quality/05-evaluation.md` and `examples/eval.rs`.
 
-Use `evaluate_trajectory` with named `Criterion` values to apply checks and multiple rubrics to a saved `Trajectory` without rerunning the agent. Each result contains a verdict or an error; inspect the trajectory's execution error separately. Rubric judges receive the full trajectory, including sensitive data.
+Use `evaluate_trajectory` with named `Criterion` values to apply checks and multiple rubrics to a saved `Trajectory` without rerunning the agent. Each result contains a verdict or an error; inspect the trajectory's execution error separately. Rubric judges receive the saved trajectory's task, conversation, model replies and recorded events, including sensitive data.
 
 Serialize `Dataset { name, cases }` with `serde_json` for reuse. `Dataset::run_repeated` takes the agent, an optional judge, and a `NonZeroUsize`, and returns a serializable `RepeatedReport` with each detailed attempt, `pass_rate()` across attempts, and zero-based `case_pass_rate(index)`. Contexts are fresh for each case, but the model, tools and judge can retain state. Dataset cases use the suite's checks and optional single rubric; named criteria can be applied afterward to each trajectory.
 
@@ -15,3 +15,12 @@ Use `SnapshotStore::new(directory)` with async `save`, `load` and `list` to mana
 For interchangeable persistence, accept `&dyn EvalSnapshotStore`; implement its async save/load/list methods for custom backends. `SnapshotStore` implements it. Enable `eval-sqlite`, import the trait, and use `SqliteSnapshotStore::open(path).await` for file-backed SQLite. SQLite uses an optional bundled dependency and stores complete JSON snapshots; the database parent must exist. Protect stored trajectory data.
 
 `Check::ToolCallsWithArguments` compares the ordered model-requested names and exact JSON arguments, ignoring IDs; recognized tool names are normalized by the runtime before recording; incomplete or repaired evidence cannot pass. `Check::ToolResultEquals` requires a successful named tool result with exact text, without linking it to a particular call. These checks do not establish that the answer is grounded in the result. See `examples/support_eval.rs`.
+
+Background-start events distinguish acknowledgments from results, including when a hook changes
+the acknowledgment text. Detailed tool checks require provenance events and counts recorded by
+current runs (`ToolSelected`, `BackgroundStarted`, model response count and tool selections);
+older or manually built trajectories without it return an error for these checks. Inspect
+`CheckResult::error` to distinguish insufficient evidence from a failed check. A case with a
+check error has no failure entry and is not counted as passed; `Suite::run` flattens check errors
+into failure strings, so use `run_detailed` for the distinction. Comparison rejects snapshots
+with unevaluable checks; recapture them.
