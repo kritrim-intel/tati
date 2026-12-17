@@ -55,6 +55,11 @@ cargo fmt --all --check
 - Run one test: `cargo test <name>`; one file: `cargo test --test <file>`.
 - Before finishing a change, `cargo fmt`, clippy and the full test run must pass.
 
+If the sandbox blocks `glab api` from reaching GitLab, retry with approved network access.
+If `jq` is unavailable, parse `glab api` JSON output with Python’s `json` module.
+If `cargo test` reports `bind stub` with `PermissionDenied`, rerun the same command with
+approved localhost access so the mock servers can bind.
+
 ## Features And Crates
 
 Tati is one crate. Optional parts are added as cargo features, not as new crates.
