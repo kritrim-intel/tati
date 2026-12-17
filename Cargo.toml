@@ -1,9 +1,9 @@
 [package]
 name = "tati"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.89"
-description = "Tati (তাঁতি, the weaver): a lightweight, local-first, modular AI agent library that weaves models, tools, agents and workflows together."
+description = "TaTi is a lightweight, local-first Rust library for building AI agents with models, tools, and memory."
 readme = "README.md"
 license = "MIT"
 repository = "https://github.com/kritrim-intel/tati"
@@ -111,7 +111,7 @@ rusqlite = { version = "0.44.0", features = ["bundled"], optional = true }
 schemars = "1.2.3"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
-tati-macros = { version = "0.1.0", path = "tati-macros", optional = true }
+tati-macros = { version = "0.1.1", path = "tati-macros", optional = true }
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time", "fs"] }
 tokio-util = "0.7.20"

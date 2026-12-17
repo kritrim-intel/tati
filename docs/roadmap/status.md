@@ -1,9 +1,8 @@
 # Development roadmap status
 
 This page tracks the agreed priority order. A ticket is complete only when its acceptance
-criteria are verified; the linked plans contain implementation details. Issue links refer to
-the existing GitLab tracker. The repository metadata points to GitHub, but this checkout's
-`origin` and issue tracker still use GitLab.
+criteria are verified; the linked plans contain implementation details. Issue links refer to existing GitLab tickets created before the move to GitHub; those tickets
+have not yet been migrated. New work belongs in the GitHub issue tracker.
 
 | Priority | Work | Current status and remaining work | Tracking |
 | --- | --- | --- | --- |
@@ -14,7 +13,7 @@ the existing GitLab tracker. The repository metadata points to GitHub, but this 
 | P2 | Handoff and planner orchestration | Agent delegation and the optional `handoff_to_user` tool exist; that tool pauses for human input. Agent-to-agent handoff and planner orchestration remain to be specified. | [#80](https://gitlab.com/kritrim-intelligence/core-libs/tati/-/issues/80) |
 | P2 | OpenAI and Anthropic providers | Local OpenAI-compatible Ollama and llama-server clients exist. The planned OpenAI dialect and Anthropic client are not implemented; Anthropic needs a reasoning-replay decision. See [provider plan](providers-plan.md). | [#81](https://gitlab.com/kritrim-intelligence/core-libs/tati/-/issues/81), [#82](https://gitlab.com/kritrim-intelligence/core-libs/tati/-/issues/82) |
 | P2 | Lightweight evaluation | Implemented behind `eval`: trajectories, criteria, datasets, repeated runs, comparisons and pluggable persistence. Tool input/output checks are in progress and have unresolved correctness findings; do not rely on them until fixed. | [#75](https://gitlab.com/kritrim-intelligence/core-libs/tati/-/issues/75) |
-| P3 | Packaging and open-source readiness | Partially prepared. Public repository and release decisions, package verification and account-dependent publication remain. Publication and CI runs are deferred; agent skills must not be packaged. | [#83](https://gitlab.com/kritrim-intelligence/core-libs/tati/-/issues/83) |
+| P3 | Packaging and open-source readiness | Partially prepared. Public repository and release decisions, package verification and account-dependent publication remain. Publication status is unverified; publication and CI runs are deferred; agent skills must not be packaged. | [#83](https://gitlab.com/kritrim-intelligence/core-libs/tati/-/issues/83) |
 
 [Milestone 4](milestone-4-plan.md) and [agent gaps](agent-gaps-plan.md) are detailed plans;
 where their status statements lag, use this page and the linked issues for current tracking.

@@ -165,18 +165,12 @@ Approved set: `tokio`, `reqwest`, `serde`, `serde_json`, `thiserror`, `async-tra
   3. Update the docs and skills the change touches: guide, `docs/design.md`, `README.md`, the
      repo skill and its references, an example.
   4. Commit and push to `main`.
-  5. Close the ticket (`glab api -X PUT projects/:id/issues/<n> -f state_event=close` when
-     `glab issue close` is rate limited).
+  5. Close the completed ticket in its issue tracker.
   Starting a ticket means the user wants this cycle: commit, push and close then need no
   separate ask. Without a ticket or a go-ahead, commit only when asked.
-- GitLab: use `glab api` for every issue operation. `glab issue create`, `note`, `close` and
-  `view` have failed repeatedly (a rate limiter error, or no output and no issue created), so
-  do not start with them. Works: read notes `glab api projects/<url-encoded path>/issues/<n>/notes`,
-  comment `glab api -X POST .../issues/<n>/notes -f body="..."`, close
-  `glab api -X PUT .../issues/<n> -f state_event=close`. After any create, list the issues to
-  check it exists. `docs/agents/issue-tracker.md` shows the CLI forms; prefer `glab api` over them.
+- Use GitHub issues for new work. Existing GitLab tickets are historical and remain open until migrated or completed; do not assume issue numbers match across trackers. See `docs/agents/issue-tracker.md`.
 - Use a single short one-line commit message.
-- Remote: `origin` is `git@gitlab.com:kritrim-intelligence/core-libs/tati.git` (private, SSH),
+- Remote: `origin` points to `kritrim-intel/tati` on GitHub (SSH),
   default branch `main`. A commit the user asks for is pushed straight away, with no separate
   ask; never force-push.
 - Do not add tool-specific instruction files that duplicate this one.
@@ -204,7 +198,7 @@ tati's code by hand. Check what is new with `git -C ../strands-harness-sdk pull`
 
 ### Issue tracker
 
-Issues are tracked in GitLab Issues for this repo, using `glab`. See `docs/agents/issue-tracker.md`.
+New issues are tracked in GitHub Issues for this repo. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
