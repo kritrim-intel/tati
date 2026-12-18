@@ -18,6 +18,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+        working-directory: tools/eval-viewer
+      - run: npm run build
+        working-directory: tools/eval-viewer
+      - run: git diff --exit-code -- tools/eval-viewer/dist
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt

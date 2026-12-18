@@ -86,6 +86,24 @@ Snapshot files include task, conversation and tool data. Choose a directory with
 access controls and retention for that data. The store assumes its directory is not modified
 by untrusted processes while operations are in progress.
 
+## Browse saved snapshots
+
+Enable `eval-ui` to serve the compiled React UI from the crate on loopback. Supply an
+`Arc<dyn EvalSnapshotStore>`; the UI lists snapshots, shows repeats, checks, judge results,
+token usage and trajectories, and compares snapshots using `EvaluationSnapshot::compare`.
+The server is read-only: it does not run evaluations or modify the store. Snapshots can
+contain sensitive prompts and tool data; any local process that can connect can read them.
+The host check helps protect against DNS rebinding; it is not authentication.
+
+```bash
+cargo run --features eval-ui --example eval_ui -- ./snapshots
+# Open http://127.0.0.1:8090/
+```
+
+The URL uses `127.0.0.1`, not `localhost`; the server checks the request host against the
+bound address. `serve` requires a nonzero port. Stop the example with Ctrl-C. The embedded React bundle’s licenses are available at `/licenses`. The source and build instructions are in the repository under
+`tools/eval-viewer/`; compiled assets are embedded in the crate at build time.
+
 ## Pluggable storage and SQLite
 
 `EvalSnapshotStore` is an object-safe async trait with `save`, `load` and `list` methods.

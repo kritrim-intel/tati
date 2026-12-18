@@ -7,7 +7,7 @@ description = "TaTi is a lightweight, local-first Rust library for building AI a
 readme = "README.md"
 license = "MIT"
 repository = "https://github.com/kritrim-intel/tati"
-include = ["/src/**", "/examples/*.rs", "!/examples/skills.rs", "/tests/**", "/README.md", "/LICENSE", "/CHANGELOG.md", "/docs/guide/**", "/assets/tati-logo.png"]
+include = ["/src/**", "/examples/*.rs", "!/examples/skills.rs", "/tests/**", "/README.md", "/LICENSE", "/CHANGELOG.md", "/docs/guide/**", "/assets/tati-logo.png", "/tools/eval-viewer/dist/**", "/tools/eval-viewer/README.md"]
 keywords = ["ai", "agent", "llm", "local-first", "workflow"]
 categories = ["asynchronous", "development-tools"]
 
@@ -37,6 +37,7 @@ skills = []
 web = ["tools", "dep:htmd", "tokio/net"]
 # Export traces to Jaeger or any OTLP backend, on by environment variable. See docs/guide/6-quality/04-observability.md.
 otel = ["tracing", "dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetry-otlp", "dep:tracing-opentelemetry", "dep:tracing-subscriber"]
+eval-ui = ["eval", "dep:axum", "tokio/net"]
 
 [[test]]
 name = "mcp_stdio"
@@ -98,6 +99,7 @@ required-features = ["tools"]
 
 [dependencies]
 async-trait = "0.1.92"
+axum = { version = "0.8.9", default-features = false, features = ["tokio", "http1", "json"], optional = true }
 base64 = { version = "0.23.1", optional = true }
 futures-core = "0.3.34"
 htmd = { version = "0.7.0", optional = true }
@@ -133,3 +135,7 @@ required-features = ["eval"]
 [[example]]
 name = "support_eval"
 required-features = ["eval"]
+
+[[example]]
+name = "eval_ui"
+required-features = ["eval-ui"]

@@ -77,7 +77,7 @@ Tati is one crate. Optional parts are added as cargo features, not as new crates
 ## Dependencies
 
 Approved set: `tokio`, `reqwest`, `serde`, `serde_json`, `thiserror`, `async-trait`,
-`schemars`, `tokio-util`, `futures-core`, `rusqlite` (feature `eval-sqlite` only), `base64` (feature `tools` only), `tracing` (feature `tracing` only) `jsonschema` (feature `jsonschema` only) and `syn`, `quote` and `proc-macro2` (crate `tati-macros` only, feature `macros`) and `rmcp` (feature `mcp` only; it brings `tokio-stream` along, which tati code never uses) and `htmd` (feature `web` only; it brings its HTML parser along) and `opentelemetry`, `opentelemetry_sdk`, `opentelemetry-otlp`, `tracing-opentelemetry` and `tracing-subscriber` (feature `otel` only; approved with issue #64, none of their types appear in tati's public API).
+`schemars`, `tokio-util`, `futures-core`, `rusqlite` (feature `eval-sqlite` only), `base64` (feature `tools` only), `axum` (feature `eval-ui` only), `tracing` (feature `tracing` only) `jsonschema` (feature `jsonschema` only) and `syn`, `quote` and `proc-macro2` (crate `tati-macros` only, feature `macros`) and `rmcp` (feature `mcp` only; it brings `tokio-stream` along, which tati code never uses) and `htmd` (feature `web` only; it brings its HTML parser along) and `opentelemetry`, `opentelemetry_sdk`, `opentelemetry-otlp`, `tracing-opentelemetry` and `tracing-subscriber` (feature `otel` only; approved with issue #64, none of their types appear in tati's public API).
 
 - Do not add a crate outside this set without asking the user. Keep the set small.
 - Use `cargo add` (and `--features`) to add or change dependencies; never hand-edit

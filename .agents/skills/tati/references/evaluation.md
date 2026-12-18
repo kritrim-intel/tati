@@ -29,3 +29,5 @@ Use `Check::MaxInputTokens`, `MaxOutputTokens`, or `MaxTotalTokens` for inclusiv
 usage limits. Missing or partial usage and old trajectories produce check errors.
 Tools report model usage and call `report_usage_incomplete` when unknown; custom model streams signal incomplete usage with
 `StreamEvent::UsageIncomplete`. See the evaluation guide for scope and limitations.
+
+With feature `eval-ui`, `eval::ui::serve(Arc<dyn EvalSnapshotStore>, port)` serves an embedded read-only snapshot browser and comparison UI on `127.0.0.1`. Local users can read the stored trajectories. See `examples/eval_ui.rs`; the UI does not run evaluations.

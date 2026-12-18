@@ -20,6 +20,9 @@ use crate::model::{ChatModel, ChatRequest, FinishReason};
 use crate::tool::ToolOutput;
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "eval-ui")]
+pub mod ui;
+
 /// A deterministic assertion applied to a completed run.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Check {
