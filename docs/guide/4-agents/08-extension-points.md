@@ -64,6 +64,8 @@ struct Timing;
 
 #[async_trait]
 impl ModelMiddleware for Timing {
+    fn usage_tracked(&self) -> bool { true }
+
     async fn call(&self, ctx: ModelContext, next: Next<'_>) -> Result<ChatStream, ModelError> {
         let started = Instant::now();
         let stream = next.run(ctx.request).await;
@@ -86,6 +88,13 @@ let agent = Agent::builder("helper", model).model_middleware(Timing).build()?;
 - **Two helpers** cover the common cases: `map_request(|request| ..)` and `map_reply(|reply|
   ..)` (the reply is collected first, so a call through it does not stream). For tools there is
   `tool::map_output(|output| ..)`.
+
+TaTi counts provider usage as it reads streams opened through `Next::run`. A fully read
+reply counts even if middleware discards it. A cache hit charges zero when it opens no
+downstream model stream, even if the cached reply contains historical usage. Custom
+middleware can return `true` from `usage_tracked` when every model call goes through
+`Next` and downstream streams stay within the call or its returned stream. Failed or
+partially read calls can still make usage incomplete.
 
 Where it sits for one call: before-call hooks, then the middleware (first registered
 outermost, in the order added, a plugin's where `plugin(..)` was called), then the model (a `Router` or `Retry` you wrapped

@@ -21,6 +21,10 @@ struct Timing(AtomicUsize);
 
 #[async_trait]
 impl ModelMiddleware for Timing {
+    fn usage_tracked(&self) -> bool {
+        true
+    }
+
     async fn call(&self, ctx: ModelContext, next: Next<'_>) -> Result<ChatStream, ModelError> {
         let call = self.0.fetch_add(1, Ordering::Relaxed) + 1;
         let started = Instant::now();

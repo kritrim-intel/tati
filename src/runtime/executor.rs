@@ -1768,6 +1768,16 @@ impl Run {
                 let mut call = span
                     .instrument(self.call_once(request, attempt, &mut forwarded, &mut wasted))
                     .await?;
+                if !matches!(call, Call::Done(_))
+                    && gate
+                        .middleware_metered
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                {
+                    wasted = *gate
+                        .middleware_usage
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                }
                 if matches!(call, Call::Failed(_)) && gate.blocked() {
                     let sent = attempt > 1 || gate.sent();
                     if !sent {
@@ -1804,7 +1814,7 @@ impl Run {
                 },
                 Call::Limit { .. } => HookKind::AfterModelCall {
                     finish_reason: Some(FinishReason::TokenLimit),
-                    usage: Usage::default(),
+                    usage: wasted,
                     message: None,
                     error: None,
                     timing: None,
@@ -1882,7 +1892,9 @@ impl Run {
             () = self.cancel.cancelled() => {
                 self.meter.mark_incomplete();
                 // A wrapper may have read usage the caller never got.
-                if let Some(gate) = &gate {
+                if let Some(gate) = &gate
+                    && !gate.middleware_metered.load(std::sync::atomic::Ordering::Relaxed)
+                {
                     let usage = gate.noted();
                     self.meter.add(usage);
                     *wasted = usage;
@@ -1925,7 +1937,12 @@ impl Run {
                     return Ok(Call::Failed(error));
                 }
                 Some(Ok(event)) => {
-                    if let StreamEvent::Usage(usage) = &event {
+                    if let StreamEvent::Usage(usage) = &event
+                        && !gate.as_ref().is_some_and(|gate| {
+                            gate.middleware_metered
+                                .load(std::sync::atomic::Ordering::Relaxed)
+                        })
+                    {
                         // At once: a call waiting for its turn at the server checks the limit
                         // against this total.
                         self.meter.add(*usage);

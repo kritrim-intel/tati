@@ -9,7 +9,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use tati::agent::{Agent, AgentBuilder, Context, Plugin};
 use tati::error::ModelError;
-use tati::message::Message;
+use tati::message::{Message, Usage};
 use tati::model::{
     Candidate, ChatRequest, ChatResponse, ChatStream, FinishReason, ModelContext, ModelMiddleware,
     Next, Retry, RetryPolicy, Router, map_reply, map_request, reply_stream,
@@ -101,6 +101,10 @@ struct Cache(Mutex<Option<ChatResponse>>);
 
 #[async_trait]
 impl ModelMiddleware for Cache {
+    fn usage_tracked(&self) -> bool {
+        true
+    }
+
     async fn call(&self, ctx: ModelContext, next: Next<'_>) -> Result<ChatStream, ModelError> {
         if let Some(hit) = self.0.lock().unwrap().clone() {
             return Ok(reply_stream(&hit));
@@ -118,7 +122,12 @@ impl ModelMiddleware for Cache {
 
 #[tokio::test]
 async fn a_middleware_can_answer_without_calling_the_model() {
-    let model = Arc::new(MockModel::from_texts(["fresh"]));
+    let usage = Usage {
+        input_tokens: 9,
+        output_tokens: 3,
+        cached_tokens: 1,
+    };
+    let model = Arc::new(MockModel::new([Turn::text("fresh").with_usage(usage)]));
     let agent = agent(&model)
         .model_middleware(Cache(Mutex::new(None)))
         .build()
@@ -129,6 +138,9 @@ async fn a_middleware_can_answer_without_calling_the_model() {
 
     assert_eq!(first.text(), "fresh");
     assert_eq!(second.text(), "fresh");
+    assert_eq!(first.usage, usage);
+    assert_eq!(second.usage, Usage::default());
+    assert!(!first.summary.usage_incomplete && !second.summary.usage_incomplete);
     assert_eq!(model.call_count(), 1, "the second call came from the cache");
 }
 
@@ -152,6 +164,10 @@ struct AskTwice;
 
 #[async_trait]
 impl ModelMiddleware for AskTwice {
+    fn usage_tracked(&self) -> bool {
+        true
+    }
+
     async fn call(&self, ctx: ModelContext, next: Next<'_>) -> Result<ChatStream, ModelError> {
         drop(next.run(ctx.request.clone()).await?);
         next.run(ctx.request).await
@@ -171,6 +187,7 @@ async fn hooks_fire_once_per_call_when_a_middleware_calls_the_model_again() {
         .await
         .unwrap();
     assert_eq!(response.text(), "second");
+    assert!(response.summary.usage_incomplete);
     assert_eq!(model.call_count(), 2);
     assert_eq!(*log.lock().unwrap(), ["before", "after"]);
 }
@@ -271,8 +288,18 @@ impl Drop for Dropped {
 
 #[async_trait]
 impl ModelMiddleware for Stuck {
-    async fn call(&self, _: ModelContext, _: Next<'_>) -> Result<ChatStream, ModelError> {
+    fn usage_tracked(&self) -> bool {
+        true
+    }
+
+    async fn call(&self, ctx: ModelContext, next: Next<'_>) -> Result<ChatStream, ModelError> {
         let _guard = Dropped(self.0.clone());
+        let mut stream = next.run(ctx.request).await?;
+        while let Some(event) = std::future::poll_fn(|cx| stream.as_mut().poll_next(cx)).await {
+            if matches!(event?, tati::model::StreamEvent::Usage(_)) {
+                break;
+            }
+        }
         self.1.notify_one();
         std::future::pending().await
     }
@@ -280,7 +307,12 @@ impl ModelMiddleware for Stuck {
 
 #[tokio::test]
 async fn cancelling_the_run_drops_the_middleware() {
-    let model = Arc::new(MockModel::from_texts(["unused"]));
+    let usage = Usage {
+        input_tokens: 4,
+        output_tokens: 2,
+        cached_tokens: 0,
+    };
+    let model = Arc::new(MockModel::new([Turn::text("spent").with_usage(usage)]));
     let dropped = Arc::new(AtomicBool::new(false));
     let started = Arc::new(tokio::sync::Notify::new());
     let agent = agent(&model)
@@ -303,6 +335,8 @@ async fn cancelling_the_run_drops_the_middleware() {
     .unwrap();
 
     assert_eq!(response.finish_reason, FinishReason::Cancelled);
+    assert_eq!(response.usage, usage);
+    assert!(response.summary.usage_incomplete);
     assert!(dropped.load(Ordering::SeqCst));
 }
 
@@ -512,4 +546,153 @@ async fn map_reply_keeps_the_usage_of_a_reply_that_fails_midway() {
             "usage is counted (middleware: {mapped})"
         );
     }
+}
+
+struct DrainThenAsk;
+
+#[async_trait]
+impl ModelMiddleware for DrainThenAsk {
+    fn usage_tracked(&self) -> bool {
+        true
+    }
+
+    async fn call(&self, ctx: ModelContext, next: Next<'_>) -> Result<ChatStream, ModelError> {
+        let mut first = next.run(ctx.request.clone()).await?;
+        while let Some(event) = std::future::poll_fn(|cx| first.as_mut().poll_next(cx)).await {
+            event?;
+        }
+        next.run(ctx.request).await
+    }
+}
+
+#[tokio::test]
+async fn fully_read_discarded_calls_are_counted_once() {
+    let first = Usage {
+        input_tokens: 11,
+        output_tokens: 2,
+        cached_tokens: 1,
+    };
+    let second = Usage {
+        input_tokens: 5,
+        output_tokens: 3,
+        cached_tokens: 0,
+    };
+    let model = Arc::new(MockModel::new([
+        Turn::text("discarded").with_usage(first),
+        Turn::text("kept").with_usage(second),
+    ]));
+    let response = agent(&model)
+        .model_middleware(DrainThenAsk)
+        .model_middleware(map_reply(|reply| reply))
+        .build()
+        .unwrap()
+        .run("go", Context::new())
+        .await
+        .unwrap();
+    assert_eq!(response.text(), "kept");
+    assert_eq!(response.usage, first + second);
+    assert!(!response.summary.usage_incomplete);
+}
+
+#[tokio::test]
+async fn discarded_reply_spends_budget_before_next_call() {
+    let spent = Usage {
+        input_tokens: 11,
+        output_tokens: 2,
+        cached_tokens: 0,
+    };
+    let model = Arc::new(MockModel::new([Turn::text("discarded").with_usage(spent)]));
+    let log: Log = Arc::default();
+    let response = agent(&model)
+        .hook(ObserveLimitUsage(log.clone()))
+        .model_middleware(DrainThenAsk)
+        .limits(tati::agent::RunLimits::default().output_tokens(2))
+        .build()
+        .unwrap()
+        .run("go", Context::new())
+        .await
+        .unwrap();
+    assert_eq!(model.call_count(), 1);
+    assert_eq!(response.usage, spent);
+    assert_eq!(response.finish_reason, FinishReason::TokenLimit);
+    assert_eq!(*log.lock().unwrap(), ["11"]);
+}
+
+struct ObserveLimitUsage(Log);
+
+#[async_trait]
+impl Hook for ObserveLimitUsage {
+    async fn on_event(&self, event: &HookEvent) -> Result<HookOutcome, HookError> {
+        if let HookKind::AfterModelCall {
+            finish_reason: Some(FinishReason::TokenLimit),
+            usage,
+            ..
+        } = &event.kind
+        {
+            note(&self.0, usage.input_tokens.to_string());
+        }
+        Ok(HookOutcome::Continue)
+    }
+}
+
+struct CancelAtRetry(CancellationToken);
+
+#[async_trait]
+impl Hook for CancelAtRetry {
+    async fn on_event(&self, event: &HookEvent) -> Result<HookOutcome, HookError> {
+        if matches!(event.kind, HookKind::Retry(_)) {
+            self.0.cancel();
+        }
+        Ok(HookOutcome::Continue)
+    }
+}
+
+#[tokio::test]
+async fn cancelling_during_retry_keeps_usage_buffered_below_middleware() {
+    let model = Retry::builder(Arc::new(UsageThenFail)).build().unwrap();
+    let cancel = CancellationToken::new();
+    let response = Agent::builder("helper", Arc::new(model))
+        .instructions("Be brief.")
+        .model_middleware(map_request(|request| request))
+        .hook(CancelAtRetry(cancel.clone()))
+        .build()
+        .unwrap()
+        .run_with_cancel("go", Context::new(), cancel)
+        .await
+        .unwrap();
+    assert_eq!(response.finish_reason, FinishReason::Cancelled);
+    assert_eq!(
+        response.usage,
+        Usage {
+            input_tokens: 11,
+            output_tokens: 3,
+            cached_tokens: 0
+        }
+    );
+    assert!(response.summary.usage_incomplete);
+}
+
+#[tokio::test]
+async fn dropping_a_retry_stream_keeps_its_buffered_usage() {
+    let model = Retry::builder(Arc::new(UsageThenFail))
+        .policy(RetryPolicy::default().with_max_attempts(1))
+        .build()
+        .unwrap();
+    let response = Agent::builder("helper", Arc::new(model))
+        .instructions("Be brief.")
+        .model_middleware(AskTwice)
+        .build()
+        .unwrap()
+        .run("go", Context::new())
+        .await
+        .unwrap();
+    assert_eq!(
+        response.usage,
+        Usage {
+            input_tokens: 22,
+            output_tokens: 6,
+            cached_tokens: 0
+        }
+    );
+    assert!(response.summary.usage_incomplete);
 }

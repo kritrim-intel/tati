@@ -383,6 +383,9 @@ stream-shaped, because the loop calls `chat_stream`. `AgentBuilder::model_middle
 (`model::Wrapped`) that forwards `wire_request` and `sends_reasoning`, so the executor does not
 change and hooks fire once per loop call. The wrapper sits outside `Router` and `Retry`. `Next::run`
 puts the request's `RequestObserver` back, so vetoes and token limits survive a rebuilt request.
+The downstream stream meters usage as events are read. The wrapper reports the sum on
+the returned reply, ignoring replayed usage supplied by middleware. Custom middleware
+declares tracked usage only when its model calls all pass through `Next`.
 No built-in middleware, no cleanup handle, no mutable plugin; the summarizer's model is not
 wrapped. Helpers `map_request`, `map_reply`, `tool::map_output`. Guide:
 `docs/guide/4-agents/08-extension-points.md`. Per-model concerns are still `ChatModel` wrappers (for example

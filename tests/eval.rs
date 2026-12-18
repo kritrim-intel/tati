@@ -2694,7 +2694,7 @@ async fn missing_usage_is_an_error_and_comparison_rejects_it() {
     assert!(
         wrapped_snapshot.report.runs[0].cases[0].checks[0]
             .error
-            .is_some()
+            .is_none()
     );
 
     let failed = Agent::builder(

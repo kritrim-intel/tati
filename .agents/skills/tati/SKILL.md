@@ -74,7 +74,7 @@ the internals guides, and `AGENTS.md` holds the repository rules.
 | [context-management](references/context-management.md) | Fit a run into the context window: `ContextPolicy`, `ContextBudget` |
 | [small-model-readiness](references/small-model-readiness.md) | Context sizing for Qwen3.5 4B/9B, schemas, `small_model_eval` |
 | [qualification](references/qualification.md) | Pick a model or backend, decide thinking on or off, start `llama-server` |
-| [extension-points](references/extension-points.md) | Wrap tool execution or ship tools, hooks and instructions as one unit: `ToolMiddleware`, `ModelMiddleware`, `Plugin` |
+| [extension-points](references/extension-points.md) | Wrap tools and model calls, account for middleware usage, or bundle extensions: `ToolMiddleware`, `ModelMiddleware`, `Plugin` |
 | [offload](references/offload.md) | Keep big tool results out of the context: `Offload`, `OffloadStore`, `read_offloaded` |
 | [background](references/background.md) | Slow tools in the background: `BackgroundPolicy`, `AgentBuilder::background`, `task_result` delivery |
 | [skills](references/skills.md) | Feature `skills`: a directory of `SKILL.md` files as a plugin the model loads by name: `Skills`, `Skill` |

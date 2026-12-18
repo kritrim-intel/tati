@@ -147,7 +147,7 @@ inclusive limits to run usage. The limits use provider-reported counts and inclu
 reported by delegated agents and tools. Unknown or partial usage returns a check error;
 older trajectories without completeness information must be recaptured. A failed or
 retried model call can make usage incomplete even when the final answer succeeds.
-Model middleware is conservatively treated as incomplete because it may hide calls or usage.
+Model middleware accounts for usage read from each downstream model stream. Dropped or failed streams can leave usage incomplete. Custom middleware must opt in with `usage_tracked` when all its model calls go through `Next`.
 
 Custom tools must report model usage through `ToolContext::report_usage` and call
 `report_usage_incomplete` when they cannot measure it. A custom

@@ -301,6 +301,9 @@ pub trait RetryObserver: Send + Sync {
 pub(crate) struct Gate {
     meter: UsageSink,
     sent: AtomicBool,
+    pub(crate) middleware_metered: AtomicBool,
+    pub(crate) usage_incomplete: AtomicBool,
+    pub(crate) middleware_usage: Arc<Mutex<Usage>>,
     blocked: AtomicBool,
     /// Usage a wrapper has read from the attempt in progress but not yet handed on.
     noted: Mutex<Usage>,
@@ -374,8 +377,15 @@ pub struct RequestObserver {
 }
 
 impl RequestObserver {
+    pub(crate) fn add_middleware_usage(&self, usage: Usage) {
+        if let Some(gate) = &self.gate {
+            gate.meter.add(usage);
+        }
+    }
+
     pub(crate) fn mark_usage_incomplete(&self) {
         if let Some(gate) = &self.gate {
+            gate.usage_incomplete.store(true, Ordering::Relaxed);
             gate.meter.mark_incomplete();
         }
     }
@@ -422,6 +432,15 @@ impl RequestObserver {
             .is_some_and(|gate| gate.blocked() || gate.exhausted())
     }
 
+    pub(crate) fn middleware_limit_spent(&self) -> bool {
+        self.gate.as_ref().is_some_and(|gate| {
+            if gate.exhausted() {
+                gate.blocked.store(true, Ordering::SeqCst);
+            }
+            gate.blocked()
+        })
+    }
+
     /// Refuse an attempt the run's token limit no longer allows.
     fn admit(&self) -> Result<(), ModelError> {
         match &self.gate {
@@ -433,7 +452,7 @@ impl RequestObserver {
         }
     }
 
-    fn dispatched(&self) {
+    pub(crate) fn dispatched(&self) {
         if let Some(gate) = &self.gate {
             gate.dispatched();
         }
@@ -762,6 +781,7 @@ impl Retry {
 struct Permitted {
     inner: ChatStream,
     permit: Option<OwnedSemaphorePermit>,
+    usage: RetryUsage,
 }
 
 impl Stream for Permitted {
@@ -769,10 +789,61 @@ impl Stream for Permitted {
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let item = self.inner.as_mut().poll_next(cx);
+        if let Poll::Ready(Some(Ok(StreamEvent::Usage(reported)))) = &item {
+            self.usage.forwarded(*reported);
+        }
         if matches!(item, Poll::Ready(None)) {
             self.permit = None;
         }
         item
+    }
+}
+
+// A Retry can read provider usage before handing a stream to middleware. If
+// that preamble is never handed on, settle its known usage here.
+struct RetryUsage {
+    seen: Mutex<Option<Usage>>,
+    observer: RequestObserver,
+}
+
+impl RetryUsage {
+    fn take(&self) -> Option<Usage> {
+        self.seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+    }
+
+    fn forwarded(&self, reported: Usage) {
+        if let Some(pending) = self
+            .seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+        {
+            pending.input_tokens = pending.input_tokens.saturating_sub(reported.input_tokens);
+            pending.output_tokens = pending.output_tokens.saturating_sub(reported.output_tokens);
+            pending.cached_tokens = pending.cached_tokens.saturating_sub(reported.cached_tokens);
+        }
+    }
+
+    fn settle(&self) {
+        if let Some(gate) = self.observer.gate()
+            && gate.middleware_metered.load(Ordering::Relaxed)
+            && let Some(usage) = self.take()
+        {
+            *gate
+                .middleware_usage
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) += usage;
+            gate.meter.add(usage);
+        }
+    }
+}
+
+impl Drop for RetryUsage {
+    fn drop(&mut self) {
+        self.settle();
     }
 }
 
@@ -836,10 +907,13 @@ impl ChatModel for Retry {
 
     async fn chat_stream(&self, request: ChatRequest) -> Result<ChatStream, ModelError> {
         let mut state = self.attempts();
-        let seen = Mutex::new(None);
+        let usage = RetryUsage {
+            seen: Mutex::new(None),
+            observer: request.observer.clone(),
+        };
         let opened = loop {
             match self
-                .bounded(&mut state, self.open_once(&request, &seen))
+                .bounded(&mut state, self.open_once(&request, &usage.seen))
                 .await
             {
                 Ok(opened) => break opened,
@@ -847,9 +921,14 @@ impl ChatModel for Retry {
                     request.observer.mark_usage_incomplete();
                     if let Err(error) = self.backoff(&mut state, &request.observer, error).await {
                         // No attempt follows: the usage of this one is all there is.
-                        let usage = seen.lock().unwrap_or_else(PoisonError::into_inner).take();
-                        return failed_open(error, usage);
+                        let seen = *usage.seen.lock().unwrap_or_else(PoisonError::into_inner);
+                        return Ok(Box::pin(Permitted {
+                            inner: failed_open(error, seen)?,
+                            permit: None,
+                            usage,
+                        }));
                     }
+                    usage.settle();
                 }
             }
         };
@@ -885,6 +964,7 @@ impl ChatModel for Retry {
         Ok(Box::pin(Permitted {
             inner: out.boxed(),
             permit,
+            usage,
         }))
     }
 }

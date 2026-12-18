@@ -1,16 +1,20 @@
 //! Model middleware: code around every model call an agent makes.
 
+use std::collections::VecDeque;
 use std::future::{Future, poll_fn};
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
+use futures_core::Stream;
 
 use super::{
     ChannelStream, ChatModel, ChatRequest, ChatResponse, ChatStream, RequestObserver,
-    StreamAccumulator, response_to_events,
+    StreamAccumulator, StreamEvent, response_to_events,
 };
 use crate::error::ModelError;
+use crate::message::Usage;
 
 /// What a [`ModelMiddleware`] is given about the call. A struct, so that it can grow without
 /// breaking a middleware that exists.
@@ -63,6 +67,14 @@ pub struct ModelContext {
 /// ```
 #[async_trait]
 pub trait ModelMiddleware: Send + Sync {
+    /// Whether all model calls made by this middleware go through this call's [`Next`].
+    /// Return true for logging, request mapping, or a cache that makes no other model calls.
+    /// Consume or drop downstream streams within this call and its returned stream.
+    /// The default leaves usage incomplete because calls outside the chain cannot be observed.
+    fn usage_tracked(&self) -> bool {
+        false
+    }
+
     /// Handle one call. Call `next.run(request)` to run the rest of the chain and the model,
     /// or return a stream without doing so. An error before the first event is the call's
     /// error, handled as the loop handles any model error.
@@ -77,6 +89,7 @@ pub struct Next<'a> {
     model: &'a Arc<dyn ChatModel>,
     /// The observer of the call, put back on every request that goes on.
     observer: &'a RequestObserver,
+    usage: &'a Arc<Mutex<Usage>>,
 }
 
 impl<'a> Next<'a> {
@@ -93,7 +106,7 @@ impl<'a> Next<'a> {
         Box::pin(async move {
             // A second try must not go on after a hook gave up on the call or the run's token
             // limit was spent while the middleware waited.
-            if request.observer.vetoed() || request.observer.limit_spent() {
+            if request.observer.vetoed() || request.observer.middleware_limit_spent() {
                 return Err(ModelError::InvalidRequest(
                     "the call was stopped: a hook gave up on it or the run's token limit is spent"
                         .into(),
@@ -102,12 +115,95 @@ impl<'a> Next<'a> {
             match this.rest.split_first() {
                 Some((first, rest)) => {
                     let next = Next { rest, ..this };
+                    if !first.usage_tracked() {
+                        this.observer.mark_usage_incomplete();
+                    }
                     first.call(ModelContext { request }, next).await
                 }
-                None => this.model.chat_stream(request).await,
+                None => {
+                    let mut completion = Completion {
+                        observer: this.observer.clone(),
+                        complete: false,
+                    };
+                    let mut stream = this.model.chat_stream(request).await?;
+                    this.observer.dispatched();
+                    let usage = this.usage.clone();
+                    let mut seen_usage = false;
+                    let mut stopped = false;
+                    Ok(from_poll(move |cx| {
+                        let completion = &mut completion;
+                        let item = stream.as_mut().poll_next(cx);
+                        match &item {
+                            std::task::Poll::Ready(Some(Ok(StreamEvent::Usage(delta)))) => {
+                                seen_usage = true;
+                                *usage.lock().unwrap_or_else(PoisonError::into_inner) += *delta;
+                                completion.observer.add_middleware_usage(*delta);
+                            }
+                            std::task::Poll::Ready(Some(Ok(StreamEvent::MessageStop {
+                                ..
+                            }))) => {
+                                stopped = true;
+                            }
+                            std::task::Poll::Ready(Some(
+                                Ok(StreamEvent::UsageIncomplete) | Err(_),
+                            )) => {
+                                completion.observer.mark_usage_incomplete();
+                            }
+                            std::task::Poll::Ready(None) => {
+                                completion.complete = stopped && seen_usage;
+                                if !completion.complete {
+                                    completion.observer.mark_usage_incomplete();
+                                }
+                            }
+                            _ => {}
+                        }
+                        item
+                    }))
+                }
             }
         })
     }
+}
+
+// A cancelled open or a stream dropped before EOF may hide provider usage.
+struct Completion {
+    observer: RequestObserver,
+    complete: bool,
+}
+
+impl Drop for Completion {
+    fn drop(&mut self) {
+        if !self.complete {
+            self.observer.mark_usage_incomplete();
+        }
+    }
+}
+
+type ModelItem = Result<StreamEvent, ModelError>;
+
+fn from_poll(
+    mut poll: impl FnMut(&mut std::task::Context<'_>) -> std::task::Poll<Option<ModelItem>>
+    + Send
+    + Unpin
+    + 'static,
+) -> ChatStream {
+    struct PollStream<F>(F);
+
+    impl<F> Stream for PollStream<F>
+    where
+        F: FnMut(&mut std::task::Context<'_>) -> std::task::Poll<Option<ModelItem>> + Unpin,
+    {
+        type Item = ModelItem;
+
+        fn poll_next(
+            mut self: Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Self::Item>> {
+            (self.0)(cx)
+        }
+    }
+
+    Box::pin(PollStream(move |cx: &mut std::task::Context<'_>| poll(cx)))
 }
 
 /// The agent's model with middleware around it.
@@ -146,18 +242,55 @@ impl ChatModel for Wrapped {
 
     async fn chat_stream(&self, request: ChatRequest) -> Result<ChatStream, ModelError> {
         let observer = request.observer.clone();
-        // Middleware may call the model repeatedly or discard a stream and its usage.
-        // Its external behavior cannot establish run-wide usage completeness.
-        if !self.middleware.is_empty() {
-            observer.mark_usage_incomplete();
-        }
-        Next {
+        let gate = observer.gate();
+        let usage = gate.as_ref().map_or_else(Arc::default, |gate| {
+            gate.middleware_metered.store(true, Ordering::Relaxed);
+            gate.middleware_usage.clone()
+        });
+        let mut stream = Next {
             rest: &self.middleware,
             model: &self.model,
             observer: &observer,
+            usage: &usage,
         }
         .run(request)
-        .await
+        .await?;
+        // Reply middleware can replay historical or edited usage. Replace it with
+        // the total from the model streams, keeping text and tool events streaming.
+        let mut stop = None;
+        let mut tail = VecDeque::new();
+        let mut ended = false;
+        Ok(from_poll(move |cx| {
+            use std::task::Poll;
+            if let Some(item) = tail.pop_front() {
+                return Poll::Ready(Some(item));
+            }
+            if ended {
+                return Poll::Ready(None);
+            }
+            loop {
+                match std::task::ready!(stream.as_mut().poll_next(cx)) {
+                    Some(Ok(StreamEvent::Usage(_) | StreamEvent::UsageIncomplete)) => {}
+                    Some(Ok(event @ StreamEvent::MessageStop { .. })) => stop = Some(event),
+                    item @ (Some(Err(_)) | None) => {
+                        ended = true;
+                        let total = *usage.lock().unwrap_or_else(PoisonError::into_inner);
+                        if item.is_some() && total == Usage::default() {
+                            return Poll::Ready(item);
+                        }
+                        if gate
+                            .as_ref()
+                            .is_some_and(|gate| gate.usage_incomplete.load(Ordering::Relaxed))
+                        {
+                            tail.push_back(Ok(StreamEvent::UsageIncomplete));
+                        }
+                        tail.extend(item.or_else(|| stop.take().map(Ok)));
+                        return Poll::Ready(Some(Ok(StreamEvent::Usage(total))));
+                    }
+                    Some(item) => return Poll::Ready(Some(item)),
+                }
+            }
+        }))
     }
 }
 
@@ -179,6 +312,10 @@ impl<F> ModelMiddleware for MapRequest<F>
 where
     F: Fn(ChatRequest) -> ChatRequest + Send + Sync,
 {
+    fn usage_tracked(&self) -> bool {
+        true
+    }
+
     async fn call(&self, ctx: ModelContext, next: Next<'_>) -> Result<ChatStream, ModelError> {
         next.run((self.0)(ctx.request)).await
     }
@@ -198,6 +335,10 @@ impl<F> ModelMiddleware for MapReply<F>
 where
     F: Fn(ChatResponse) -> ChatResponse + Send + Sync,
 {
+    fn usage_tracked(&self) -> bool {
+        true
+    }
+
     async fn call(&self, ctx: ModelContext, next: Next<'_>) -> Result<ChatStream, ModelError> {
         let mut stream = next.run(ctx.request).await?;
         let mut reply = StreamAccumulator::new();

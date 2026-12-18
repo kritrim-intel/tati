@@ -24,3 +24,8 @@ Opt-in. `tati::tool::{ToolMiddleware, Next}`, `tati::model::{ModelMiddleware, Mo
   `tool::map_output`. No built-in middleware. A `ChatModel` wrapper still fits per-model things.
 - No intervention trait: hooks deny, change and interrupt.
 - Examples: `examples/extension_points.rs`, `examples/model_middleware.rs`. Guide: `docs/guide/4-agents/08-extension-points.md`.
+
+Model middleware counts usage read through `Next::run`, including fully read replies
+it discards. A cache hit without a downstream call contributes zero. Implement
+`usage_tracked` only when all model calls go through `Next` and downstream streams
+stay within the call or its returned stream. Unread provider usage remains incomplete.
