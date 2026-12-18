@@ -5,7 +5,7 @@ the small-model results. Pair it with [small-model-readiness.md](small-model-rea
 
 ## What qualified
 
-Gate: native tool calls with `ToolRepairPolicy::new(2)`, a 32k window, four tasks (tool call,
+Historical 32K gate: native tool calls with `ToolRepairPolicy::new(2)`, a 32k window, four tasks (tool call,
 two tools, bounded verdict, delegation), 20 runs each with seeds 0 to 19, a pass at 18 or more.
 A cell also needs a near-limit request answered inside the window less the 4,096 reserve.
 
@@ -15,6 +15,15 @@ A cell also needs a near-limit request answered inside the window less the 4,096
 - Overflow: Ollama truncates an oversized request silently; `llama-server` returns
   `ContextOverflow`. Start `llama-server` with `--no-context-shift` so an oversized request
   fails instead of dropping the oldest tokens.
+
+## Matched 4K and 8K Ollama runs
+
+Both Qwen3.5 4B and 9B qualified at 4K and 8K on a CPU runner with a 1,024-token
+reserve. The first run used the working tree; the remaining runs used a pinned checkout. Each task
+passed 20/20 except 9B delegation, which passed 18/20 at both windows. Ollama accepted
+the oversized prompts after truncation. For a preliminary screen, set `TATI_EVAL_RUNS=5`;
+a screen is not the 20-run qualification gate. See the qualification guide for pins,
+settings, measured context probes and reproduction commands.
 
 ## Run the harness
 

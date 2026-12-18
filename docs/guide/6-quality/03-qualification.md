@@ -33,13 +33,24 @@ For a dedicated server on a different port, set `TATI_BASE_URL` for the harness 
 `TATI_LIVE_OLLAMA_URL` for the tests to its `/v1` URL. The harness appends JSONL with the
 window, reserve, thinking setting, seed, finish reason, usage, time, and transcript.
 
-Ollama 0.40.16 ran the first cell on a separate CPU runner while the laptop GPU served
-another workload. Qwen3.5 4B (`d8b0f5e9760c`) qualified at 4K. The 9B and 8K cells are
-tracked in [issue #8](https://github.com/kritrim-intel/tati/issues/8).
+Ollama 0.40.16 ran all four cells on a separate 100% CPU runner while the laptop GPU served
+another workload. The first 4B/4K run recorded checkout `e50134a` with the qualification
+harness changes in the working tree; the remaining cells used pinned checkout `b746d2f`.
+Model IDs were `d8b0f5e9760c` (4B) and `6488c96fa5fa` (9B). All four cells qualified
+under the gate above.
 
 | Model | Window | Tool call | Two tools | Verdict | Delegation | Near limit | Overflow |
 | --- | ---: | ---: | ---: | ---: | ---: | --- | --- |
 | Qwen3.5 4B | 4096 | 20/20 | 20/20 | 20/20 | 20/20 | 2,980 / 3,072 input tokens | Accepted with 3,875 input tokens after truncation |
+| Qwen3.5 9B | 4096 | 20/20 | 20/20 | 20/20 | 18/20 | 2,980 / 3,072 input tokens | Accepted with 3,875 input tokens after truncation |
+| Qwen3.5 4B | 8192 | 20/20 | 20/20 | 20/20 | 20/20 | 7,124 / 7,168 input tokens | Accepted with 8,005 input tokens after truncation |
+| Qwen3.5 9B | 8192 | 20/20 | 20/20 | 20/20 | 18/20 | 7,124 / 7,168 input tokens | Accepted with 8,005 input tokens after truncation |
+
+Both 9B delegation failures were `missed specialist` at seeds 1 and 6 in each window.
+Ollama accepted the intentionally oversized prompts, which were truncated; a successful
+response does not mean the complete prompt fit. Raw transcripts stay on the benchmark machine.
+For a faster preliminary screen, set `TATI_EVAL_RUNS=5`; this does not meet the 20-run gate.
+See [issue #8](https://github.com/kritrim-intel/tati/issues/8).
 
 ## Historical 32K runs (M4.1)
 
