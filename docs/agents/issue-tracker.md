@@ -6,11 +6,13 @@ There is no local ticket directory. Use the `gh` CLI (`gh issue create`, `gh iss
 it back. Read the issue and comments before starting work. Close an issue only after its
 acceptance criteria are met.
 
-The earlier GitLab tracker is `kritrim-intelligence/core-libs/tati`; it contains existing tickets
-that have not yet been migrated. Use `glab api` with project path
-`kritrim-intelligence%2Fcore-libs%2Ftati` to read, comment on or close those legacy tickets.
-Its issue numbers are not GitHub issue numbers. Keep links to those tickets as historical
-references; do not treat them as migrated or closed without verification.
+The earlier GitLab tracker is `kritrim-intelligence/core-libs/tati`. Its open tickets were
+migrated to GitHub and closed there with a note linking the new issue: GitLab #75 maps to GitHub
+#9, #77 to #10, #78 to #11, #79 to #12, #80 to #13, #81 to #14, #82 to #15 and #83 to #16.
+GitLab #75 was reopened after migration because its acceptance is not verified, so it stays
+open there with a note pointing to GitHub #9. Closed GitLab tickets were not copied; they remain
+as historical references only. Do not use GitLab for new work. Issue numbers are not shared
+across trackers.
 
 ## Pull requests as a triage surface
 

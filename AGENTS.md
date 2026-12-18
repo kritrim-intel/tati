@@ -168,7 +168,7 @@ Approved set: `tokio`, `reqwest`, `serde`, `serde_json`, `thiserror`, `async-tra
   5. Close the completed ticket in its issue tracker.
   Starting a ticket means the user wants this cycle: commit, push and close then need no
   separate ask. Without a ticket or a go-ahead, commit only when asked.
-- Use GitHub issues for new work. Existing GitLab tickets are historical and remain open until migrated or completed; do not assume issue numbers match across trackers. See `docs/agents/issue-tracker.md`.
+- Use GitHub issues for all work. The open GitLab tickets were migrated to GitHub #9 to #16; GitLab is historical only. Do not assume issue numbers match across trackers. See `docs/agents/issue-tracker.md`.
 - Use a single short one-line commit message.
 - Remote: `origin` points to `kritrim-intel/tati` on GitHub (SSH),
   default branch `main`. A commit the user asks for is pushed straight away, with no separate
