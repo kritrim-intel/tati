@@ -11,6 +11,7 @@
 //! ```
 
 pub mod agent;
+pub mod config;
 pub mod error;
 #[cfg(feature = "eval")]
 pub mod eval;

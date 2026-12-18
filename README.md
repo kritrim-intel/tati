@@ -35,7 +35,7 @@ tool schemas and template overhead. Estimates are approximate. See
 Crates.io publication status must be verified before release. Implemented so far: core types, the OpenAI-compatible client for Ollama and
 llama.cpp, tools, the agent loop, retry, constrained output, context management, hooks,
 approval and resume, sessions, memory (in RAM or in a file), agents as tools, delegation, workflows, and optional
-sandboxed tools and an MCP client. Configuration comes later. The guides cover each topic.
+sandboxed tools and an MCP client. An agent can also be described by a [JSON document](docs/guide/4-agents/11-declarative-config.md), with tools and secrets supplied by code and environment. The guides cover each topic.
 
 ## Documentation
 

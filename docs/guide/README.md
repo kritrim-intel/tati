@@ -68,6 +68,7 @@ One agent: the loop that joins tools, a model and context.
 | [Extension points](4-agents/08-extension-points.md) | Hooks, tool middleware and plugins: which to use, and the order of one tool call |
 | [Skills](4-agents/09-skills.md) | Instruction files the model loads by name when it needs them (feature `skills`) |
 | [Background tasks](4-agents/10-background-tasks.md) | Slow tools acknowledged at once, result delivered before a later model call |
+| [Declarative configuration](4-agents/11-declarative-config.md) | An agent described by JSON, with tools and secrets supplied by code and environment |
 
 ## 5. Multi-agent
 

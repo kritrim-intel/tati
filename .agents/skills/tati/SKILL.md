@@ -77,6 +77,7 @@ the internals guides, and `AGENTS.md` holds the repository rules.
 | [extension-points](references/extension-points.md) | Wrap tools and model calls, account for middleware usage, or bundle extensions: `ToolMiddleware`, `ModelMiddleware`, `Plugin` |
 | [offload](references/offload.md) | Keep big tool results out of the context: `Offload`, `OffloadStore`, `read_offloaded` |
 | [background](references/background.md) | Slow tools in the background: `BackgroundPolicy`, `AgentBuilder::background`, `task_result` delivery |
+| [config](references/config.md) | An agent from a JSON document: `AgentConfig`, env overrides (`TATI_MODEL`, `TATI_BASE_URL`, `TATI_MAX_ITERATIONS`), `api_key_env` |
 | [skills](references/skills.md) | Feature `skills`: a directory of `SKILL.md` files as a plugin the model loads by name: `Skills`, `Skill` |
 | [hooks](references/hooks.md) | Observe or deny model and tool events: `Hook`, `HookOutcome` |
 | [security](references/security.md) | Decide what an agent may do before adding shell, file, web or MCP tools |

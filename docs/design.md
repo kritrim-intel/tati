@@ -358,6 +358,12 @@ completion order, at the start of each model turn and when the model would end o
 pause (both wait). A run with a turn left never ends with tasks out; without one, the tasks are
 aborted. Dropping the run aborts them. Cap: `max_concurrent`. Guide: `docs/guide/4-agents/10-background-tasks.md`.
 
+**Declarative configuration (#11).** `tati::config::AgentConfig` reads a JSON document (serde, no new
+dependency) for the name, instructions, model connection, tool names and limits. Tools and an optional
+model client come from code; the environment (`TATI_MODEL`, `TATI_BASE_URL`, `TATI_MAX_ITERATIONS`)
+overrides the document; the API key is only ever named by `model.api_key_env`, never stored. Unknown
+fields and secrets in the document are errors. Guide: `docs/guide/4-agents/11-declarative-config.md`.
+
 **Routing (G8).** `model::Router` is a `ChatModel` over named `Candidate`s and a
 `RoutingStrategy` (`Fallback`, `Classified`, or your own: `order` and `falls_back_on`). A call goes
 to the next candidate on transport, rate limit, auth, decode, context overflow, 5xx and 408 errors,
