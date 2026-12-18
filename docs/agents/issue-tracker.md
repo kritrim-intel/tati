@@ -1,13 +1,10 @@
 # Issue tracker: GitHub
 
-Until GitHub authentication is available, create local specifications and tickets under
-`.scratch/<feature>/spec.md` and `.scratch/<feature>/issues/<NN>-<slug>.md`, respectively.
-Migrate them to GitHub when authentication is available, retaining their status and context.
-
-Use GitHub Issues in `kritrim-intel/tati` for new issues and specifications. Use an
-authenticated GitHub connector, API or `gh`; verify each created issue by reading it back.
-Read the issue and comments before starting work. Close an issue only after its acceptance
-criteria are met.
+GitHub Issues in `kritrim-intel/tati` are the sole tracker for new issues and specifications.
+There is no local ticket directory. Use the `gh` CLI (`gh issue create`, `gh issue view`,
+`gh issue list`, `gh issue comment`, `gh issue close`); verify each created issue by reading
+it back. Read the issue and comments before starting work. Close an issue only after its
+acceptance criteria are met.
 
 The earlier GitLab tracker is `kritrim-intelligence/core-libs/tati`; it contains existing tickets
 that have not yet been migrated. Use `glab api` with project path
