@@ -91,7 +91,7 @@ by untrusted processes while operations are in progress.
 Enable `eval-ui` to serve the compiled React UI from the crate on loopback. Supply an
 `Arc<dyn EvalSnapshotStore>`; the UI lists snapshots, shows repeats, checks, judge results,
 token usage and trajectories, and compares snapshots using `EvaluationSnapshot::compare`.
-The server is read-only: it does not run evaluations or modify the store. Snapshots can
+`ui::serve` is read-only. Snapshots can
 contain sensitive prompts and tool data; any local process that can connect can read them.
 The host check helps protect against DNS rebinding; it is not authentication.
 
@@ -103,6 +103,33 @@ cargo run --features eval-ui --example eval_ui -- ./snapshots
 The URL uses `127.0.0.1`, not `localhost`; the server checks the request host against the
 bound address. `serve` requires a nonzero port. Stop the example with Ctrl-C. The embedded React bundle’s licenses are available at `/licenses`. The source and build instructions are in the repository under
 `tools/eval-viewer/`; compiled assets are embedded in the crate at build time.
+
+## Run registered suites in the UI
+
+Applications can use `ui::serve_with_suites` to register `RegisteredSuite` values with
+an injected `Agent`, optional judge, dataset and repeat count. Names follow snapshot name
+rules and must be unique; a suite has at most 100 repeats and 500 case attempts.
+The UI runs only registered suites, one run at a time, showing progress after each case.
+A snapshot is saved after every completed repeat. Names beginning `ui-partial-` are
+partial; the completed result begins `ui-complete-`. Partial snapshots remain accessible
+if a later repeat fails or the run is cancelled. A failure during the first repeat or its
+save leaves no saved result, and attempts in an unfinished repeat are lost. Save failures
+are shown as failed runs. Jobs and progress are in memory and do not survive restart.
+The UI can cancel a run, and dropping the server also requests cancellation; an already-started
+storage write is allowed to finish before the run reports cancellation. The run shows `cancelling` and blocks new runs until that write returns; a stalled store can delay cancellation indefinitely. Cancellation cannot
+undo tool side effects already performed. Large trajectories may
+still consume substantial memory.
+
+```bash
+cargo run --features eval-ui --example eval_ui_run -- ./snapshots
+# Open http://127.0.0.1:8090/ and run geography.
+```
+
+The example uses a scripted model with 100 replies; restart it when exhausted. The agent,
+model and tools are reused for every case and run and may retain state. Register only
+trusted agents and tools: any local process that can connect can invoke them, including
+any side effects. Browser state-changing endpoints require the exact same Origin; Host and
+Origin checks do not authenticate local processes. Run status is not a durable job record.
 
 ## Pluggable storage and SQLite
 
