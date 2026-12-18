@@ -902,3 +902,8 @@ Serializable named datasets hold suite cases. Repeated evaluation runs them sequ
 Evaluation snapshots pair a repeated report with its full dataset definition. Comparison checks definitions and report consistency before computing overall and positional case pass counts and directions; callers remain responsible for model, judge, tool and environment provenance. Legacy repeated reports lack the definition and cannot independently establish comparability.
 
 `EvalSnapshotStore` is an object-safe async interface for saving, loading and listing named snapshots. Applications can inject implementations and report backend errors through `SnapshotStoreError::Io`. The existing `SnapshotStore` uses JSON files and temporary-file replacement. Feature `eval-sqlite` adds `SqliteSnapshotStore`, using a file-backed SQLite database and transactional SQL upserts; its blocking database operations run on Tokio blocking workers. Comparison validates loaded reports independently.
+
+Token-limit evaluation checks use the run's reported input, output or total usage. The
+stream records incomplete token metadata explicitly, and run usage sinks propagate
+incompleteness through delegated agents. Retries or failed calls with uncertain usage
+are conservatively incomplete. Old trajectories lack this evidence and fail the check.

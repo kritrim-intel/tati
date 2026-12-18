@@ -26,6 +26,7 @@ struct Inner {
 struct State {
     total: Usage,
     closed: bool,
+    incomplete: bool,
 }
 
 impl UsageSink {
@@ -45,6 +46,7 @@ impl UsageSink {
             state: Mutex::new(State {
                 total: spent,
                 closed: false,
+                incomplete: false,
             }),
             ancestor,
             limits,
@@ -66,6 +68,26 @@ impl UsageSink {
             .total
     }
 
+    /// Mark usage as incomplete in this run and all its ancestors.
+    pub(crate) fn mark_incomplete(&self) {
+        let mut state = self.0.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.closed || state.incomplete {
+            return;
+        }
+        state.incomplete = true;
+        if let Some(ancestor) = &self.0.ancestor {
+            ancestor.mark_incomplete();
+        }
+    }
+
+    pub(crate) fn incomplete(&self) -> bool {
+        self.0
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .incomplete
+    }
+
     /// Count `usage` here and in every ancestor, unless this sink is closed. Totals
     /// saturate instead of overflowing.
     pub(crate) fn add(&self, usage: Usage) {
@@ -75,6 +97,27 @@ impl UsageSink {
         let mut state = self.0.state.lock().unwrap_or_else(PoisonError::into_inner);
         if state.closed {
             return;
+        }
+        let overflow = state
+            .total
+            .input_tokens
+            .checked_add(usage.input_tokens)
+            .is_none()
+            || state
+                .total
+                .output_tokens
+                .checked_add(usage.output_tokens)
+                .is_none()
+            || state
+                .total
+                .cached_tokens
+                .checked_add(usage.cached_tokens)
+                .is_none();
+        if overflow {
+            state.incomplete = true;
+            if let Some(ancestor) = &self.0.ancestor {
+                ancestor.mark_incomplete();
+            }
         }
         state.total += usage;
         if let Some(ancestor) = &self.0.ancestor {
@@ -87,5 +130,31 @@ impl UsageSink {
         let mut state = self.0.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.closed = true;
         state.total
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn incomplete_usage_and_overflow_propagate_to_ancestors() {
+        let parent = UsageSink::new(None);
+        let child = UsageSink::new(Some(parent.clone()));
+        child.mark_incomplete();
+        assert!(parent.incomplete());
+
+        let parent = UsageSink::new(None);
+        let child = UsageSink::new(Some(parent.clone()));
+        child.add(Usage {
+            input_tokens: u64::MAX,
+            ..Usage::default()
+        });
+        child.add(Usage {
+            input_tokens: 1,
+            ..Usage::default()
+        });
+        assert!(child.incomplete());
+        assert!(parent.incomplete());
     }
 }

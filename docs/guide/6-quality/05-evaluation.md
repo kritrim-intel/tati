@@ -139,3 +139,19 @@ pass rates. `Suite::run` is the compact legacy report; it flattens check errors 
 strings, so use `Suite::run_detailed` to distinguish them.
 When a hook redirects a call to a different tool, result attribution is ambiguous; a result
 check without another unambiguous match reports insufficient evidence.
+
+## Token usage checks
+
+`Check::MaxInputTokens`, `Check::MaxOutputTokens`, and `Check::MaxTotalTokens` apply
+inclusive limits to run usage. The limits use provider-reported counts and include usage
+reported by delegated agents and tools. Unknown or partial usage returns a check error;
+older trajectories without completeness information must be recaptured. A failed or
+retried model call can make usage incomplete even when the final answer succeeds.
+Model middleware is conservatively treated as incomplete because it may hide calls or usage.
+
+Custom tools must report model usage through `ToolContext::report_usage` and call
+`report_usage_incomplete` when they cannot measure it. A custom
+`ChatModel` using the default stream adapter should set the assistant message's `usage`
+to `Some` only when both token counts are known. A streaming implementation can emit
+`StreamEvent::UsageIncomplete` when a `Usage` event omits a count. These checks do not
+estimate usage omitted by the provider or by custom tools.

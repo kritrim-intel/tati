@@ -242,6 +242,14 @@ fn parse_usage(v: &Value) -> Option<Usage> {
     })
 }
 
+fn complete_usage(value: &Value) -> bool {
+    value.get("prompt_tokens").and_then(Value::as_u64).is_some()
+        && value
+            .get("completion_tokens")
+            .and_then(Value::as_u64)
+            .is_some()
+}
+
 /// `llama-server`'s `timings` object. Fields it leaves out, or reports as nonsense, stay unset.
 pub(super) fn parse_server_timing(v: &Value) -> Option<ServerTiming> {
     let obj = v.get("timings")?.as_object()?;
@@ -348,7 +356,11 @@ pub(super) fn parse_response(
         tool_calls.clear();
     }
 
-    let usage = v.get("usage").and_then(parse_usage).unwrap_or_default();
+    let reported_usage = v.get("usage");
+    let usage = reported_usage.and_then(parse_usage).unwrap_or_default();
+    // Keep the numeric accounting contract, while retaining whether both counts were
+    // actually reported. A missing field is not evidence that the count was zero.
+    let complete_usage = reported_usage.is_some_and(complete_usage);
     let finish = finish_reason(
         choice.get("finish_reason").and_then(Value::as_str),
         !tool_calls.is_empty(),
@@ -362,7 +374,7 @@ pub(super) fn parse_response(
                 .to_owned(),
             reasoning: reasoning_of(message).map(str::to_owned),
             tool_calls,
-            usage: Some(usage),
+            usage: complete_usage.then_some(usage),
         },
         usage,
         model: v
@@ -432,6 +444,7 @@ pub(super) struct ChunkTranslator {
     next_block: usize,
     finish: Option<String>,
     usage: Option<Usage>,
+    usage_incomplete: bool,
     server_timing: Option<ServerTiming>,
     has_tool_calls: bool,
 }
@@ -453,6 +466,7 @@ impl ChunkTranslator {
         }
         if let Some(u) = v.get("usage").and_then(parse_usage) {
             self.usage = Some(u);
+            self.usage_incomplete = !v.get("usage").is_some_and(complete_usage);
         }
         if let Some(timing) = parse_server_timing(&v) {
             self.server_timing = Some(timing);
@@ -515,6 +529,9 @@ impl ChunkTranslator {
         self.close_current(&mut events);
         if let Some(u) = self.usage.take() {
             events.push(StreamEvent::Usage(u));
+            if self.usage_incomplete {
+                events.push(StreamEvent::UsageIncomplete);
+            }
         }
         events.push(StreamEvent::MessageStop {
             finish_reason: finish_reason(Some(&reason), self.has_tool_calls),
@@ -591,6 +608,67 @@ impl ChunkTranslator {
                 index,
                 delta: BlockDelta::ToolArguments(args),
             });
+        }
+    }
+}
+
+#[cfg(test)]
+mod usage_presence_tests {
+    use super::*;
+
+    #[test]
+    fn response_distinguishes_complete_missing_and_partial_usage() {
+        for (usage_json, expected_input, expected_output, complete) in [
+            (serde_json::Value::Null, 0, 0, false),
+            (json!({"prompt_tokens": 9}), 9, 0, false),
+            (json!({"completion_tokens": 4}), 0, 4, false),
+            (
+                json!({"prompt_tokens": 0, "completion_tokens": 0}),
+                0,
+                0,
+                true,
+            ),
+            (
+                json!({"prompt_tokens": 9, "completion_tokens": 4}),
+                9,
+                4,
+                true,
+            ),
+        ] {
+            let body = json!({
+                "choices": [{"message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+                "usage": usage_json
+            });
+            let response = parse_response(&body.to_string(), "model").unwrap();
+            assert_eq!(response.usage.input_tokens, expected_input);
+            assert_eq!(response.usage.output_tokens, expected_output);
+            let Message::Assistant { usage, .. } = response.message else {
+                panic!("expected assistant response");
+            };
+            assert_eq!(usage.is_some(), complete);
+        }
+    }
+
+    #[test]
+    fn streamed_usage_marks_partial_but_accepts_reported_zero() {
+        for (usage, complete) in [
+            (json!({"prompt_tokens": 9}), false),
+            (json!({"prompt_tokens": 0, "completion_tokens": 0}), true),
+        ] {
+            let mut translator = ChunkTranslator::default();
+            let chunk =
+                json!({"choices": [{"delta": {}, "finish_reason": "stop"}], "usage": usage});
+            let mut events = translator.push(&chunk.to_string()).unwrap();
+            events.extend(translator.finish().unwrap());
+            let mut acc = crate::model::StreamAccumulator::new();
+            for event in &events {
+                acc.push(event);
+            }
+            let response = acc.finish().unwrap();
+            let Message::Assistant { usage, .. } = response.message else {
+                panic!("expected assistant response")
+            };
+            assert_eq!(usage.is_some(), complete);
         }
     }
 }

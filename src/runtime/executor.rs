@@ -285,6 +285,10 @@ pub(crate) fn spawn_child(
         };
         // Tasks that are still out are over with the run, before its end hooks look at it.
         run.tasks.abort_all();
+        if !run.task_calls.is_empty() {
+            // A cancelled background task may have spent tokens that it could not report.
+            run.meter.mark_incomplete();
+        }
         // What they spent before that counts, though no result was shown.
         let mut spent = Usage::default();
         for task in run.task_calls.values() {
@@ -302,6 +306,7 @@ pub(crate) fn spawn_child(
         if let Err(stop) = ended {
             return run.abandon(stop).await;
         }
+        run.summary.usage_incomplete = run.meter.incomplete();
         let response = AgentResponse {
             context: run.ctx,
             message: finish.message,
@@ -1080,6 +1085,9 @@ impl Run {
                 Err(error) => (error.id(), None),
             };
             if let Some(task) = self.task_calls.remove(&id) {
+                if output.is_none() {
+                    task.usage.mark_incomplete();
+                }
                 let output = output.unwrap_or_else(|| {
                     ToolOutput::error(format!("Error: tool `{}` panicked", task.call.name))
                 });
@@ -1402,7 +1410,10 @@ impl Run {
         request.observer.set_gate(gate.clone());
         let reply = tokio::select! {
             biased;
-            () = self.cancel.cancelled() => return Ok(()),
+            () = self.cancel.cancelled() => {
+                self.meter.mark_incomplete();
+                return Ok(());
+            },
             reply = summarizer.model.chat(request) => reply,
         };
         if gate.blocked() {
@@ -1411,6 +1422,10 @@ impl Run {
         }
         let outcome = match reply {
             Ok(response) => {
+                if !matches!(&response.message, Message::Assistant { usage: Some(usage), .. } if *usage == response.usage)
+                {
+                    self.meter.mark_incomplete();
+                }
                 // The server spent these tokens whatever the reply is worth.
                 self.record(response.usage);
                 self.meter.add(response.usage);
@@ -1432,7 +1447,10 @@ impl Run {
                     Ok(text)
                 }
             }
-            Err(error) => Err(error),
+            Err(error) => {
+                self.meter.mark_incomplete();
+                Err(error)
+            }
         };
         match outcome {
             Ok(text) => {
@@ -1862,6 +1880,7 @@ impl Run {
         let opened = tokio::select! {
             biased;
             () = self.cancel.cancelled() => {
+                self.meter.mark_incomplete();
                 // A wrapper may have read usage the caller never got.
                 if let Some(gate) = &gate {
                     let usage = gate.noted();
@@ -1880,13 +1899,17 @@ impl Run {
         }
         let mut stream = match opened {
             Ok(stream) => stream,
-            Err(error) => return Ok(Call::Failed(error)),
+            Err(error) => {
+                self.meter.mark_incomplete();
+                return Ok(Call::Failed(error));
+            }
         };
         let mut acc = StreamAccumulator::new();
         loop {
             let item = tokio::select! {
                 biased;
                 () = self.cancel.cancelled() => {
+                    self.meter.mark_incomplete();
                     // Usage already reported was spent.
                     *wasted = acc.usage();
                     return Ok(Call::Cancelled);
@@ -1897,6 +1920,7 @@ impl Run {
             match item {
                 None => break,
                 Some(Err(error)) => {
+                    self.meter.mark_incomplete();
                     *wasted = acc.usage();
                     return Ok(Call::Failed(error));
                 }
@@ -1914,8 +1938,14 @@ impl Run {
         }
         let usage = acc.usage();
         Ok(match acc.finish() {
-            Ok(response) => Call::Done(Box::new(response)),
+            Ok(response) => {
+                if matches!(&response.message, Message::Assistant { usage: None, .. }) {
+                    self.meter.mark_incomplete();
+                }
+                Call::Done(Box::new(response))
+            }
             Err(error) => {
+                self.meter.mark_incomplete();
                 *wasted = usage;
                 Call::Failed(error)
             }
@@ -2135,6 +2165,7 @@ impl Run {
             let (id, output) = match joined {
                 Ok((id, output)) => (id, output),
                 Err(error) => {
+                    tool_usage.mark_incomplete();
                     let id = error.id();
                     let name = slot_of.get(&id).map_or("", |&i| calls[i].name.as_str());
                     (
@@ -2281,6 +2312,9 @@ impl Run {
         // tool blocked in synchronous code must not delay cancellation. The set is dropped
         // (aborting what is left) when this function returns. The total was already forwarded
         // to ancestors as it was reported, so it is only folded in here.
+        if self.cancel.is_cancelled() || !set.is_empty() {
+            tool_usage.mark_incomplete();
+        }
         let spent = tool_usage.close();
         self.usage += spent;
         self.ctx.usage += spent;

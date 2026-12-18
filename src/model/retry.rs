@@ -374,6 +374,11 @@ pub struct RequestObserver {
 }
 
 impl RequestObserver {
+    pub(crate) fn mark_usage_incomplete(&self) {
+        if let Some(gate) = &self.gate {
+            gate.meter.mark_incomplete();
+        }
+    }
     /// An observer for one request.
     pub fn new(observer: Arc<dyn RetryObserver>) -> Self {
         Self {
@@ -693,6 +698,9 @@ impl Retry {
         // After the wait for a permit: a sibling run may have spent meanwhile.
         request.observer.admit()?;
         let reply = self.inner.chat(request.clone()).await;
+        if reply.is_err() {
+            request.observer.mark_usage_incomplete();
+        }
         request.observer.dispatched();
         reply
     }
@@ -787,6 +795,7 @@ fn is_preamble(event: &StreamEvent) -> bool {
         event,
         StreamEvent::MessageStart { .. }
             | StreamEvent::Usage(_)
+            | StreamEvent::UsageIncomplete
             | StreamEvent::Timing(_)
             | StreamEvent::ContentStart {
                 block: BlockStart::Text | BlockStart::Reasoning,
@@ -835,6 +844,7 @@ impl ChatModel for Retry {
             {
                 Ok(opened) => break opened,
                 Err(error) => {
+                    request.observer.mark_usage_incomplete();
                     if let Err(error) = self.backoff(&mut state, &request.observer, error).await {
                         // No attempt follows: the usage of this one is all there is.
                         let usage = seen.lock().unwrap_or_else(PoisonError::into_inner).take();

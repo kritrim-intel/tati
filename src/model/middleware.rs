@@ -146,6 +146,11 @@ impl ChatModel for Wrapped {
 
     async fn chat_stream(&self, request: ChatRequest) -> Result<ChatStream, ModelError> {
         let observer = request.observer.clone();
+        // Middleware may call the model repeatedly or discard a stream and its usage.
+        // Its external behavior cannot establish run-wide usage completeness.
+        if !self.middleware.is_empty() {
+            observer.mark_usage_incomplete();
+        }
         Next {
             rest: &self.middleware,
             model: &self.model,

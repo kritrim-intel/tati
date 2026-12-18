@@ -21,6 +21,19 @@ use crate::tool::{
 /// Default most characters of a delegated agent's answer handed back to the parent.
 pub const DEFAULT_MAX_RESULT_CHARS: usize = 4_000;
 
+struct IncompleteOnDrop<'a> {
+    ctx: &'a ToolContext,
+    completed: bool,
+}
+
+impl Drop for IncompleteOnDrop<'_> {
+    fn drop(&mut self) {
+        if !self.completed {
+            self.ctx.report_usage_incomplete();
+        }
+    }
+}
+
 /// The error result for a child run the run tree would not start.
 pub(super) fn refused(refusal: Refusal) -> ToolOutput {
     ToolOutput::error(match refusal {
@@ -323,6 +336,10 @@ impl AgentTool {
         };
         // The child run records its model usage, and its own children's, straight into the
         // call's usage sink (and so up every ancestor) as it is received.
+        let mut guard = IncompleteOnDrop {
+            ctx,
+            completed: false,
+        };
         let mut stream = spawn_child(
             self.config.clone(),
             context,
@@ -335,6 +352,7 @@ impl AgentTool {
         while let Some(event) = stream.next().await {
             match event {
                 AgentEvent::HookFailed(error) => {
+                    ctx.report_usage_incomplete();
                     let output = ToolOutput::error(format!(
                         "Error: agent `{}` failed: {error}",
                         self.agent()
@@ -342,6 +360,7 @@ impl AgentTool {
                     return output;
                 }
                 AgentEvent::Done(response) => {
+                    guard.completed = true;
                     return match response.finish_reason {
                         FinishReason::Interrupt => self.suspend(ctx, &response),
                         _ => self.output(&response),
@@ -350,6 +369,7 @@ impl AgentTool {
                 _ => {}
             }
         }
+        ctx.report_usage_incomplete();
         ToolOutput::error(format!(
             "Error: agent `{}` ended without a result",
             self.agent()

@@ -24,3 +24,8 @@ older or manually built trajectories without it return an error for these checks
 check error has no failure entry and is not counted as passed; `Suite::run` flattens check errors
 into failure strings, so use `run_detailed` for the distinction. Comparison rejects snapshots
 with unevaluable checks; recapture them.
+
+Use `Check::MaxInputTokens`, `MaxOutputTokens`, or `MaxTotalTokens` for inclusive
+usage limits. Missing or partial usage and old trajectories produce check errors.
+Tools report model usage and call `report_usage_incomplete` when unknown; custom model streams signal incomplete usage with
+`StreamEvent::UsageIncomplete`. See the evaluation guide for scope and limitations.

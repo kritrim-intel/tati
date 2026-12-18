@@ -39,7 +39,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         cases: vec![Case {
             name: "capital".into(),
             task: "Capital of France?".into(),
-            checks: vec![Check::AnswerEquals("Paris".into())],
+            checks: vec![
+                Check::AnswerEquals("Paris".into()),
+                Check::MaxTotalTokens(1000),
+            ],
             rubric: Some("Is the answer correct?".into()),
         }],
     };

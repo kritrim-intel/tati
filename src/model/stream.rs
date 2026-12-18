@@ -79,6 +79,8 @@ pub enum StreamEvent {
     },
     /// Usage metadata, usually sent once near the end.
     Usage(Usage),
+    /// One or more token counts were not reported; numeric usage may be incomplete.
+    UsageIncomplete,
     /// How long the call took, sent by a client that measures it, before `MessageStop`.
     Timing(Timing),
     /// The reply is complete.
@@ -142,6 +144,8 @@ pub struct StreamAccumulator {
     model: String,
     blocks: Vec<Option<Block>>,
     usage: Usage,
+    usage_seen: bool,
+    usage_incomplete: bool,
     finish_reason: Option<FinishReason>,
     timing: Option<Timing>,
 }
@@ -185,7 +189,26 @@ impl StreamAccumulator {
                 }
             }
             StreamEvent::ContentStop { .. } => {}
-            StreamEvent::Usage(u) => self.usage += *u,
+            StreamEvent::Usage(u) => {
+                self.usage_incomplete |= self
+                    .usage
+                    .input_tokens
+                    .checked_add(u.input_tokens)
+                    .is_none()
+                    || self
+                        .usage
+                        .output_tokens
+                        .checked_add(u.output_tokens)
+                        .is_none()
+                    || self
+                        .usage
+                        .cached_tokens
+                        .checked_add(u.cached_tokens)
+                        .is_none();
+                self.usage += *u;
+                self.usage_seen = true;
+            }
+            StreamEvent::UsageIncomplete => self.usage_incomplete = true,
             StreamEvent::Timing(timing) => self.timing = Some(*timing),
             StreamEvent::MessageStop { finish_reason } => {
                 self.finish_reason = Some(finish_reason.clone());
@@ -262,7 +285,7 @@ impl StreamAccumulator {
                 content,
                 reasoning: (!reasoning.is_empty()).then_some(reasoning),
                 tool_calls,
-                usage: Some(self.usage),
+                usage: (self.usage_seen && !self.usage_incomplete).then_some(self.usage),
             },
             usage: self.usage,
             model: self.model,
@@ -314,6 +337,10 @@ pub fn response_to_events(response: &ChatResponse) -> Vec<StreamEvent> {
         }
     }
     events.push(StreamEvent::Usage(response.usage));
+    if !matches!(&response.message, Message::Assistant { usage: Some(usage), .. } if *usage == response.usage)
+    {
+        events.push(StreamEvent::UsageIncomplete);
+    }
     events.extend(response.timing.map(StreamEvent::Timing));
     events.push(StreamEvent::MessageStop {
         finish_reason: response.finish_reason.clone(),
@@ -341,6 +368,27 @@ fn push_block(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn overflowed_usage_is_not_complete() {
+        use super::*;
+        let mut acc = StreamAccumulator::new();
+        acc.push(&StreamEvent::Usage(Usage {
+            input_tokens: u64::MAX,
+            ..Usage::default()
+        }));
+        acc.push(&StreamEvent::Usage(Usage {
+            input_tokens: 1,
+            ..Usage::default()
+        }));
+        acc.push(&StreamEvent::MessageStop {
+            finish_reason: FinishReason::EndTurn,
+        });
+        let response = acc.finish().unwrap();
+        assert!(matches!(
+            response.message,
+            Message::Assistant { usage: None, .. }
+        ));
+    }
     use std::future::poll_fn;
 
     use serde_json::json;

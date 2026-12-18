@@ -615,6 +615,7 @@ async fn a_panicking_tool_becomes_an_error_result_and_siblings_still_finish() {
     let response = agent.run("go", Context::new()).await.unwrap();
 
     assert_eq!(response.text(), "recovered");
+    assert!(response.summary.usage_incomplete);
     let results = tool_results(&response.context.messages);
     assert_eq!(results[0], ("1", "Error: tool `bad` panicked", true));
     assert_eq!(results[1], ("2", "fine", false));

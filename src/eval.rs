@@ -36,6 +36,12 @@ pub enum Check {
     ToolResultEquals { tool_name: String, content: String },
     /// Require no recorded tool result to report an error.
     NoToolErrors,
+    /// Require reported input tokens to be at most this value.
+    MaxInputTokens(u64),
+    /// Require reported output tokens to be at most this value.
+    MaxOutputTokens(u64),
+    /// Require reported input plus output tokens to be at most this value.
+    MaxTotalTokens(u64),
 }
 
 /// A model-requested tool name and its exact JSON arguments.
@@ -123,6 +129,9 @@ pub struct Trajectory {
     pub finish_reason: Option<FinishReason>,
     /// Usage from the completed response, if available.
     pub usage: Option<Usage>,
+    /// Whether all contributing model calls reported their token usage.
+    #[serde(default)]
+    pub usage_complete: bool,
     /// Conversation history from the final response, if available.
     pub messages: Option<Vec<Message>>,
     /// Recorded model replies and tool events in emission order.
@@ -443,6 +452,12 @@ impl EvaluationSnapshot {
                                             new_tool_check(&result.trajectory, expected)
                                                 .unwrap_or(false)
                                         }
+                                        Check::MaxInputTokens(_)
+                                        | Check::MaxOutputTokens(_)
+                                        | Check::MaxTotalTokens(_) => {
+                                            usage_check(&result.trajectory, expected)
+                                                .unwrap_or(false)
+                                        }
                                         Check::NoToolErrors => {
                                             result.trajectory.messages.as_ref().is_some_and(
                                                 |messages| {
@@ -457,11 +472,18 @@ impl EvaluationSnapshot {
                                         }
                                     };
                                     let expected_error =
-                                        matches!(
+                                        (matches!(
                                             expected,
-                                            Check::ToolCallsWithArguments(_)
-                                                | Check::ToolResultEquals { .. }
-                                        ) && new_tool_check(&result.trajectory, expected).is_none();
+                                            Check::MaxInputTokens(_)
+                                                | Check::MaxOutputTokens(_)
+                                                | Check::MaxTotalTokens(_)
+                                        ) && usage_check(&result.trajectory, expected).is_none())
+                                            || (matches!(
+                                                expected,
+                                                Check::ToolCallsWithArguments(_)
+                                                    | Check::ToolResultEquals { .. }
+                                            ) && new_tool_check(&result.trajectory, expected)
+                                                .is_none());
                                     &actual.check == expected
                                         && actual.passed == expected_passed
                                         && actual.error.is_some() == expected_error
@@ -543,6 +565,9 @@ impl EvaluationSnapshot {
                                     check,
                                     Check::ToolCallsWithArguments(_)
                                         | Check::ToolResultEquals { .. }
+                                        | Check::MaxInputTokens(_)
+                                        | Check::MaxOutputTokens(_)
+                                        | Check::MaxTotalTokens(_)
                                 )
                             }))
                 })
@@ -1553,9 +1578,41 @@ fn new_tool_check(trajectory: &Trajectory, check: &Check) -> Option<bool> {
     }
 }
 
+fn usage_check(trajectory: &Trajectory, check: &Check) -> Option<bool> {
+    let usage = trajectory.usage.filter(|_| trajectory.usage_complete)?;
+    let (observed_input, observed_output, observed_cached) =
+        trajectory
+            .events
+            .iter()
+            .try_fold((0u64, 0u64, 0u64), |(input, output, cached), event| match event {
+            TrajectoryEvent::ModelResponse { usage, message, .. } => {
+                if !matches!(message, Message::Assistant { usage: Some(reported), .. } if reported == usage) {
+                    return None;
+                }
+                Some((input.checked_add(usage.input_tokens)?, output.checked_add(usage.output_tokens)?, cached.checked_add(usage.cached_tokens)?))
+            },
+                _ => Some((input, output, cached)),
+            })?;
+    if observed_input > usage.input_tokens
+        || observed_output > usage.output_tokens
+        || observed_cached > usage.cached_tokens
+    {
+        return None;
+    }
+    match check {
+        Check::MaxInputTokens(limit) => Some(usage.input_tokens <= *limit),
+        Check::MaxOutputTokens(limit) => Some(usage.output_tokens <= *limit),
+        Check::MaxTotalTokens(limit) => {
+            Some(usage.input_tokens.checked_add(usage.output_tokens)? <= *limit)
+        }
+        _ => None,
+    }
+}
+
 fn evaluate_check(trajectory: &Trajectory, check: &Check) -> JudgeResult {
     let result = match check {
         Check::ToolCallsWithArguments(_) | Check::ToolResultEquals { .. } => new_tool_check(trajectory, check),
+        Check::MaxInputTokens(_) | Check::MaxOutputTokens(_) | Check::MaxTotalTokens(_) => usage_check(trajectory, check),
         Check::AnswerEquals(expected) => {
             trajectory.answer.as_ref().map(|answer| answer == expected)
         }
@@ -1796,6 +1853,7 @@ impl Suite {
                         .map(|message| message.content().to_owned());
                     trajectory.finish_reason = Some(response.finish_reason.clone());
                     trajectory.usage = Some(response.usage);
+                    trajectory.usage_complete = !response.summary.usage_incomplete;
                     trajectory.messages = Some(response.context.messages.clone());
                     if response.finish_reason != FinishReason::EndTurn {
                         let error = format!(
@@ -1824,14 +1882,25 @@ impl Suite {
                             Check::ToolCallsWithArguments(_) | Check::ToolResultEquals { .. } => {
                                 new_tool_check(&trajectory, check).unwrap_or(false)
                             }
+                            Check::MaxInputTokens(_)
+                            | Check::MaxOutputTokens(_)
+                            | Check::MaxTotalTokens(_) => {
+                                usage_check(&trajectory, check).unwrap_or(false)
+                            }
                             Check::NoToolErrors => !messages.iter().any(|message| {
                                 matches!(message, Message::Tool { is_error: true, .. })
                             }),
                         };
-                        let error = if matches!(
+                        let error = if (matches!(
                             check,
-                            Check::ToolCallsWithArguments(_) | Check::ToolResultEquals { .. }
-                        ) && new_tool_check(&trajectory, check).is_none()
+                            Check::MaxInputTokens(_)
+                                | Check::MaxOutputTokens(_)
+                                | Check::MaxTotalTokens(_)
+                        ) && usage_check(&trajectory, check).is_none())
+                            || (matches!(
+                                check,
+                                Check::ToolCallsWithArguments(_) | Check::ToolResultEquals { .. }
+                            ) && new_tool_check(&trajectory, check).is_none())
                         {
                             Some("insufficient or ambiguous evidence".to_owned())
                         } else {

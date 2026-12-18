@@ -2487,3 +2487,278 @@ async fn tool_argument_and_result_checks_work_across_snapshot_and_reevaluation()
         JudgeResult::Error(_)
     ));
 }
+
+#[tokio::test]
+async fn token_limits_use_complete_aggregate_usage_and_survive_serialization() {
+    use tati::eval::{Criterion, CriterionKind, JudgeResult, evaluate_trajectory};
+    use tati::message::Usage;
+    let model = Arc::new(MockModel::new([
+        Turn::tool_calls(vec![ToolCall::new("1", "missing", serde_json::json!({}))]).with_usage(
+            Usage {
+                input_tokens: 4,
+                output_tokens: 2,
+                cached_tokens: 0,
+            },
+        ),
+        Turn::text("done").with_usage(Usage {
+            input_tokens: 6,
+            output_tokens: 3,
+            cached_tokens: 0,
+        }),
+    ]));
+    let agent = Agent::builder("test", model)
+        .instructions("Answer the task.")
+        .build()
+        .unwrap();
+    let suite = Suite {
+        cases: vec![case(
+            "tokens",
+            vec![
+                Check::MaxInputTokens(10),
+                Check::MaxOutputTokens(5),
+                Check::MaxTotalTokens(14),
+            ],
+            None,
+        )],
+        judge: None,
+    };
+    let report = suite.run_detailed(&agent).await;
+    let result = &report.cases[0];
+    assert!(result.trajectory.usage_complete);
+    assert_eq!(
+        result.checks.iter().map(|c| c.passed).collect::<Vec<_>>(),
+        vec![true, true, false]
+    );
+    let mut trajectory = serde_json::from_str::<tati::eval::Trajectory>(
+        &serde_json::to_string(&result.trajectory).unwrap(),
+    )
+    .unwrap();
+    let criterion = Criterion {
+        name: "tokens".into(),
+        kind: CriterionKind::Check(Check::MaxTotalTokens(15)),
+    };
+    assert!(matches!(
+        evaluate_trajectory(&trajectory, std::slice::from_ref(&criterion), None).await[0].outcome,
+        JudgeResult::Verdict { pass: true, .. }
+    ));
+    trajectory.usage_complete = false;
+    assert!(matches!(
+        evaluate_trajectory(&trajectory, &[criterion], None).await[0].outcome,
+        JudgeResult::Error(_)
+    ));
+
+    let dataset = tati::eval::Dataset {
+        name: "token limits".into(),
+        cases: suite.cases.clone(),
+    };
+    let round_trip = tati::eval::EvaluationSnapshot {
+        dataset,
+        report: tati::eval::RepeatedReport {
+            dataset: "token limits".into(),
+            runs: vec![report],
+        },
+    };
+    assert!(round_trip.compare(&round_trip).is_ok());
+    let mut contradictory = round_trip.clone();
+    for event in &mut contradictory.report.runs[0].cases[0].trajectory.events {
+        if let tati::eval::TrajectoryEvent::ModelResponse { usage, .. } = event {
+            usage.input_tokens = 100;
+            break;
+        }
+    }
+    assert!(contradictory.compare(&contradictory).is_err());
+    let mut contradictory_message = round_trip.clone();
+    for event in &mut contradictory_message.report.runs[0].cases[0]
+        .trajectory
+        .events
+    {
+        if let tati::eval::TrajectoryEvent::ModelResponse {
+            message:
+                tati::message::Message::Assistant {
+                    usage: Some(usage), ..
+                },
+            ..
+        } = event
+        {
+            usage.input_tokens = 100;
+            break;
+        }
+    }
+    assert!(
+        contradictory_message
+            .compare(&contradictory_message)
+            .is_err()
+    );
+    let mut contradictory_cached = round_trip.clone();
+    for event in &mut contradictory_cached.report.runs[0].cases[0]
+        .trajectory
+        .events
+    {
+        if let tati::eval::TrajectoryEvent::ModelResponse {
+            usage,
+            message:
+                tati::message::Message::Assistant {
+                    usage: Some(reported),
+                    ..
+                },
+            ..
+        } = event
+        {
+            usage.cached_tokens = 1;
+            reported.cached_tokens = 1;
+            break;
+        }
+    }
+    assert!(contradictory_cached.compare(&contradictory_cached).is_err());
+}
+
+#[tokio::test]
+async fn missing_usage_is_an_error_and_comparison_rejects_it() {
+    use std::num::NonZeroUsize;
+    use tati::{
+        error::ModelError,
+        eval::Dataset,
+        message::{Message, Usage},
+        model::{ChatModel, ChatRequest, ChatResponse, FinishReason},
+    };
+    struct MissingUsage;
+    #[async_trait::async_trait]
+    impl ChatModel for MissingUsage {
+        async fn chat(&self, _: ChatRequest) -> Result<ChatResponse, ModelError> {
+            Ok(ChatResponse {
+                message: Message::assistant("done"),
+                usage: Usage::default(),
+                model: "test".into(),
+                finish_reason: FinishReason::EndTurn,
+                timing: None,
+            })
+        }
+    }
+    let agent = Agent::builder("test", Arc::new(MissingUsage))
+        .instructions("Answer.")
+        .build()
+        .unwrap();
+    let dataset = Dataset {
+        name: "limits".into(),
+        cases: vec![case("missing", vec![Check::MaxTotalTokens(10)], None)],
+    };
+    let snapshot = dataset
+        .run_snapshot(&agent, None, NonZeroUsize::new(1).unwrap())
+        .await;
+    let result = &snapshot.report.runs[0].cases[0];
+    assert!(!result.trajectory.usage_complete);
+    assert!(result.checks[0].error.is_some());
+    assert!(snapshot.compare(&snapshot).is_err());
+    let mut legacy = serde_json::to_value(&result.trajectory).unwrap();
+    legacy.as_object_mut().unwrap().remove("usage_complete");
+    assert!(
+        !serde_json::from_value::<tati::eval::Trajectory>(legacy)
+            .unwrap()
+            .usage_complete
+    );
+
+    let child = Agent::builder("child", Arc::new(MissingUsage))
+        .instructions("Answer.")
+        .build()
+        .unwrap();
+    let parent_model = Arc::new(MockModel::new([
+        Turn::tool_calls(vec![ToolCall::new(
+            "child",
+            "delegate",
+            serde_json::json!({"task":"help"}),
+        )]),
+        Turn::text("done"),
+    ]));
+    let parent = Agent::builder("parent", parent_model)
+        .instructions("Answer.")
+        .tool(child.as_tool("delegate", "Ask the child."))
+        .build()
+        .unwrap();
+    let child_snapshot = dataset
+        .run_snapshot(&parent, None, NonZeroUsize::new(1).unwrap())
+        .await;
+    assert!(
+        child_snapshot.report.runs[0].cases[0].checks[0]
+            .error
+            .is_some()
+    );
+
+    let wrapped = Agent::builder("wrapped", Arc::new(MockModel::from_texts(["done"])))
+        .instructions("Answer.")
+        .model_middleware(tati::model::map_request(|request| request))
+        .build()
+        .unwrap();
+    let wrapped_snapshot = dataset
+        .run_snapshot(&wrapped, None, NonZeroUsize::new(1).unwrap())
+        .await;
+    assert!(
+        wrapped_snapshot.report.runs[0].cases[0].checks[0]
+            .error
+            .is_some()
+    );
+
+    let failed = Agent::builder(
+        "failed",
+        Arc::new(MockModel::new([Turn::error(ModelError::Transport(
+            "offline".into(),
+        ))])),
+    )
+    .instructions("Answer.")
+    .build()
+    .unwrap();
+    let failed_snapshot = dataset
+        .run_snapshot(&failed, None, NonZeroUsize::new(1).unwrap())
+        .await;
+    assert!(failed_snapshot.compare(&failed_snapshot).is_err());
+}
+
+#[tokio::test]
+async fn dropped_child_run_makes_usage_incomplete() {
+    use tati::{
+        error::ModelError,
+        model::{ChatModel, ChatRequest, ChatResponse},
+        tool::{Next, ToolContext, ToolMiddleware, ToolOutput},
+    };
+    struct PendingModel;
+    #[async_trait::async_trait]
+    impl ChatModel for PendingModel {
+        async fn chat(&self, _: ChatRequest) -> Result<ChatResponse, ModelError> {
+            std::future::pending().await
+        }
+    }
+    struct Timeout;
+    #[async_trait::async_trait]
+    impl ToolMiddleware for Timeout {
+        async fn call(&self, _: &ToolCall, _: &ToolContext, next: Next<'_>) -> ToolOutput {
+            match tokio::time::timeout(std::time::Duration::from_millis(25), next.run()).await {
+                Ok(result) => result,
+                Err(_) => ToolOutput::error("timed out"),
+            }
+        }
+    }
+    let child = Agent::builder("child", Arc::new(PendingModel))
+        .instructions("Answer.")
+        .build()
+        .unwrap();
+    let parent_model = Arc::new(MockModel::new([
+        Turn::tool_calls(vec![ToolCall::new(
+            "id",
+            "delegate",
+            serde_json::json!({"task":"help"}),
+        )]),
+        Turn::text("done"),
+    ]));
+    let parent = Agent::builder("parent", parent_model)
+        .instructions("Answer.")
+        .tool(child.as_tool("delegate", "Ask the child."))
+        .tool_middleware(Timeout)
+        .build()
+        .unwrap();
+    let report = Suite {
+        cases: vec![case("test", vec![Check::MaxTotalTokens(100)], None)],
+        judge: None,
+    }
+    .run_detailed(&parent)
+    .await;
+    assert!(report.cases[0].checks[0].error.is_some());
+}

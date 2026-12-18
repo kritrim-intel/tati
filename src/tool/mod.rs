@@ -380,6 +380,11 @@ impl ToolContext {
         self.usage.add(usage);
     }
 
+    /// Mark this run's token usage incomplete when a tool's model use cannot be measured.
+    pub fn report_usage_incomplete(&self) {
+        self.usage.mark_incomplete();
+    }
+
     /// Name of the agent running this call (empty outside an agent run).
     pub fn agent_name(&self) -> &str {
         &self.agent_name

@@ -171,6 +171,8 @@ pub struct RunSummary {
     /// Model calls the loop made, including the ones after an empty reply, a tool repair or a
     /// context overflow. The attempts inside a `Retry` wrapper count as one.
     pub model_calls: usize,
+    /// At least one contributing model call had missing token usage.
+    pub usage_incomplete: bool,
     /// Time spent waiting for those calls.
     pub model_time: Duration,
     /// By tool name. Only calls that ran are counted, so not a denied or unknown one.
@@ -179,7 +181,9 @@ pub struct RunSummary {
 
 impl PartialEq for RunSummary {
     fn eq(&self, other: &Self) -> bool {
-        self.model_calls == other.model_calls && self.tools == other.tools
+        self.model_calls == other.model_calls
+            && self.usage_incomplete == other.usage_incomplete
+            && self.tools == other.tools
     }
 }
 

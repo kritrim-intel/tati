@@ -371,6 +371,7 @@ impl ChatModel for Router {
                     return Ok(response);
                 }
                 Err(error) => {
+                    request.observer.mark_usage_incomplete();
                     let more = index + 1 < plan.len();
                     let go_on = self.go_on(candidate, &error, more, &request);
                     failures.add(error.clone());
@@ -414,6 +415,7 @@ impl ChatModel for Router {
                     Err(error) => Err(error),
                 };
             let Err(error) = attempt else { unreachable!() };
+            request.observer.mark_usage_incomplete();
             let more = index + 1 < plan.len();
             let go_on = self.go_on(candidate, &error, more, &request);
             failures.add(error.clone());

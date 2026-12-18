@@ -388,7 +388,12 @@ impl ChatModel for OpenAiCompatClient {
         }
         let mut events = response_to_events(&response);
         // A provider that sent no usage gets no usage event, as in the original stream.
-        events.retain(|e| !matches!(e, StreamEvent::Usage(u) if *u == Usage::default()));
+        if matches!(
+            &response.message,
+            crate::message::Message::Assistant { usage: None, .. }
+        ) {
+            events.retain(|e| !matches!(e, StreamEvent::Usage(u) if *u == Usage::default()));
+        }
         let (tx, replay) = ChannelStream::channel(events.len().max(1));
         for event in events {
             // The channel holds every event, so this cannot block or fail.
