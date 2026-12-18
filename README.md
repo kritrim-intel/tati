@@ -27,8 +27,8 @@ Context management is opt-in. The default policy uses a 32k window; configure
 `ContextPolicy::new(ContextBudget::new(8_192, 1_024).with_protocol_overhead(256))` for an 8k server window, or
 choose another window and reply reserve. Match the server configuration and allow room for
 tool schemas and template overhead. Estimates are approximate. See
-[small-model readiness](docs/guide/6-quality/02-small-model-readiness.md) and the 32k live
-baseline `examples/small_model_eval.rs`.
+[small-model readiness](docs/guide/6-quality/02-small-model-readiness.md) and the
+[qualification guide](docs/guide/6-quality/03-qualification.md) for running the baseline.
 
 ## Status
 

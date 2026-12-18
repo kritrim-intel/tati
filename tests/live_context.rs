@@ -1,13 +1,13 @@
-//! Opt-in live checks of the 32k window, part of the qualification run
+//! Opt-in live checks of the configured context window, part of the qualification run
 //! (`docs/guide/6-quality/03-qualification.md`). Set `TATI_LIVE_LLAMA_SERVER_MODEL` or `TATI_LIVE_OLLAMA_MODEL`
-//! (each with an optional `_URL`); the server must serve a 32,768 token window.
+//! (each with an optional `_URL`); the server must serve the window specified by `TATI_CTX`.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
-use tati::agent::{Agent, Context, ContextPolicy};
+use tati::agent::{Agent, Context, ContextBudget, ContextPolicy};
 use tati::error::ModelError;
 use tati::message::Message;
 use tati::model::{
@@ -15,8 +15,24 @@ use tati::model::{
 };
 use tati::tool::{Tool, ToolContext, ToolError, ToolOutput};
 
-const WINDOW: u64 = 32_768;
-const RESERVE: u64 = 4_096;
+fn context_budget() -> ContextBudget {
+    fn setting(name: &str, default: usize) -> usize {
+        match std::env::var(name) {
+            Ok(value) => value
+                .parse()
+                .unwrap_or_else(|_| panic!("invalid {name}: {value}")),
+            Err(std::env::VarError::NotPresent) => default,
+            Err(error) => panic!("invalid {name}: {error}"),
+        }
+    }
+    let window = setting("TATI_CTX", 32_768);
+    let reserve = setting("TATI_RESERVE", 4_096);
+    assert!(reserve >= 256 && reserve < window);
+    let budget = ContextBudget::new(window, reserve)
+        .with_protocol_overhead(ContextBudget::default().protocol_overhead());
+    assert!(budget.available() > 0, "window leaves no input budget");
+    budget
+}
 
 struct Lookup;
 
@@ -91,10 +107,12 @@ fn history(turns: usize) -> Context {
 
 /// Far more history than fits: the policy must trim it to a request the server accepts whole.
 async fn near_limit(model: Arc<dyn ChatModel>, label: &str) {
+    let budget = context_budget();
+    let input_budget = (budget.context_window() - budget.generation_reserve()) as u64;
     let response = Agent::builder("helper", model)
         .instructions("Be brief.")
         .tool(Lookup)
-        .context_policy(ContextPolicy::default())
+        .context_policy(ContextPolicy::new(budget))
         .build()
         .unwrap()
         .run("Reply with the single word: ready.", history(600))
@@ -102,26 +120,30 @@ async fn near_limit(model: Arc<dyn ChatModel>, label: &str) {
         .unwrap();
     println!(
         "{label} near limit: finish={:?} input_tokens={} budget={} error={:?}",
-        response.finish_reason,
-        response.usage.input_tokens,
-        WINDOW - RESERVE,
-        response.error
+        response.finish_reason, response.usage.input_tokens, input_budget, response.error
     );
     assert_eq!(response.finish_reason, FinishReason::EndTurn);
-    assert!(response.usage.input_tokens <= WINDOW - RESERVE);
     assert!(
-        response.usage.input_tokens > WINDOW / 2,
+        response.text().trim().eq_ignore_ascii_case("ready"),
+        "{response:?}"
+    );
+    assert!(response.usage.input_tokens <= input_budget);
+    assert!(
+        response.usage.input_tokens > input_budget / 2,
         "not near the limit"
     );
 }
 
 /// Without a policy the oversized request reaches the server.
 async fn overflow(model: Arc<dyn ChatModel>, label: &str) -> (Option<ModelError>, u64) {
+    // Each exchange costs about 295 Qwen3.5 tokens. A few times the window is
+    // enough to trigger overflow and keeps Ollama's template fitting work bounded.
+    let turns = context_budget().context_window().div_ceil(128);
     let response = Agent::builder("helper", model)
         .instructions("Be brief.")
         .build()
         .unwrap()
-        .run("Reply with the single word: ready.", history(600))
+        .run("Reply with the single word: ready.", history(turns))
         .await
         .unwrap();
     println!(
@@ -167,7 +189,8 @@ async fn live_ollama_overflow() {
     let (error, input_tokens) = overflow(model, "ollama").await;
     assert!(
         matches!(error, Some(ModelError::ContextOverflow(_)))
-            || (error.is_none() && input_tokens <= WINDOW),
+            || (error.is_none()
+                && (1..=context_budget().context_window() as u64).contains(&input_tokens)),
         "{error:?} {input_tokens}"
     );
 }

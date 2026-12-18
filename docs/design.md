@@ -310,7 +310,8 @@ to trimming. `AgentEvent::{ContextSummarized, ContextSummaryFailed, RequestSized
 **Small-model readiness (M2.7, implemented).** Tati targets Qwen3.5 4B and 9B served by
 Ollama or llama.cpp. Context policies are opt-in and accept configurable windows with a
 nonempty request budget; the default remains 32,768 tokens with a 4,096-token reserve.
-The 32k live qualification does not establish smaller-window model quality. `OutputConstraint` schemas add
+The qualification harness accepts a window and generation reserve for repeatable runs at
+different context sizes. `OutputConstraint` schemas add
 `minimum`/`maximum` to integer types whose schemars `format` is `uint8`..`uint64` or
 `int8`..`int64` (the true bounds, 64-bit included), unless the schema already bounds them or composes
 it with `allOf`/`anyOf`/`oneOf`/`not`, so a grammar cannot emit an endless number. The live

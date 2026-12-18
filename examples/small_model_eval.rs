@@ -8,6 +8,7 @@
 //! - `TATI_EVAL_RUNS`: runs per task and configuration (default 5)
 //! - `TATI_BACKEND` (`ollama` or `llama-server`) and `TATI_BASE_URL`: the endpoint
 //! - `TATI_EVAL_CONFIG`: run only the configuration with this label
+//! - `TATI_CTX` and `TATI_RESERVE`: window and generation reserve (default 32768 and 4096)
 //! - `TATI_THINKING`: `on` or `off`; unset leaves the server default
 //! - `TATI_EVAL_OUT`: append one JSON line per run (outcome and transcript) to this file
 //!
@@ -16,9 +17,8 @@
 //!
 //! Configurations: native tool calls and `ToolCallMode::PromptJson`, each with and without
 //! `ToolRepairPolicy`. Tasks: one native tool call (`add`), a two-tool sequence (`add` then
-//! `multiply`), a structured verdict with a bounded integer and a delegation to two specialists. The agent context is a
-//! 32k window; the server must really run with at least that window (Ollama:
-//! `OLLAMA_CONTEXT_LENGTH=32768`).
+//! `multiply`), a structured verdict with a bounded integer, and a delegation to two specialists.
+//! Configure the same context window on the server (Ollama: `OLLAMA_CONTEXT_LENGTH`).
 
 use std::io::Write;
 use std::sync::{Arc, Mutex};
@@ -238,6 +238,7 @@ fn specialist(
     model: Arc<dyn ChatModel>,
     role: &str,
     tool: Fact,
+    budget: ContextBudget,
 ) -> Result<Agent, Box<dyn std::error::Error>> {
     let instructions = format!(
         "Call the {} tool, then reply with its value only.",
@@ -248,7 +249,7 @@ fn specialist(
         .tool(tool)
         .max_iterations(3)
         .finalize_on_exhaustion(true)
-        .context_policy(ContextPolicy::new(ContextBudget::default()))
+        .context_policy(ContextPolicy::new(budget))
         .build()?)
 }
 
@@ -265,6 +266,7 @@ async fn run_once(
     model: Arc<dyn ChatModel>,
     task: Task,
     config: Config,
+    budget: ContextBudget,
 ) -> Result<(AgentResponse, Option<&'static str>), Box<dyn std::error::Error>> {
     let log: CallLog = Arc::default();
     let instructions = if task == Task::Delegation {
@@ -276,7 +278,7 @@ async fn run_once(
     let mut builder = Agent::builder("eval", model.clone())
         .instructions(instructions)
         .max_iterations(6)
-        .context_policy(ContextPolicy::new(ContextBudget::default()))
+        .context_policy(ContextPolicy::new(budget))
         .tool_repair(repair_policy(config));
     let constraint = OutputConstraint::for_type::<Verdict>("verdict")?;
     match task {
@@ -305,12 +307,12 @@ async fn run_once(
                 .specialist(
                     "stock",
                     "Knows the stock code of the widget.",
-                    &specialist(model.clone(), "stock", stock)?,
+                    &specialist(model.clone(), "stock", stock, budget)?,
                 )
                 .specialist(
                     "price",
                     "Knows the price of the widget.",
-                    &specialist(model, "price", price)?,
+                    &specialist(model, "price", price, budget)?,
                 )
                 .build()?;
             builder = builder.tool(delegate).finalize_on_exhaustion(true);
@@ -338,12 +340,13 @@ async fn run_once(
         _ => None,
     };
     // A run that did not end normally explains a failed check better than the check does.
-    let failure = wrong.map(|class| match (&response.error, &response.finish_reason) {
-        (Some(_), _) => "model error",
-        (None, FinishReason::MaxTokens) => "max tokens",
-        (None, FinishReason::IterationLimit) => "iteration limit",
-        _ => class,
-    });
+    let failure = match (&response.error, &response.finish_reason) {
+        (Some(_), _) => Some("model error"),
+        (None, FinishReason::EndTurn) => wrong,
+        (None, FinishReason::MaxTokens) => Some("max tokens"),
+        (None, FinishReason::IterationLimit) => Some("iteration limit"),
+        _ => Some("unexpected finish reason"),
+    };
     Ok((response, failure))
 }
 
@@ -367,13 +370,13 @@ fn mentions_number(text: &str, number: &str) -> bool {
 /// The sampling profile every live run uses, so both backends are asked for the same thing.
 /// The values are the ones Ollama ships with the Qwen3.5 models; `top_k` goes to llama-server
 /// only, as Ollama ignores it and keeps its own (also 20).
-fn profile(seed: u64) -> GenerationOptions {
+fn profile(seed: u64, max_tokens: u32) -> GenerationOptions {
     GenerationOptions {
         temperature: Some(1.0),
         top_p: Some(0.95),
         top_k: matches!(std::env::var("TATI_BACKEND").as_deref(), Ok("llama-server")).then_some(20),
         presence_penalty: Some(1.5),
-        max_tokens: Some(4096),
+        max_tokens: Some(max_tokens),
         seed: Some(seed),
         thinking: match std::env::var("TATI_THINKING").as_deref() {
             Ok("on") => Some(Thinking::On),
@@ -387,7 +390,7 @@ fn profile(seed: u64) -> GenerationOptions {
 fn live_model(
     name: &str,
     mode: ToolCallMode,
-    seed: u64,
+    options: GenerationOptions,
 ) -> Result<Arc<dyn ChatModel>, tati::Error> {
     let mut builder = match std::env::var("TATI_BACKEND").as_deref() {
         Ok("llama-server") => OpenAiCompatClient::llama_server(name),
@@ -395,7 +398,7 @@ fn live_model(
     }
     .api_key_env("TATI_API_KEY")
     .tool_call_mode(mode)
-    .default_options(profile(seed))
+    .default_options(options)
     .timeout(Duration::from_secs(600));
     if let Ok(url) = std::env::var("TATI_BASE_URL") {
         builder = builder.base_url(url);
@@ -403,8 +406,29 @@ fn live_model(
     Ok(Arc::new(builder.build()?))
 }
 
+fn token_setting(name: &str, default: usize) -> Result<usize, Box<dyn std::error::Error>> {
+    match std::env::var(name) {
+        Ok(value) => value
+            .parse()
+            .map_err(|error| format!("{name}: {error}").into()),
+        Err(std::env::VarError::NotPresent) => Ok(default),
+        Err(error) => Err(error.into()),
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let window = token_setting("TATI_CTX", 32_768)?;
+    let reserve = token_setting("TATI_RESERVE", 4_096)?;
+    if reserve == 0 || reserve >= window {
+        return Err("TATI_RESERVE must be positive and smaller than TATI_CTX".into());
+    }
+    let max_tokens = u32::try_from(reserve)?;
+    let budget = ContextBudget::new(window, reserve)
+        .with_protocol_overhead(ContextBudget::default().protocol_overhead());
+    if budget.available() == 0 {
+        return Err("TATI_CTX leaves no input budget after reserve and protocol overhead".into());
+    }
     let runs: u64 = std::env::var("TATI_EVAL_RUNS")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -413,6 +437,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let model_name = std::env::var("TATI_MODEL").ok();
     let backend = std::env::var("TATI_BACKEND").unwrap_or_else(|_| "ollama".into());
     let only = std::env::var("TATI_EVAL_CONFIG").ok();
+    if let Some(label) = &only
+        && !CONFIGS.iter().any(|config| config.label == label)
+    {
+        return Err(format!("unknown TATI_EVAL_CONFIG: {label}").into());
+    }
+    eprintln!("context window {window}, generation reserve {reserve}");
     let mut out = match std::env::var("TATI_EVAL_OUT") {
         Ok(path) => Some(
             std::fs::OpenOptions::new()
@@ -442,13 +472,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         for task in Task::ALL {
             let mut passed = 0;
             for seed in 0..runs {
+                let options = profile(seed, max_tokens);
                 let model: Arc<dyn ChatModel> = match &model_name {
-                    Some(name) => live_model(name, config.mode, seed)?,
+                    Some(name) => live_model(name, config.mode, options.clone())?,
                     None => Arc::new(MockModel::new(task.script())),
                 };
                 let started = Instant::now();
                 // A run that fails outright counts against the cell, not the whole evaluation.
-                let (response, failure, error) = match run_once(model, task, config).await {
+                let (response, failure, error) = match run_once(model, task, config, budget).await {
                     Ok((response, failure)) => {
                         let error = response.error.as_ref().map(ToString::to_string);
                         (Some(response), failure, error)
@@ -472,6 +503,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let record = json!({
                         "model": model_name, "backend": backend, "config": config.label,
                         "task": task.label(), "seed": seed, "failure": failure, "error": error,
+                        "context_window": window, "generation_reserve": reserve,
+                        "thinking": options.thinking.map(|thinking| format!("{thinking:?}")),
+                        "finish_reason": response.as_ref().map(|r| &r.finish_reason),
                         "seconds": seconds,
                         "iterations": response.as_ref().map(|r| r.iterations),
                         "usage": response.as_ref().map(|r| &r.usage),

@@ -19,7 +19,9 @@ A cell also needs a near-limit request answered inside the window less the 4,096
 ## Run the harness
 
 `TATI_MODEL=<model> cargo run --release --example small_model_eval`, with `TATI_BACKEND`,
-`TATI_BASE_URL`, `TATI_EVAL_RUNS`, `TATI_THINKING` (`off`). Without `TATI_MODEL` it runs offline
+`TATI_BASE_URL`, `TATI_EVAL_RUNS`, `TATI_THINKING` (`off`). For matched 4K and 8K Ollama
+runs set `TATI_CTX` to the server window, verify it with `ollama ps`, and set
+`TATI_RESERVE=1024`. Use `TATI_EVAL_OUT` to record per-run settings and outcomes. Without `TATI_MODEL` it runs offline
 on `MockModel`. Run `ollama stop <model>` afterwards.
 
 ## Start llama-server for 32k

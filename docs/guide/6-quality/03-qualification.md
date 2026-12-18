@@ -1,4 +1,44 @@
-# 32k qualification (M4.1)
+# Small-model qualification
+
+## Matched 4K and 8K Ollama runs
+
+Use the same Qwen3.5 4B and 9B model builds at 4,096 and 8,192 tokens. Pin thinking off, native
+tool calls with two repair attempts, and a 1,024-token generation reserve. Run all four tasks
+with seeds 0 to 19. Each task needs 18 passes, along with a passing near-limit check and a
+recorded overflow outcome, for the configuration to qualify. Task runs and near-limit checks
+use different prompts. The near-limit probe caps its own reply at 256 tokens.
+
+Start Ollama with `OLLAMA_CONTEXT_LENGTH=4096`, `OLLAMA_NUM_PARALLEL=1`,
+`OLLAMA_KV_CACHE_TYPE=q8_0` and `OLLAMA_FLASH_ATTENTION=1`. Run each model in turn, use a
+fresh transcript file per model and window, and verify the loaded model's effective context
+and processor placement with `ollama ps`. Restart the qualification server at 8192 for the
+second window. Match `TATI_CTX` to that server setting.
+
+```bash
+mkdir -p qualification-runs
+window=4096
+model=qwen3.5:4b
+ollama run "$model" ""  # preload the model
+ollama ps                   # check the CONTEXT column before the run
+TATI_CTX="$window" TATI_RESERVE=1024 TATI_MODEL="$model" TATI_BACKEND=ollama \
+  TATI_THINKING=off TATI_EVAL_RUNS=20 TATI_EVAL_CONFIG='native, repair' \
+  TATI_EVAL_OUT="qualification-runs/${model##*:}-$window.jsonl" \
+  cargo run --release --example small_model_eval
+ollama ps
+TATI_CTX="$window" TATI_RESERVE=1024 TATI_LIVE_OLLAMA_MODEL="$model" \
+  cargo test --test live_context live_ollama -- --nocapture --test-threads=1
+```
+
+For a dedicated server on a different port, set `TATI_BASE_URL` for the harness and
+`TATI_LIVE_OLLAMA_URL` for the tests to its `/v1` URL. The harness appends JSONL with the
+window, reserve, thinking setting, seed, finish reason, usage, time, and transcript.
+
+The first live context check used Qwen3.5 4B (`d8b0f5e9760c`) on Ollama 0.40.16, with a
+4,096-token CPU runner. It answered the near-limit prompt at 2,980 input tokens, within the
+3,072-token input budget. The oversized unguarded prompt was accepted with 3,875 input
+tokens, consistent with silent truncation. The matched task matrix is still in progress.
+
+## Historical 32K runs (M4.1)
 
 ## Gate
 
@@ -161,6 +201,6 @@ TATI_LIVE_LLAMA_SERVER_MODEL=qwen3.5-4b TATI_CTX=32768 TATI_LIVE_RUNS=3 \
 ```
 
 For Ollama use `TATI_BACKEND=ollama`, `TATI_MODEL=qwen3.5:4b` and
-`TATI_LIVE_OLLAMA_MODEL=qwen3.5:4b`. `TATI_CTX` enables the context-window test, which skips
-without it. Transcripts contain only the synthetic task data; `qualification-runs/` is not
+`TATI_LIVE_OLLAMA_MODEL=qwen3.5:4b`. Live context checks opt in via the model environment
+variable and default to 32,768 tokens with a 4,096-token reserve. Transcripts contain only the synthetic task data; `qualification-runs/` is not
 committed.

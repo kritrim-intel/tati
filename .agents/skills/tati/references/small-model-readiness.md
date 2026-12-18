@@ -17,7 +17,7 @@ Tati targets Qwen3.5 4B and 9B on Ollama or `llama-server`. `ContextBudget::defa
 uses a 32,768 window, 4,096 reply reserve and 256 template overhead. `ContextBudget::new`
 accepts any window with a nonempty budget, including 4k and 8k; match the actual server
 configuration and allow headroom for estimates, prompts and tools. The policy is opt-in.
-Existing live qualification covers 32k, not smaller windows.
+The qualification guide covers the 32K baseline and matched 4K and 8K Ollama runs.
 
 ## Bounded integer schemas
 

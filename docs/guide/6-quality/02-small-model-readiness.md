@@ -21,9 +21,10 @@ let agent = Agent::builder("helper", model)
 Match the effective server window, for example Ollama's `num_ctx` or llama-server's
 `--ctx-size`. Tati does not configure the server. Smaller windows leave less room for tool
 schemas, prompts and history; token estimates are approximate. A protected payload that does
-not fit fails before the model call. The qualification below measures 32k, not 4k or 8k;
-measure your workload and hardware separately. Without a context policy, Tati sends the whole
-history and does not automatically fit it to the server window.
+not fit fails before the model call. The qualification guide covers the 32K baseline and
+matched 4K and 8K Ollama runs. Measure your workload and hardware separately. Without a
+context policy, Tati sends the whole history and does not automatically fit it to the server
+window.
 
 ## Bounded integers in output schemas
 
@@ -96,7 +97,7 @@ cargo run --example small_model_eval       # offline, scripted MockModels
   (`on`/`off`) and `TATI_EVAL_OUT` (append one JSON line per run, with the transcript).
 - Live runs share one sampling profile and use the run index as the seed. Each failure is
   listed with its class.
-- The gate and the measured results are in [the 32k qualification](03-qualification.md).
+- The gate and the measured results are in [the small-model qualification](03-qualification.md).
 - A transport failure or timeout counts as a failed run.
 - Unload the model afterwards with `ollama stop <model>`.
 
