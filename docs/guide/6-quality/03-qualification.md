@@ -33,10 +33,13 @@ For a dedicated server on a different port, set `TATI_BASE_URL` for the harness 
 `TATI_LIVE_OLLAMA_URL` for the tests to its `/v1` URL. The harness appends JSONL with the
 window, reserve, thinking setting, seed, finish reason, usage, time, and transcript.
 
-The first live context check used Qwen3.5 4B (`d8b0f5e9760c`) on Ollama 0.40.16, with a
-4,096-token CPU runner. It answered the near-limit prompt at 2,980 input tokens, within the
-3,072-token input budget. The oversized unguarded prompt was accepted with 3,875 input
-tokens, consistent with silent truncation. The matched task matrix is still in progress.
+Ollama 0.40.16 ran the first cell on a separate CPU runner while the laptop GPU served
+another workload. Qwen3.5 4B (`d8b0f5e9760c`) qualified at 4K. The 9B and 8K cells are
+tracked in [issue #8](https://github.com/kritrim-intel/tati/issues/8).
+
+| Model | Window | Tool call | Two tools | Verdict | Delegation | Near limit | Overflow |
+| --- | ---: | ---: | ---: | ---: | ---: | --- | --- |
+| Qwen3.5 4B | 4096 | 20/20 | 20/20 | 20/20 | 20/20 | 2,980 / 3,072 input tokens | Accepted with 3,875 input tokens after truncation |
 
 ## Historical 32K runs (M4.1)
 
