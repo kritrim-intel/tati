@@ -13,7 +13,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::tool::validate_args;
 
-use super::checkpoint::{Checkpoint, CheckpointEntry, CheckpointError, CheckpointStore, RunId};
+use super::checkpoint::{
+    Checkpoint, CheckpointEntry, CheckpointError, CheckpointStatus, CheckpointStore, RunId,
+};
 use super::schema::check_enforceable;
 use super::step::{
     Observer, Step, StepContext, StepError, StepStatus, WorkflowEvent, WorkflowEventKind,
@@ -157,6 +159,22 @@ impl Slot {
     }
 }
 
+// Escape delimiters so distinct node paths cannot produce the same key.
+fn key_component(name: &str) -> String {
+    name.replace('%', "%25").replace('/', "%2F")
+}
+
+// A dropped resumable node still closes the observer's started event.
+struct FinishOnDrop(Option<StepContext>);
+
+impl Drop for FinishOnDrop {
+    fn drop(&mut self) {
+        if let Some(ctx) = self.0.take() {
+            ctx.emit(WorkflowEventKind::StepFinished(StepStatus::Cancelled));
+        }
+    }
+}
+
 /// A child of a parallel group, boxed so the group can poll them together.
 type ChildFuture<'a> = Pin<Box<dyn Future<Output = Result<Value, StepError>> + Send + 'a>>;
 
@@ -185,6 +203,17 @@ impl Node {
         }
     }
 
+    fn structure(&self) -> Vec<String> {
+        let kind = match self {
+            Node::Step(_) => "step",
+            Node::Parallel { .. } => "parallel",
+            Node::Branch { .. } => "branch",
+        };
+        std::iter::once(kind.to_owned())
+            .chain(self.children().iter().map(|slot| slot.name.clone()))
+            .collect()
+    }
+
     /// The steps that run as part of this node (the node itself for a single step).
     fn children(&self) -> Vec<&Slot> {
         match self {
@@ -198,11 +227,19 @@ impl Node {
 /// Builds a [`Workflow`].
 pub struct WorkflowBuilder {
     name: String,
+    version: String,
     nodes: Vec<Node>,
     observer: Option<Observer>,
 }
 
 impl WorkflowBuilder {
+    /// Set an application-defined version checked when resuming.
+    #[must_use]
+    pub fn version(mut self, version: impl Into<String>) -> Self {
+        self.version = version.into();
+        self
+    }
+
     /// Append a step.
     #[must_use]
     pub fn step(self, step: impl Step + 'static) -> Self {
@@ -311,6 +348,7 @@ impl WorkflowBuilder {
         }
         Ok(Workflow {
             name: self.name,
+            version: self.version,
             nodes: self.nodes,
             observer: self.observer,
         })
@@ -321,6 +359,7 @@ impl WorkflowBuilder {
 /// run is bounded by the number of nodes.
 pub struct Workflow {
     name: String,
+    version: String,
     nodes: Vec<Node>,
     observer: Option<Observer>,
 }
@@ -330,6 +369,7 @@ impl Workflow {
     pub fn builder(name: impl Into<String>) -> WorkflowBuilder {
         WorkflowBuilder {
             name: name.into(),
+            version: String::new(),
             nodes: Vec::new(),
             observer: None,
         }
@@ -354,7 +394,7 @@ impl Workflow {
             let outcome = match current.take() {
                 None => StepOutcome::NotRun,
                 Some(_) if cancel.is_cancelled() => StepOutcome::Cancelled,
-                Some(input) => match self.run_node(node, input, &cancel).await {
+                Some(input) => match self.run_node(node, input, &cancel, None).await {
                     StepOutcome::Completed(value) => {
                         current = Some(value.clone());
                         StepOutcome::Completed(value)
@@ -378,9 +418,10 @@ impl Workflow {
     ///
     /// A resumed run does not run the nodes its checkpoint records as completed: they are
     /// reported as `Completed` with the stored value, and the next node gets the last stored
-    /// value as input. A node that failed or was cancelled is not recorded, so resuming a
-    /// failed run runs that node again. A checkpoint for another workflow, another input or
-    /// another node list is a [`CheckpointError::Mismatch`]: the run is not restarted silently.
+    /// value as input. A failed or interrupted node runs again with a higher attempt. A recorded
+    /// cancellation returns [`CheckpointError::Cancelled`] on resume. Workflow name, version,
+    /// input and node structure must match; otherwise [`CheckpointError::Mismatch`] is returned.
+    /// Cancellation drops the in-flight node future; external effects may already have occurred.
     ///
     /// Delivery is at least once. A node that was running when the process died runs again on
     /// resume, so steps with side effects must be idempotent. A parallel group is one unit: a
@@ -392,21 +433,40 @@ impl Workflow {
         input: Value,
         cancel: CancellationToken,
     ) -> Result<WorkflowOutcome, CheckpointError> {
+        let _claim = store.claim(run).await?;
         let names: Vec<&str> = self.nodes.iter().map(Node::name).collect();
+        let structure: Vec<Vec<String>> = self.nodes.iter().map(Node::structure).collect();
         let mut checkpoint = match store.load(run).await? {
-            Some(saved) => {
-                saved.verify(&self.name, &input, &names)?;
+            Some(mut saved) => {
+                saved.verify(&self.name, &self.version, &input, &names, &structure)?;
+                if saved.status == CheckpointStatus::Cancelled {
+                    return Err(CheckpointError::Cancelled);
+                }
+                if saved.structure.is_none() {
+                    saved.structure = Some(structure.clone());
+                    saved.legacy_structure = false;
+                    if saved.status == CheckpointStatus::Ready
+                        && saved.completed.len() == saved.nodes.len()
+                    {
+                        saved.status = CheckpointStatus::Completed;
+                    }
+                    store.save(run, &saved).await?;
+                    saved.revision += 1;
+                }
                 saved
             }
             None => {
                 // Record the input and the node list before anything runs, so a resume can
                 // check them.
-                let fresh = Checkpoint::new(
+                let mut fresh = Checkpoint::new(
                     &self.name,
                     input.clone(),
                     names.iter().map(|name| (*name).to_owned()).collect(),
                 );
+                fresh.workflow_version = self.version.clone();
+                fresh.structure = Some(structure);
                 store.save(run, &fresh).await?;
+                fresh.revision += 1;
                 fresh
             }
         };
@@ -427,19 +487,64 @@ impl Workflow {
         for node in &self.nodes[done..] {
             let outcome = match current.take() {
                 None => StepOutcome::NotRun,
-                Some(_) if cancel.is_cancelled() => StepOutcome::Cancelled,
-                Some(input) => match self.run_node(node, input, &cancel).await {
-                    StepOutcome::Completed(value) => {
-                        checkpoint.completed.push(CheckpointEntry {
-                            name: node.name().to_owned(),
-                            output: value.clone(),
-                        });
-                        store.save(run, &checkpoint).await?;
-                        current = Some(value.clone());
-                        StepOutcome::Completed(value)
+                Some(_) if cancel.is_cancelled() => {
+                    checkpoint.status = CheckpointStatus::Cancelled;
+                    store.save(run, &checkpoint).await?;
+                    checkpoint.revision += 1;
+                    StepOutcome::Cancelled
+                }
+                Some(input) => {
+                    checkpoint.attempts.resize(self.nodes.len(), 0);
+                    let index = records.len();
+                    checkpoint.attempts[index] = checkpoint.attempts[index]
+                        .checked_add(1)
+                        .ok_or_else(|| CheckpointError::Corrupt("attempt overflow".into()))?;
+                    checkpoint.status = CheckpointStatus::Running;
+                    store.save(run, &checkpoint).await?;
+                    checkpoint.revision += 1;
+                    let durable = Some((
+                        run.clone(),
+                        checkpoint.attempts[index],
+                        format!("{run}/{}", key_component(node.name())),
+                    ));
+                    let result = tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => StepOutcome::Cancelled,
+                        result = self.run_node(node, input, &cancel, durable) => result,
+                    };
+                    match result {
+                        StepOutcome::Completed(value) => {
+                            checkpoint.completed.push(CheckpointEntry {
+                                name: node.name().to_owned(),
+                                output: value.clone(),
+                            });
+                            checkpoint.status = if checkpoint.completed.len() == self.nodes.len() {
+                                CheckpointStatus::Completed
+                            } else {
+                                CheckpointStatus::Ready
+                            };
+                            store.save(run, &checkpoint).await?;
+                            checkpoint.revision += 1;
+                            current = Some(value.clone());
+                            StepOutcome::Completed(value)
+                        }
+                        mut other => {
+                            if cancel.is_cancelled() {
+                                other = StepOutcome::Cancelled;
+                            }
+                            checkpoint.status = if cancel.is_cancelled()
+                                || matches!(other, StepOutcome::Cancelled)
+                            {
+                                CheckpointStatus::Cancelled
+                            } else {
+                                CheckpointStatus::Failed
+                            };
+                            store.save(run, &checkpoint).await?;
+                            checkpoint.revision += 1;
+                            other
+                        }
                     }
-                    other => other,
-                },
+                }
             };
             records.push(StepRecord {
                 name: node.name().to_owned(),
@@ -452,10 +557,18 @@ impl Workflow {
         })
     }
 
-    async fn run_node(&self, node: &Node, input: Value, cancel: &CancellationToken) -> StepOutcome {
+    async fn run_node(
+        &self,
+        node: &Node,
+        input: Value,
+        cancel: &CancellationToken,
+        durable: Option<(RunId, u64, String)>,
+    ) -> StepOutcome {
         match node {
-            Node::Step(slot) => to_outcome(self.run_slot(slot, input, cancel).await),
-            Node::Parallel { steps, .. } => self.run_parallel(steps, input, cancel).await,
+            Node::Step(slot) => {
+                to_outcome(self.run_slot(slot, input, cancel, cancel, durable).await)
+            }
+            Node::Parallel { steps, .. } => self.run_parallel(steps, input, cancel, durable).await,
             Node::Branch { name, select, arms } => {
                 let Some(arm_name) = select(&input) else {
                     return StepOutcome::Failed(StepError::Failed(format!(
@@ -463,7 +576,9 @@ impl Workflow {
                     )));
                 };
                 match arms.iter().find(|arm| arm.name == arm_name) {
-                    Some(arm) => to_outcome(self.run_slot(arm, input, cancel).await),
+                    Some(arm) => {
+                        to_outcome(self.run_slot(arm, input, cancel, cancel, durable).await)
+                    }
                     None => StepOutcome::Failed(StepError::Failed(format!(
                         "branch `{name}` has no arm `{arm_name}`"
                     ))),
@@ -477,6 +592,7 @@ impl Workflow {
         steps: &[Slot],
         input: Value,
         cancel: &CancellationToken,
+        durable: Option<(RunId, u64, String)>,
     ) -> StepOutcome {
         // Cancelling the group stops the siblings; the run's own token is left alone. Steps in a
         // group stop cooperatively, like any step: a sibling that ignores the token delays the
@@ -488,9 +604,12 @@ impl Workflow {
             .map(|slot| {
                 let input = input.clone();
                 let group = group.clone();
+                let durable = durable.clone().map(|(run, attempt, key)| {
+                    (run, attempt, format!("{key}/{}", key_component(&slot.name)))
+                });
                 let first_failure = &first_failure;
                 Box::pin(async move {
-                    let result = self.run_slot(slot, input, &group).await;
+                    let result = self.run_slot(slot, input, &group, cancel, durable).await;
                     if let Err(error) = &result {
                         // Any child ending its group's run stops the siblings. Only a real
                         // failure is recorded, and only if the run itself was still live.
@@ -533,14 +652,24 @@ impl Workflow {
         slot: &Slot,
         input: Value,
         cancel: &CancellationToken,
+        run_cancel: &CancellationToken,
+        durable: Option<(RunId, u64, String)>,
     ) -> Result<Value, StepError> {
         let ctx = StepContext::new(
             &self.name,
             &slot.name,
             cancel.clone(),
             self.observer.clone(),
-        );
-        let result = self.checked_run(slot, input, &ctx).await;
+        )
+        .with_durable(durable);
+        let mut finish = FinishOnDrop(Some(ctx.clone()));
+        let mut result = self.checked_run(slot, input, &ctx).await;
+        if ctx.run_id().is_some()
+            && (run_cancel.is_cancelled() || (cancel.is_cancelled() && result.is_ok()))
+        {
+            result = Err(StepError::Cancelled);
+        }
+        finish.0 = None;
         ctx.emit(WorkflowEventKind::StepFinished(match &result {
             Ok(_) => StepStatus::Completed,
             Err(StepError::Cancelled) => StepStatus::Cancelled,

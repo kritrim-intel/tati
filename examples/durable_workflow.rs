@@ -10,7 +10,9 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::{Value, json};
-use tati::workflow::{FileCheckpointStore, RunId, Step, StepError, Workflow, function_step};
+use tati::workflow::{
+    CheckpointStore, FileCheckpointStore, RunId, Step, StepError, Workflow, function_step,
+};
 use tokio_util::sync::CancellationToken;
 
 fn boxed(step: impl Step + 'static) -> Box<dyn Step> {
@@ -19,6 +21,7 @@ fn boxed(step: impl Step + 'static) -> Box<dyn Step> {
 
 fn build(charge_fails: &'static AtomicBool) -> Result<Workflow, Box<dyn std::error::Error>> {
     let workflow = Workflow::builder("order")
+        .version("1")
         // Both checks read the same order and run at the same time.
         .parallel(
             "checks",
@@ -50,7 +53,12 @@ fn build(charge_fails: &'static AtomicBool) -> Result<Workflow, Box<dyn std::err
         )
         .step(function_step(
             "charge",
-            move |result: Value, _| async move {
+            move |result: Value, ctx| async move {
+                println!(
+                    "charge attempt {:?}, idempotency key {:?}",
+                    ctx.attempt(),
+                    ctx.idempotency_key()
+                );
                 if charge_fails.swap(false, Ordering::SeqCst) {
                     return Err(StepError::Failed("payment gateway timed out".into()));
                 }
@@ -78,6 +86,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(outcome) = first.step("charge") {
         println!("charge: {outcome:?}");
     }
+
+    println!("checkpoint: {:?}", store.inspect(&run).await?);
 
     // The same run id resumes: checks and ship are reported from the checkpoint, only charge runs.
     let resumed = workflow

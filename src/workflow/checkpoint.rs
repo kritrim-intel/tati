@@ -1,5 +1,5 @@
 //! Checkpoints: the completed nodes of a workflow run, saved so the run can resume after a
-//! failure, a cancel or a crash. See [`Workflow::run_resumable`](super::Workflow::run_resumable).
+//! failure or a crash. Recorded cancellation prevents implicit resumption. See [`Workflow::run_resumable`](super::Workflow::run_resumable).
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -14,10 +14,41 @@ pub const CHECKPOINT_VERSION: u32 = 1;
 
 const MAX_RUN_ID_LEN: usize = 128;
 
+fn legacy_revision() -> u64 {
+    1
+}
+
+fn legacy_structure() -> bool {
+    true
+}
+
 /// A checkpoint could not be read, written or matched to the run.
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum CheckpointError {
+    /// The rename committed, but syncing its directory failed; reload to discover the revision.
+    #[error("checkpoint committed but directory sync failed: {0}")]
+    Durability(std::io::Error),
+    /// The stored revision changed since this checkpoint was read.
+    #[error("stale checkpoint revision: expected {expected}, found {actual}")]
+    StaleRevision {
+        /// Expected revision.
+        expected: u64,
+        /// Current stored revision.
+        actual: u64,
+    },
+    /// A checkpoint uses an unsupported format.
+    #[error("unsupported checkpoint version {0}")]
+    UnsupportedVersion(u32),
+    /// This run has recorded cancellation.
+    #[error("checkpoint run was cancelled")]
+    Cancelled,
+    /// Another runner has claimed this run.
+    #[error("checkpoint run is busy")]
+    Busy,
+    /// This store cannot claim a run.
+    #[error("checkpoint store does not support run claims")]
+    ClaimsUnsupported,
     /// The run id cannot be used as a name.
     #[error("invalid run id `{id}`: {reason}")]
     InvalidRunId {
@@ -90,33 +121,148 @@ pub struct CheckpointEntry {
     pub output: Value,
 }
 
+/// The persisted phase of a workflow run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum CheckpointStatus {
+    /// No node is currently executing.
+    #[default]
+    Ready,
+    /// A node was started and its completion is not yet recorded.
+    Running,
+    /// The current node returned an error.
+    Failed,
+    /// All nodes completed.
+    Completed,
+    /// Cancellation was recorded.
+    Cancelled,
+}
+
+/// Summary of a persisted run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckpointInspection {
+    /// Last persisted status.
+    pub status: CheckpointStatus,
+    /// Next or currently running node.
+    pub next_node: Option<String>,
+    /// Attempts, in workflow node order.
+    pub attempts: Vec<u64>,
+}
+
 /// The state of one run: the workflow it belongs to, its input and the nodes completed so far,
 /// in order. Written by a [`CheckpointStore`] after each node.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Checkpoint {
     /// Format version; [`CHECKPOINT_VERSION`] for checkpoints this crate writes.
     pub version: u32,
+    /// Monotonic revision, zero before the first save.
+    #[serde(default = "legacy_revision")]
+    pub revision: u64,
     /// Name of the workflow the run belongs to.
     pub workflow: String,
+    /// Application-defined workflow version.
+    #[serde(default)]
+    pub workflow_version: String,
     /// The input the run started with.
     pub input: Value,
     /// Every node of the workflow, in order, as it was when the run started.
     pub nodes: Vec<String>,
+    /// Last persisted status.
+    #[serde(default)]
+    pub status: CheckpointStatus,
+    /// Attempts made for each node.
+    #[serde(default)]
+    pub attempts: Vec<u64>,
+    /// Encoded node kinds and child names; absent on legacy checkpoints.
+    #[serde(default)]
+    pub structure: Option<Vec<Vec<String>>>,
+    /// Whether this record predates structure metadata.
+    #[serde(default = "legacy_structure")]
+    pub legacy_structure: bool,
     /// Completed nodes, first to last.
     pub completed: Vec<CheckpointEntry>,
 }
 
 impl Checkpoint {
     /// An empty checkpoint for a run of `workflow` that starts with `input`, whose nodes are
-    /// named `nodes`, in order.
+    /// named `nodes`, in order. Set `structure` before resuming, or let
+    /// [`Workflow::run_resumable`](super::Workflow::run_resumable) create checkpoints.
     pub fn new(workflow: impl Into<String>, input: Value, nodes: Vec<String>) -> Self {
         Self {
             version: CHECKPOINT_VERSION,
+            revision: 0,
             workflow: workflow.into(),
+            workflow_version: String::new(),
             input,
-            nodes,
+            nodes: nodes.clone(),
+            status: CheckpointStatus::Ready,
+            attempts: vec![0; nodes.len()],
+            structure: None,
+            legacy_structure: false,
             completed: Vec::new(),
         }
+    }
+
+    fn validate(&self) -> Result<(), CheckpointError> {
+        if self.version != CHECKPOINT_VERSION {
+            return Err(CheckpointError::UnsupportedVersion(self.version));
+        }
+        if self.nodes.is_empty()
+            || self.nodes.iter().any(String::is_empty)
+            || self
+                .nodes
+                .iter()
+                .collect::<std::collections::HashSet<_>>()
+                .len()
+                != self.nodes.len()
+        {
+            return Err(CheckpointError::Corrupt(
+                "invalid or duplicate nodes".into(),
+            ));
+        }
+        if self.completed.len() > self.nodes.len()
+            || self
+                .completed
+                .iter()
+                .zip(&self.nodes)
+                .any(|(entry, name)| entry.name != *name)
+        {
+            return Err(CheckpointError::Corrupt(
+                "completed nodes are not a prefix".into(),
+            ));
+        }
+        if !self.attempts.is_empty() && self.attempts.len() != self.nodes.len() {
+            return Err(CheckpointError::Corrupt(
+                "attempt count does not match nodes".into(),
+            ));
+        }
+        if self
+            .structure
+            .as_ref()
+            .is_some_and(|s| s.len() != self.nodes.len())
+        {
+            return Err(CheckpointError::Corrupt(
+                "node structure does not match nodes".into(),
+            ));
+        }
+        if self.status == CheckpointStatus::Running
+            && (self.completed.len() == self.nodes.len()
+                || self
+                    .attempts
+                    .get(self.completed.len())
+                    .copied()
+                    .unwrap_or(0)
+                    == 0)
+        {
+            return Err(CheckpointError::Corrupt(
+                "running node has no attempt".into(),
+            ));
+        }
+        if self.status == CheckpointStatus::Completed && self.completed.len() != self.nodes.len() {
+            return Err(CheckpointError::Corrupt(
+                "completed run has unfinished nodes".into(),
+            ));
+        }
+        Ok(())
     }
 
     /// Check that this checkpoint can resume a run of `workflow` with `input` whose nodes are
@@ -125,20 +271,25 @@ impl Checkpoint {
     pub(crate) fn verify(
         &self,
         workflow: &str,
+        workflow_version: &str,
         input: &Value,
         nodes: &[&str],
+        structure: &[Vec<String>],
     ) -> Result<(), CheckpointError> {
-        if self.version != CHECKPOINT_VERSION {
-            return Err(CheckpointError::Corrupt(format!(
-                "version {} is not supported (expected {CHECKPOINT_VERSION})",
-                self.version
-            )));
+        self.validate()?;
+        if self.structure.is_none() && !self.legacy_structure {
+            return Err(CheckpointError::Mismatch(
+                "checkpoint has no node structure".into(),
+            ));
         }
         if self.workflow != workflow {
             return Err(CheckpointError::Mismatch(format!(
                 "it belongs to workflow `{}`, not `{workflow}`",
                 self.workflow
             )));
+        }
+        if self.workflow_version != workflow_version {
+            return Err(CheckpointError::Mismatch("workflow version changed".into()));
         }
         if &self.input != input {
             return Err(CheckpointError::Mismatch(
@@ -153,6 +304,13 @@ impl Checkpoint {
             return Err(CheckpointError::Mismatch(format!(
                 "node {index} is `{saved}` in the checkpoint and `{current}` in the workflow"
             )));
+        }
+        if self
+            .structure
+            .as_deref()
+            .is_some_and(|saved| saved != structure)
+        {
+            return Err(CheckpointError::Mismatch("node structure changed".into()));
         }
         if self.completed.len() > self.nodes.len() {
             return Err(CheckpointError::Corrupt(format!(
@@ -173,16 +331,75 @@ impl Checkpoint {
     }
 }
 
+fn decode_checkpoint(bytes: &[u8]) -> Result<Checkpoint, CheckpointError> {
+    let value: Value = serde_json::from_slice(bytes)
+        .map_err(|error| CheckpointError::Corrupt(error.to_string()))?;
+    if let Some(fields) = value.as_object()
+        && !fields.contains_key("legacy_structure")
+        && [
+            "revision",
+            "workflow_version",
+            "status",
+            "attempts",
+            "structure",
+        ]
+        .iter()
+        .any(|key| fields.contains_key(*key))
+    {
+        return Err(CheckpointError::Corrupt(
+            "incomplete checkpoint metadata".into(),
+        ));
+    }
+    let checkpoint: Checkpoint = serde_json::from_value(value)
+        .map_err(|error| CheckpointError::Corrupt(error.to_string()))?;
+    if checkpoint.legacy_structure && checkpoint.structure.is_some() {
+        return Err(CheckpointError::Corrupt(
+            "contradictory checkpoint structure metadata".into(),
+        ));
+    }
+    checkpoint.validate()?;
+    Ok(checkpoint)
+}
+
+/// An exclusive run claim. Dropping it releases the claim.
+pub trait CheckpointClaim: Send + Sync {}
+
 /// Where checkpoints live. Implement it to keep them in a database or object store.
 ///
-/// `save` must be atomic: a failure leaves the previous checkpoint readable. A run id has one
-/// writer at a time; use a separate id for each concurrent run.
+/// `save` must atomically compare the checkpoint revision with the stored revision, increment
+/// it and replace the old record. `claim` must exclude other runners until its guard is dropped.
 #[async_trait]
 pub trait CheckpointStore: Send + Sync {
+    /// Claim a run for the duration of execution.
+    async fn claim(&self, _run: &RunId) -> Result<Box<dyn CheckpointClaim>, CheckpointError> {
+        Err(CheckpointError::ClaimsUnsupported)
+    }
+    /// Inspect a saved run without claiming it.
+    async fn inspect(&self, run: &RunId) -> Result<Option<CheckpointInspection>, CheckpointError> {
+        Ok(self.load(run).await?.map(|checkpoint| {
+            let next_node = checkpoint.nodes.get(checkpoint.completed.len()).cloned();
+            let status = if next_node.is_none() && checkpoint.status == CheckpointStatus::Ready {
+                CheckpointStatus::Completed
+            } else {
+                checkpoint.status
+            };
+            CheckpointInspection {
+                status,
+                next_node,
+                attempts: if checkpoint.attempts.is_empty() {
+                    vec![0; checkpoint.nodes.len()]
+                } else {
+                    checkpoint.attempts
+                },
+            }
+        }))
+    }
+
     /// The checkpoint of `run`, or `None` when the run has none.
     async fn load(&self, run: &RunId) -> Result<Option<Checkpoint>, CheckpointError>;
 
-    /// Replace the checkpoint of `run`.
+    /// Save a new revision of `run` if the checkpoint revision matches the stored revision.
+    /// A new run starts at revision zero; reload before saving the next revision.
     async fn save(&self, run: &RunId, checkpoint: &Checkpoint) -> Result<(), CheckpointError>;
 }
 
@@ -195,7 +412,7 @@ pub struct FileCheckpointStore {
 }
 
 impl FileCheckpointStore {
-    /// A store that keeps its files in `dir`, created on the first save.
+    /// A store that keeps its files in `dir`, created on the first claim or save.
     pub fn new(dir: impl Into<PathBuf>) -> Self {
         Self { dir: dir.into() }
     }
@@ -206,38 +423,80 @@ impl FileCheckpointStore {
     }
 }
 
+impl CheckpointClaim for std::fs::File {}
+
 #[async_trait]
 impl CheckpointStore for FileCheckpointStore {
+    async fn claim(&self, run: &RunId) -> Result<Box<dyn CheckpointClaim>, CheckpointError> {
+        tokio::fs::create_dir_all(&self.dir).await?;
+        let file = tokio::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.dir.join(format!(".{run}.claim.lock")))
+            .await?
+            .into_std()
+            .await;
+        match file.try_lock() {
+            Ok(()) => Ok(Box::new(file)),
+            Err(std::fs::TryLockError::WouldBlock) => Err(CheckpointError::Busy),
+            Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
+        }
+    }
     async fn load(&self, run: &RunId) -> Result<Option<Checkpoint>, CheckpointError> {
         let path = self.dir.join(format!("{run}.json"));
         match tokio::fs::read(&path).await {
-            Ok(bytes) => serde_json::from_slice(&bytes)
-                .map(Some)
-                .map_err(|error| CheckpointError::Corrupt(error.to_string())),
+            Ok(bytes) => {
+                let checkpoint = decode_checkpoint(&bytes)?;
+                Ok(Some(checkpoint))
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error.into()),
         }
     }
 
     async fn save(&self, run: &RunId, checkpoint: &Checkpoint) -> Result<(), CheckpointError> {
-        let bytes = serde_json::to_vec_pretty(checkpoint)
+        checkpoint.validate()?;
+        let mut next = checkpoint.clone();
+        let expected = next.revision;
+        next.revision = expected
+            .checked_add(1)
+            .ok_or_else(|| CheckpointError::Corrupt("revision overflow".into()))?;
+        let bytes = serde_json::to_vec_pretty(&next)
             .map_err(|error| CheckpointError::Store(error.to_string()))?;
         let dir = self.dir.clone();
         let path = dir.join(format!("{run}.json"));
-        let tmp = dir.join(format!("{run}.json.tmp"));
-        // File writes block, so they run off the async threads.
-        tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+        let tmp = dir.join(format!(".{run}.json.tmp"));
+        let lock = dir.join(format!(".{run}.write.lock"));
+        tokio::task::spawn_blocking(move || -> Result<(), CheckpointError> {
             std::fs::create_dir_all(&dir)?;
+            let guard = std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(lock)?;
+            guard.lock()?;
+            let actual = match std::fs::read(&path) {
+                Ok(data) => {
+                    let saved = decode_checkpoint(&data)?;
+                    saved.revision
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+                Err(error) => return Err(error.into()),
+            };
+            if expected != actual {
+                return Err(CheckpointError::StaleRevision { expected, actual });
+            }
             let mut file = std::fs::File::create(&tmp)?;
             file.write_all(&bytes)?;
             file.sync_all()?;
             drop(file);
             std::fs::rename(&tmp, &path)?;
-            sync_dir(&dir)
+            sync_dir(&dir).map_err(CheckpointError::Durability)?;
+            Ok(())
         })
         .await
         .map_err(|error| CheckpointError::Store(error.to_string()))?
-        .map_err(CheckpointError::from)
     }
 }
 

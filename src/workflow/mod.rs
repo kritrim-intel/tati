@@ -13,8 +13,8 @@ mod step;
 
 pub use agent_step::AgentStep;
 pub use checkpoint::{
-    CHECKPOINT_VERSION, Checkpoint, CheckpointEntry, CheckpointError, CheckpointStore,
-    FileCheckpointStore, RunId,
+    CHECKPOINT_VERSION, Checkpoint, CheckpointClaim, CheckpointEntry, CheckpointError,
+    CheckpointInspection, CheckpointStatus, CheckpointStore, FileCheckpointStore, RunId,
 };
 pub use run::{
     StepOutcome, StepRecord, StepSchemas, Workflow, WorkflowBuildError, WorkflowBuilder,

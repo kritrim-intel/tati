@@ -346,17 +346,15 @@ async fn progress_survives_a_cancel_between_nodes() {
         .run_resumable(&run, &store, json!(1), token)
         .await
         .unwrap();
-    assert_eq!(out.step("first"), Some(&StepOutcome::Completed(json!(1))));
-    assert_eq!(out.step("second"), Some(&StepOutcome::Cancelled));
+    assert_eq!(out.step("first"), Some(&StepOutcome::Cancelled));
+    assert_eq!(out.step("second"), Some(&StepOutcome::NotRun));
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 
     let resumed = wf
         .run_resumable(&run, &store, json!(1), CancellationToken::new())
-        .await
-        .unwrap();
-    assert!(resumed.is_completed());
-    assert_eq!(resumed.value(), Some(&json!(2)));
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
+        .await;
+    assert!(matches!(resumed, Err(CheckpointError::Cancelled)));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -621,4 +619,662 @@ async fn the_documented_box_new_form_compiles_for_groups_and_branches() {
         .unwrap();
     let out = wf.run(json!(null), CancellationToken::new()).await;
     assert!(out.is_completed());
+}
+
+#[tokio::test]
+async fn retry_exposes_incrementing_attempt_and_stable_node_key() {
+    let dir = temp_dir("durable-attempt");
+    let store = FileCheckpointStore::new(&dir);
+    let run = run_id("attempt-run");
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let captured = seen.clone();
+    let wf = Workflow::builder("w")
+        .step(function_step("node", move |input, ctx| {
+            let captured = captured.clone();
+            async move {
+                let mut seen = captured.lock().unwrap();
+                seen.push((
+                    ctx.run_id().map(ToString::to_string),
+                    ctx.attempt(),
+                    ctx.idempotency_key().map(str::to_owned),
+                ));
+                if seen.len() == 1 {
+                    Err(StepError::Failed("retry".into()))
+                } else {
+                    Ok(input)
+                }
+            }
+        }))
+        .build()
+        .unwrap();
+    wf.run_resumable(&run, &store, json!(1), CancellationToken::new())
+        .await
+        .unwrap();
+    wf.run_resumable(&run, &store, json!(1), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![
+            (
+                Some("attempt-run".into()),
+                Some(1),
+                Some("attempt-run/node".into())
+            ),
+            (
+                Some("attempt-run".into()),
+                Some(2),
+                Some("attempt-run/node".into())
+            )
+        ]
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn competing_runner_is_busy_while_first_is_executing() {
+    let dir = temp_dir("durable-busy");
+    let store = FileCheckpointStore::new(&dir);
+    let run = run_id("busy");
+    let started = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let wf = Workflow::builder("w")
+        .step(function_step("node", {
+            let started = started.clone();
+            let release = release.clone();
+            move |input, _| {
+                let started = started.clone();
+                let release = release.clone();
+                async move {
+                    started.notify_one();
+                    release.notified().await;
+                    Ok(input)
+                }
+            }
+        }))
+        .build()
+        .unwrap();
+    let first = wf.run_resumable(&run, &store, json!(1), CancellationToken::new());
+    tokio::pin!(first);
+    tokio::select! { _ = &mut first => panic!("first run ended early"), _ = started.notified() => {} }
+    assert!(matches!(
+        wf.run_resumable(&run, &store, json!(1), CancellationToken::new())
+            .await,
+        Err(CheckpointError::Busy)
+    ));
+    release.notify_one();
+    first.await.unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn inspection_shows_running_node_and_attempt() {
+    let dir = temp_dir("durable-inspect");
+    let store = FileCheckpointStore::new(&dir);
+    let run = run_id("inspect");
+    let started = Arc::new(tokio::sync::Notify::new());
+    let wf = Workflow::builder("w")
+        .step(function_step("node", {
+            let started = started.clone();
+            move |_, _| {
+                let started = started.clone();
+                async move {
+                    started.notify_one();
+                    std::future::pending::<Result<Value, StepError>>().await
+                }
+            }
+        }))
+        .build()
+        .unwrap();
+    let first = wf.run_resumable(&run, &store, json!(1), CancellationToken::new());
+    tokio::pin!(first);
+    tokio::select! { _ = &mut first => panic!("run ended early"), _ = started.notified() => {} }
+    let inspection = store.inspect(&run).await.unwrap().unwrap();
+    assert_eq!(inspection.status, tati::workflow::CheckpointStatus::Running);
+    assert_eq!(inspection.next_node.as_deref(), Some("node"));
+    assert_eq!(inspection.attempts, vec![1]);
+}
+
+#[tokio::test]
+async fn cancelled_run_is_not_implicitly_restarted() {
+    let dir = temp_dir("durable-cancel");
+    let store = FileCheckpointStore::new(&dir);
+    let run = run_id("cancel");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let wf = Workflow::builder("w")
+        .step(counted_add("node", 1, calls.clone()))
+        .build()
+        .unwrap();
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    wf.run_resumable(&run, &store, json!(1), cancel)
+        .await
+        .unwrap();
+    assert!(matches!(
+        wf.run_resumable(&run, &store, json!(1), CancellationToken::new())
+            .await,
+        Err(CheckpointError::Cancelled)
+    ));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn changing_workflow_version_refuses_resume() {
+    let dir = temp_dir("durable-version");
+    let store = FileCheckpointStore::new(&dir);
+    let run = run_id("version");
+    let first = Workflow::builder("w")
+        .version("one")
+        .step(function_step("n", |v, _| async move { Ok(v) }))
+        .build()
+        .unwrap();
+    first
+        .run_resumable(&run, &store, json!(1), CancellationToken::new())
+        .await
+        .unwrap();
+    let changed = Workflow::builder("w")
+        .version("two")
+        .step(function_step("n", |v, _| async move { Ok(v) }))
+        .build()
+        .unwrap();
+    assert!(matches!(
+        changed
+            .run_resumable(&run, &store, json!(1), CancellationToken::new())
+            .await,
+        Err(CheckpointError::Mismatch(_))
+    ));
+}
+
+#[tokio::test]
+async fn stale_checkpoint_write_is_rejected() {
+    let dir = temp_dir("durable-stale");
+    let store = FileCheckpointStore::new(&dir);
+    let run = run_id("stale");
+    let initial = tati::workflow::Checkpoint::new("w", json!(1), vec!["n".into()]);
+    store.save(&run, &initial).await.unwrap();
+    let saved = store.load(&run).await.unwrap().unwrap();
+    store.save(&run, &saved).await.unwrap();
+    assert!(matches!(
+        store.save(&run, &saved).await,
+        Err(CheckpointError::StaleRevision { .. })
+    ));
+}
+
+#[tokio::test]
+async fn cancellation_is_recorded_even_when_step_ignores_token() {
+    let dir = temp_dir("durable-cancel-hung");
+    let store = FileCheckpointStore::new(&dir);
+    let run = run_id("hung");
+    let started = Arc::new(tokio::sync::Notify::new());
+    let wf = Workflow::builder("w")
+        .step(function_step("n", {
+            let started = started.clone();
+            move |_, _| {
+                let started = started.clone();
+                async move {
+                    started.notify_one();
+                    std::future::pending::<Result<Value, StepError>>().await
+                }
+            }
+        }))
+        .build()
+        .unwrap();
+    let cancel = CancellationToken::new();
+    let future = wf.run_resumable(&run, &store, json!(1), cancel.clone());
+    tokio::pin!(future);
+    tokio::select! { _ = &mut future => panic!("run ended early"), _ = started.notified() => {} }
+    cancel.cancel();
+    tokio::time::timeout(std::time::Duration::from_secs(2), &mut future)
+        .await
+        .expect("cancel must finish")
+        .unwrap();
+    assert_eq!(
+        store.inspect(&run).await.unwrap().unwrap().status,
+        tati::workflow::CheckpointStatus::Cancelled
+    );
+}
+
+#[tokio::test]
+async fn changing_children_of_a_parallel_node_refuses_resume() {
+    let dir = temp_dir("durable-structure");
+    let store = FileCheckpointStore::new(&dir);
+    let run = run_id("structure");
+    let first = Workflow::builder("w")
+        .parallel(
+            "p",
+            vec![boxed(function_step("a", |v, _| async move { Ok(v) }))],
+        )
+        .build()
+        .unwrap();
+    first
+        .run_resumable(&run, &store, json!(1), CancellationToken::new())
+        .await
+        .unwrap();
+    let changed = Workflow::builder("w")
+        .parallel(
+            "p",
+            vec![boxed(function_step("b", |v, _| async move { Ok(v) }))],
+        )
+        .build()
+        .unwrap();
+    assert!(matches!(
+        changed
+            .run_resumable(&run, &store, json!(1), CancellationToken::new())
+            .await,
+        Err(CheckpointError::Mismatch(_))
+    ));
+}
+
+#[tokio::test]
+async fn unsupported_and_inconsistent_checkpoints_are_refused_on_load() {
+    let dir = temp_dir("durable-corrupt");
+    std::fs::create_dir_all(&dir).unwrap();
+    let store = FileCheckpointStore::new(&dir);
+    let run = run_id("corrupt");
+    std::fs::write(
+        dir.join("corrupt.json"),
+        r#"{"version":99,"workflow":"w","input":null,"nodes":["n"],"completed":[]}"#,
+    )
+    .unwrap();
+    assert!(matches!(
+        store.load(&run).await,
+        Err(CheckpointError::UnsupportedVersion(99))
+    ));
+    std::fs::write(dir.join("corrupt.json"), r#"{"version":1,"workflow":"w","input":null,"nodes":["n"],"completed":[],"attempts":[1,2],"status":"Running"}"#).unwrap();
+    assert!(matches!(
+        store.load(&run).await,
+        Err(CheckpointError::Corrupt(_))
+    ));
+}
+
+#[tokio::test]
+async fn process_claim_worker() {
+    let Some(dir) = std::env::var_os("TATI_WORKFLOW_TEST_WORKER") else {
+        return;
+    };
+    let store = FileCheckpointStore::new(PathBuf::from(&dir));
+    let wf = Workflow::builder("w")
+        .step(function_step("n", move |_, _| {
+            let dir = PathBuf::from(&dir);
+            async move {
+                std::fs::write(dir.join("started"), b"yes").unwrap();
+                std::future::pending::<Result<Value, StepError>>().await
+            }
+        }))
+        .build()
+        .unwrap();
+    wf.run_resumable(
+        &run_id("process"),
+        &store,
+        json!(1),
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn crashed_process_releases_claim_and_retries_with_same_key() {
+    let dir = temp_dir("durable-process");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "process_claim_worker", "--nocapture"])
+        .env("TATI_WORKFLOW_TEST_WORKER", &dir)
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !dir.join("started").exists() && std::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(dir.join("started").exists());
+    let store = FileCheckpointStore::new(&dir);
+    let run = run_id("process");
+    let wf = Workflow::builder("w")
+        .step(function_step("n", |input, ctx| async move {
+            assert_eq!(ctx.run_id().unwrap().as_str(), "process");
+            assert_eq!(ctx.attempt(), Some(2));
+            assert_eq!(ctx.idempotency_key(), Some("process/n"));
+            Ok(input)
+        }))
+        .build()
+        .unwrap();
+    assert!(matches!(
+        wf.run_resumable(&run, &store, json!(1), CancellationToken::new())
+            .await,
+        Err(CheckpointError::Busy)
+    ));
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(
+        wf.run_resumable(&run, &store, json!(1), CancellationToken::new())
+            .await
+            .unwrap()
+            .is_completed()
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn inspection_distinguishes_failed_from_in_flight() {
+    let dir = temp_dir("durable-failed");
+    let store = FileCheckpointStore::new(&dir);
+    let run = run_id("failed");
+    let wf = Workflow::builder("w")
+        .step(function_step("n", |_, _| async {
+            Err(StepError::Failed("error".into()))
+        }))
+        .build()
+        .unwrap();
+    wf.run_resumable(&run, &store, json!(1), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(
+        store.inspect(&run).await.unwrap().unwrap().status,
+        tati::workflow::CheckpointStatus::Failed
+    );
+}
+
+#[tokio::test]
+async fn legacy_checkpoint_loads_and_preserves_completed_work() {
+    let dir = temp_dir("durable-legacy");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("legacy.json"), r#"{"version":1,"workflow":"w","input":1,"nodes":["a","b"],"completed":[{"name":"a","output":2}]}"#).unwrap();
+    let store = FileCheckpointStore::new(&dir);
+    assert_eq!(
+        store
+            .inspect(&run_id("legacy"))
+            .await
+            .unwrap()
+            .unwrap()
+            .attempts,
+        vec![0, 0]
+    );
+    let calls = Arc::new(AtomicUsize::new(0));
+    let wf = Workflow::builder("w")
+        .step(counted_add("a", 1, calls.clone()))
+        .step(counted_add("b", 1, calls.clone()))
+        .build()
+        .unwrap();
+    let outcome = wf
+        .run_resumable(
+            &run_id("legacy"),
+            &store,
+            json!(1),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(outcome.value(), Some(&json!(3)));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn unrelated_run_ids_do_not_share_lock_files() {
+    let dir = temp_dir("durable-lock-names");
+    let store = FileCheckpointStore::new(&dir);
+    let _claim = store.claim(&run_id("a.write")).await.unwrap();
+    let checkpoint = tati::workflow::Checkpoint::new("w", json!(1), vec!["n".into()]);
+    tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        store.save(&run_id("a"), &checkpoint),
+    )
+    .await
+    .expect("unrelated save must not block")
+    .unwrap();
+}
+
+#[tokio::test]
+async fn parallel_children_have_distinct_stable_keys() {
+    let dir = temp_dir("durable-child-keys");
+    let store = FileCheckpointStore::new(&dir);
+    let keys = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let make = |name| {
+        let keys = keys.clone();
+        boxed(function_step(name, move |v, ctx| {
+            let keys = keys.clone();
+            async move {
+                keys.lock()
+                    .unwrap()
+                    .push(ctx.idempotency_key().unwrap().to_owned());
+                Ok(v)
+            }
+        }))
+    };
+    let wf = Workflow::builder("w")
+        .parallel("group", vec![make("a"), make("b")])
+        .build()
+        .unwrap();
+    wf.run_resumable(&run_id("run"), &store, json!(1), CancellationToken::new())
+        .await
+        .unwrap();
+    let mut keys = keys.lock().unwrap().clone();
+    keys.sort();
+    assert_eq!(keys, vec!["run/group/a", "run/group/b"]);
+}
+
+#[tokio::test]
+async fn cancelled_running_step_emits_finish_event() {
+    use tati::workflow::{StepStatus, WorkflowEventKind};
+    let dir = temp_dir("durable-finish-event");
+    let store = FileCheckpointStore::new(&dir);
+    let started = Arc::new(tokio::sync::Notify::new());
+    let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let wf = Workflow::builder("w")
+        .observer({
+            let events = events.clone();
+            move |event| {
+                if let WorkflowEventKind::StepFinished(status) = event.kind {
+                    events.lock().unwrap().push(status);
+                }
+            }
+        })
+        .step(function_step("n", {
+            let started = started.clone();
+            move |_, _| {
+                let started = started.clone();
+                async move {
+                    started.notify_one();
+                    std::future::pending::<Result<Value, StepError>>().await
+                }
+            }
+        }))
+        .build()
+        .unwrap();
+    let cancel = CancellationToken::new();
+    let run = run_id("event");
+    let future = wf.run_resumable(&run, &store, json!(1), cancel.clone());
+    tokio::pin!(future);
+    tokio::select! { _ = &mut future => panic!("ended"), _ = started.notified() => {} }
+    cancel.cancel();
+    future.await.unwrap();
+    assert_eq!(*events.lock().unwrap(), vec![StepStatus::Cancelled]);
+}
+
+#[tokio::test]
+async fn cancellation_takes_precedence_over_a_step_error() {
+    let dir = temp_dir("durable-cancel-error");
+    let store = FileCheckpointStore::new(&dir);
+    let cancel = CancellationToken::new();
+    let token = cancel.clone();
+    let statuses = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let wf = Workflow::builder("w")
+        .observer({
+            let statuses = statuses.clone();
+            move |event| {
+                if let tati::workflow::WorkflowEventKind::StepFinished(status) = event.kind {
+                    statuses.lock().unwrap().push(status);
+                }
+            }
+        })
+        .step(function_step("n", move |_, _| {
+            let token = token.clone();
+            async move {
+                token.cancel();
+                Err(StepError::Failed("late error".into()))
+            }
+        }))
+        .build()
+        .unwrap();
+    let outcome = wf
+        .run_resumable(&run_id("cancel-error"), &store, json!(1), cancel)
+        .await
+        .unwrap();
+    assert_eq!(outcome.step("n"), Some(&StepOutcome::Cancelled));
+    assert_eq!(
+        *statuses.lock().unwrap(),
+        vec![tati::workflow::StepStatus::Cancelled]
+    );
+}
+
+#[tokio::test]
+async fn escaped_key_segments_do_not_collide() {
+    let dir = temp_dir("durable-key-escaping");
+    let store = FileCheckpointStore::new(&dir);
+    let keys = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let make = |name| {
+        let keys = keys.clone();
+        boxed(function_step(name, move |v, ctx| {
+            let keys = keys.clone();
+            async move {
+                keys.lock()
+                    .unwrap()
+                    .push(ctx.idempotency_key().unwrap().to_owned());
+                Ok(v)
+            }
+        }))
+    };
+    let wf = Workflow::builder("w")
+        .step(function_step("a/b", {
+            let keys = keys.clone();
+            move |v, ctx| {
+                let keys = keys.clone();
+                async move {
+                    keys.lock()
+                        .unwrap()
+                        .push(ctx.idempotency_key().unwrap().to_owned());
+                    Ok(v)
+                }
+            }
+        }))
+        .parallel("a", vec![make("b")])
+        .build()
+        .unwrap();
+    wf.run_resumable(&run_id("run"), &store, json!(1), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(*keys.lock().unwrap(), vec!["run/a%2Fb", "run/a/b"]);
+}
+
+#[tokio::test]
+async fn cancelled_parallel_sibling_does_not_mask_failure() {
+    let dir = temp_dir("parallel-failure-after-cancel");
+    let store = FileCheckpointStore::new(&dir);
+    let wf = Workflow::builder("w")
+        .parallel(
+            "group",
+            vec![
+                boxed(function_step("fail", |_, ctx| async move {
+                    ctx.cancel().cancelled().await;
+                    Err(StepError::Failed("failure".into()))
+                })),
+                boxed(function_step("cancel", |_, _| async {
+                    Err(StepError::Cancelled)
+                })),
+            ],
+        )
+        .build()
+        .unwrap();
+    let outcome = wf
+        .run_resumable(
+            &run_id("parallel"),
+            &store,
+            json!(1),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        outcome.step("group"),
+        Some(StepOutcome::Failed(_))
+    ));
+}
+
+#[tokio::test]
+async fn dropping_a_running_future_closes_observer_event() {
+    use tati::workflow::{StepStatus, WorkflowEventKind};
+    let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let wf = Workflow::builder("w")
+        .observer({
+            let events = events.clone();
+            move |event| {
+                if let WorkflowEventKind::StepFinished(status) = event.kind {
+                    events.lock().unwrap().push(status);
+                }
+            }
+        })
+        .step(function_step("n", |_, _| async {
+            std::future::pending::<Result<Value, StepError>>().await
+        }))
+        .build()
+        .unwrap();
+    let cancel = CancellationToken::new();
+    {
+        let future = wf.run(json!(1), cancel);
+        tokio::pin!(future);
+        tokio::select! { _ = &mut future => panic!("ended"), _ = tokio::task::yield_now() => {} }
+    }
+    assert_eq!(*events.lock().unwrap(), vec![StepStatus::Cancelled]);
+}
+
+#[tokio::test]
+async fn completed_legacy_checkpoint_is_migrated() {
+    let dir = temp_dir("legacy-complete");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("legacy.json"), r#"{"version":1,"workflow":"w","input":1,"nodes":["n"],"completed":[{"name":"n","output":2}]}"#).unwrap();
+    let store = FileCheckpointStore::new(&dir);
+    let wf = Workflow::builder("w")
+        .step(function_step("n", |v, _| async move { Ok(v) }))
+        .build()
+        .unwrap();
+    wf.run_resumable(
+        &run_id("legacy"),
+        &store,
+        json!(1),
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        store.load(&run_id("legacy")).await.unwrap().unwrap().status,
+        tati::workflow::CheckpointStatus::Completed
+    );
+}
+
+#[tokio::test]
+async fn new_checkpoint_without_structure_cannot_resume() {
+    let dir = temp_dir("new-missing-structure");
+    let store = FileCheckpointStore::new(&dir);
+    let checkpoint = tati::workflow::Checkpoint::new("w", json!(1), vec!["n".into()]);
+    store.save(&run_id("new"), &checkpoint).await.unwrap();
+    let wf = Workflow::builder("w")
+        .step(function_step("n", |v, _| async move { Ok(v) }))
+        .build()
+        .unwrap();
+    assert!(matches!(
+        wf.run_resumable(&run_id("new"), &store, json!(1), CancellationToken::new())
+            .await,
+        Err(tati::workflow::CheckpointError::Mismatch(_))
+    ));
+}
+
+#[tokio::test]
+async fn modern_checkpoint_missing_structure_is_corrupt() {
+    let dir = temp_dir("modern-missing-structure");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("bad.json"), r#"{"version":1,"revision":1,"workflow":"w","input":1,"nodes":["n"],"completed":[],"status":"Ready"}"#).unwrap();
+    let store = FileCheckpointStore::new(&dir);
+    assert!(matches!(
+        store.load(&run_id("bad")).await,
+        Err(tati::workflow::CheckpointError::Corrupt(_))
+    ));
 }

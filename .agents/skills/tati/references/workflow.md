@@ -35,7 +35,7 @@ All of it is in `tati::workflow`. Nodes run once each, top to bottom: no loops o
 
 - `Step` (object-safe, async): `name()` and `run(Value, &StepContext) -> Result<Value, StepError>`.
 - `function_step(name, |Value, StepContext| async { .. })` makes one from a closure.
-- `StepContext`: `workflow()`, `step()`, `cancel()`.
+- `StepContext`: `workflow()`, `step()`, `cancel()`, and optional durable `run_id()`, `attempt()`, `idempotency_key()`.
 - `StepError`: `Failed(String)`, `Cancelled`, `InvalidInput`, `InvalidOutput`, `Model`,
   `Incomplete`, `Hook`, `Output`, `Panicked`.
 
@@ -57,13 +57,16 @@ written (objects stay open unless `additionalProperties: false`; `false` rejects
 
 ## Resumable runs
 
-`run_resumable(&RunId, &dyn CheckpointStore, input, token)` saves a checkpoint after each node and
-resumes from it with the same run id. Completed nodes are not run again (reported as `Completed`
-with the stored value); a failed node runs again. A checkpoint for another workflow, input or node
-list is `CheckpointError::Mismatch`. Delivery is at least once: a node running at a crash runs again,
-so side-effecting steps must be idempotent. `FileCheckpointStore::new(dir)` keeps one `<run>.json`
-per run (temp file, sync, rename). `RunId` is letters, digits, `-`, `_`, `.`, at most 128 characters.
-`run` (no store) saves nothing.
+`run_resumable(&RunId, &dyn CheckpointStore, input, token)` records a running marker before
+each node and saves each completion. Completed nodes do not rerun. An interrupted or failed
+node retries with a higher `ctx.attempt()` and stable `ctx.idempotency_key()` (`{run}/{node}`):
+side effects are at least once and need external deduplication. Parallel children append their own name to their node key; branch arms share the node key. Set `WorkflowBuilder::version` and change it when behavior changes; changed version,
+input or node structure is refused. Legacy records lack child structure and cannot verify it.
+`store.inspect(&run)` reports status, next node and attempts. Cancellation is persisted when
+observed, and a cancelled run cannot resume implicitly; start a new run id. An OS lock excludes
+concurrent file-store runners (`Busy`); saves use atomic revision checks (`StaleRevision`).
+Custom stores must implement exclusive `claim` and atomic revision-checked saves. The ordinary
+`run` does not persist and its durable context metadata is `None`.
 
 ## Agent steps
 
@@ -81,9 +84,9 @@ cancelled runs fail or cancel the step.
   non-completed node stops the run; earlier outcomes stay.
 - Observer events: `StepStarted`, `Agent(AgentEvent)`, `StepFinished(StepStatus)`, each tagged
   with workflow and step name.
-- The token is cooperative; the workflow refuses to start a step once it has fired (rechecked after
+- In ordinary runs the token is cooperative; the workflow refuses to start a step once it has fired (rechecked after
   `StepStarted`); a value a step returns stays `Completed`. Agent steps race the token, so a hung
-  hook cannot block cancellation.
+  hook cannot block cancellation. Resumable runs race cancellation against every node and drop it.
 - Step panics become `Failed(Panicked)`; observer panics are ignored; observers must not block.
 
 ## Rules

@@ -112,35 +112,44 @@ arm's name; the arm runs with the same input and its output is the branch's outp
 
 ## Resumable runs
 
-`Workflow::run_resumable(&run_id, &store, input, cancel)` runs the workflow and saves a
-checkpoint after each node completes. Run it again with the same `RunId` after a failure or a
-cancel, and it picks up where it stopped:
+`Workflow::run_resumable(&run_id, &store, input, cancel)` writes a checkpoint before each
+node starts and after it completes. Pass the same run id, workflow version and input to resume
+a failed or interrupted run. Set `.version("1")` on the builder and change it when a step's
+behavior changes; the default version is the empty string for existing workflows.
 
 ```rust
-let store = FileCheckpointStore::new("checkpoints");          // one JSON file per run
-let run = RunId::new("order-1001")?;                          // letters, digits, - _ .
-let outcome = workflow
-    .run_resumable(&run, &store, order.clone(), CancellationToken::new())
-    .await?;                                                  // CheckpointError, not Result in the outcome
+let store = FileCheckpointStore::new("checkpoints");
+let run = RunId::new("order-1001")?;
+let outcome = workflow.run_resumable(&run, &store, order, CancellationToken::new()).await?;
+let inspection = store.inspect(&run).await?; // import CheckpointStore
 ```
 
-- **What is saved.** The workflow name, the input, every node name in order, and each completed
-  node with its output. A checkpoint is written before the run starts and after every completed
-  node.
-- **Resume.** Completed nodes are not run again. They appear in the outcome as `Completed` with
-  the stored value, and the first unfinished node receives the last stored value. A node that
-  failed or was cancelled is not recorded, so resuming a failed run runs that node again.
-- **Refusing a mismatch.** A checkpoint for another workflow, another input, or a node list
-  that differs anywhere (including a node that has not run yet) is a `CheckpointError::Mismatch`.
-  The run is not restarted silently.
-- **Delivery is at least once.** A node that was running when the process stopped runs again on
-  resume, so a step with side effects (charging a card, sending an email) must be idempotent or
-  use its own key. A parallel group is one unit: a crash inside it reruns the whole group.
-- **Stores.** `FileCheckpointStore` writes `<run>.json` through a temporary file, syncs it, and
-  renames it over the old one (on Unix the directory is synced too). A run id has one writer at a
-  time. Implement `CheckpointStore` (`load`, `save`) to keep checkpoints in a database; `save`
-  must be atomic.
-- `run` (without a store) is unchanged: nothing is saved.
+A completed node is never rerun. A node recorded as running when the process stopped is retried,
+so its side effects are at least once, not exactly once. Within a resumable step,
+`ctx.run_id()`, `ctx.attempt()` and `ctx.idempotency_key()` return `Some`; the key is
+`{run}/{node}` and stays the same across attempts. Parallel children append their own name to the enclosing node key; branch arms share the
+node key. All share the enclosing node attempt. In key components, `%` and `/` are escaped
+as `%25` and `%2F` so distinct names remain distinct. Apply deduplication at the external service; the key
+alone does not prevent duplicate effects. Ordinary runs return `None` for these fields.
+
+The inspection reports `Ready`, `Running`, `Failed`, `Completed` or `Cancelled`, the next node and attempt
+counts. A cancellation observed by the runner is saved and later resume returns
+`CheckpointError::Cancelled`; use a new run id to start again. In-flight futures are dropped on
+cancellation and their external effects may already have occurred. A process killed before it
+records cancellation cannot persist that intent.
+
+The file store holds an OS advisory lock for the run, including across processes; another runner
+gets `Busy`. It checks revisions under a separate write lock, writes a temporary file, syncs and
+renames it, and syncs the directory on Unix. Filesystems must support advisory locking. If directory sync fails after the rename, `Durability` reports an indeterminate durability
+outcome; reload before taking further action. A direct
+`save` uses the checkpoint's loaded revision and stale saves return `StaleRevision`; reload after
+saving before another direct save. Corrupt and unsupported records return distinct errors.
+A changed workflow name, version, input, node list or recorded structure returns `Mismatch`.
+Older checkpoints load with missing metadata defaulted; their original child structure was not
+recorded and therefore cannot be checked. Legacy records have an empty workflow version;
+resume them without `.version(...)`; start a new run id when adopting an explicit version.
+Custom stores must implement atomic revision checks and
+exclusive `claim`; the default claim refuses execution. The ordinary `run` path does not persist.
 
 ## Agent steps
 
@@ -181,8 +190,8 @@ when a hook never returns. Precedence:
 
 - Before a step starts (checked before the step and again after the `StepStarted` event, so
   an observer may cancel) the step is `Cancelled` and does not run.
-- While a step runs, stopping is cooperative. A function step that ignores the token and
-  returns a value is `Completed` with that value; the next node is then `Cancelled`.
+- In an ordinary run, stopping is cooperative. A function step that ignores the token and
+  returns a value is `Completed`; a resumable run races cancellation and drops the node future.
 - In a parallel group, a child's error that arrives after the run was cancelled is not a
   failure: the group is `Cancelled`.
 - A step that returns `StepError::Cancelled` is `Cancelled`.

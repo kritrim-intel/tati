@@ -61,6 +61,7 @@ pub struct StepContext {
     step: String,
     cancel: CancellationToken,
     observer: Option<Observer>,
+    durable: Option<(super::RunId, u64, String)>,
 }
 
 impl std::fmt::Debug for StepContext {
@@ -84,7 +85,26 @@ impl StepContext {
             step: step.to_owned(),
             cancel,
             observer,
+            durable: None,
         }
+    }
+
+    pub(crate) fn with_durable(mut self, durable: Option<(super::RunId, u64, String)>) -> Self {
+        self.durable = durable;
+        self
+    }
+
+    /// Durable run identity, if this is a resumable run.
+    pub fn run_id(&self) -> Option<&super::RunId> {
+        self.durable.as_ref().map(|d| &d.0)
+    }
+    /// Current node attempt, starting at one.
+    pub fn attempt(&self) -> Option<u64> {
+        self.durable.as_ref().map(|d| d.1)
+    }
+    /// Stable key shared by attempts of the same node.
+    pub fn idempotency_key(&self) -> Option<&str> {
+        self.durable.as_ref().map(|d| d.2.as_str())
     }
 
     pub(crate) fn emit(&self, kind: WorkflowEventKind) {
