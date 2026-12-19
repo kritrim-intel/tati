@@ -1,11 +1,12 @@
 # Your first agent
 
-Tati weaves a model, tools and an agent loop. This page gets one agent running in a few
-minutes, with no server and then with a local model.
+TaTi (তাঁতি, Bengali for “weaver”) gives you a lightweight, local-first Rust foundation for
+building your own agent harness with local LLMs. This guide starts with an agent
+that needs no server, then connects it to a local model.
 
 ## Add tati
 
-Tati is not on crates.io yet. Depend on it from the repository, or from a checkout:
+Add TaTi from crates.io with `cargo add tati`. To develop against a checkout, use a Git or path dependency:
 
 ```toml
 [dependencies]
@@ -71,7 +72,7 @@ let model = Arc::new(OpenAiCompatClient::ollama("qwen3.5:4b").build()?);
 ```
 
 `OpenAiCompatClient::llama_server("name")` is the llama-server equivalent, and `.base_url(..)`
-points at another address. Tati targets small local models (Qwen3.5 4B and 9B) and supports
+points at another address. TaTi targets small local models (Qwen3.5 4B and 9B) and supports
 configurable context windows; see [Small-model readiness](../6-quality/02-small-model-readiness.md).
 
 ## Where next
