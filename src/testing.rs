@@ -177,6 +177,7 @@ impl MockModel {
             });
         let response = ChatResponse {
             message: Message::Assistant {
+                opaque_reasoning: None,
                 content: reply.content,
                 reasoning: reply.reasoning,
                 tool_calls: reply.tool_calls,

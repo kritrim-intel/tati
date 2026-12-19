@@ -39,12 +39,12 @@ A new `AnthropicClient` implementing `ChatModel`, with its own wire module. Not 
 their signature (or redacted data) in tool-use turns. Strands keeps this as opaque provider
 data tagged with provider and model, and replays it only to the model that produced it.
 
-Tati needs the same before an Anthropic client:
+Tati has the following foundation for an Anthropic client:
 
-- An optional opaque field on the assistant message (provider, model, JSON data).
-- A stream event or block delta that carries it into `StreamAccumulator`.
-- Session snapshots must keep it (additive, with a serde default).
-- Context trimming must be checked: editing history before a thinking block can invalidate it.
+- An optional opaque field on the assistant message (provider, model, JSON data), with exact origin matching.
+- A stream event that carries it into `StreamAccumulator`.
+- Session snapshots retain the additive, serde-defaulted field.
+- Context trimming still needs provider-specific validation: editing history before a thinking block can invalidate it.
 
 Adding the field changes a public enum variant, so decide before the first public release
 (M4.5).

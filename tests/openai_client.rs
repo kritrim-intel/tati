@@ -426,6 +426,7 @@ async fn a_choice_no_offered_tool_can_satisfy_is_refused() {
 /// One finished exchange, then a new task part way through its tool loop.
 fn thinking_history() -> ChatRequest {
     let turn = |reasoning: &str, id: &str| Message::Assistant {
+        opaque_reasoning: None,
         content: String::new(),
         reasoning: Some(reasoning.into()),
         tool_calls: vec![ToolCall::new(id, "add", json!({}))],
@@ -1317,4 +1318,190 @@ async fn ollama_refuses_top_k_and_min_p_before_any_request() {
         assert!(matches!(err, ModelError::InvalidRequest(_)), "{err:?}");
         assert!(stub.requests().is_empty());
     }
+}
+
+#[derive(Debug)]
+struct OpaqueTestDialect;
+impl Dialect for OpaqueTestDialect {
+    fn read_opaque_reasoning(&self, message: &serde_json::Value) -> Option<serde_json::Value> {
+        message.get("opaque").cloned()
+    }
+
+    fn provider_id(&self) -> Option<&str> {
+        Some("test-provider")
+    }
+    fn opaque_reasoning(
+        &self,
+        data: &serde_json::Value,
+        message: &mut serde_json::Map<String, serde_json::Value>,
+    ) {
+        message.insert("opaque".into(), data.clone());
+    }
+}
+
+#[tokio::test]
+async fn opaque_reasoning_is_sent_only_to_matching_origin() {
+    use tati::message::OpaqueReasoning;
+    let stub =
+        StubServer::start(vec![StubReply::json(completion("m", "ok", "stop", (1, 1)))]).await;
+    let client = OpenAiCompatClient::builder(&stub.base_url(), "test-model")
+        .dialect(OpaqueTestDialect)
+        .build()
+        .unwrap();
+    let make = |provider: &str, model: &str| {
+        let mut message = Message::assistant("prior");
+        if let Message::Assistant {
+            opaque_reasoning, ..
+        } = &mut message
+        {
+            *opaque_reasoning = Some(Box::new(OpaqueReasoning {
+                provider: provider.into(),
+                model: model.into(),
+                data: json!({"signature":"secret"}),
+            }));
+        }
+        message
+    };
+    let mut rewritten = make("test-provider", "test-model");
+    if let Message::Assistant { reasoning, .. } = &mut rewritten {
+        *reasoning = Some("text excluded by this dialect".into());
+    }
+    let request = ChatRequest::new(vec![
+        Message::user("hi"),
+        make("test-provider", "test-model"),
+        make("other", "test-model"),
+        make("test-provider", "other"),
+        rewritten,
+    ]);
+    let projection = client.wire_request(&request).unwrap();
+    assert!(matches!(
+        projection.messages[1],
+        Message::Assistant {
+            opaque_reasoning: Some(_),
+            ..
+        }
+    ));
+    assert!(matches!(
+        projection.messages[2],
+        Message::Assistant {
+            opaque_reasoning: None,
+            ..
+        }
+    ));
+    assert!(matches!(
+        projection.messages[3],
+        Message::Assistant {
+            opaque_reasoning: None,
+            ..
+        }
+    ));
+    assert!(matches!(
+        projection.messages[4],
+        Message::Assistant {
+            opaque_reasoning: None,
+            ..
+        }
+    ));
+    client.chat(request).await.unwrap();
+    let requests = stub.requests();
+    let body = &requests[0].body;
+    assert_eq!(body["messages"][1]["opaque"], json!({"signature":"secret"}));
+    assert!(body["messages"][2].get("opaque").is_none());
+    assert!(body["messages"][3].get("opaque").is_none());
+    assert!(body["messages"][4].get("opaque").is_none());
+}
+
+#[tokio::test]
+async fn opaque_reasoning_is_captured_from_response() {
+    let mut body = completion("served-alias", "ok", "stop", (1, 1));
+    body["choices"][0]["message"]["opaque"] = json!({"signature":"opaque"});
+    let stub = StubServer::start(vec![StubReply::json(body)]).await;
+    let client = OpenAiCompatClient::builder(&stub.base_url(), "test-model")
+        .dialect(OpaqueTestDialect)
+        .build()
+        .unwrap();
+    let response = client.chat(ask("hi")).await.unwrap();
+    assert!(
+        matches!(response.message, Message::Assistant { opaque_reasoning: Some(ref r), .. } if r.provider == "test-provider" && r.model == "test-model" && r.data == json!({"signature":"opaque"}))
+    );
+}
+
+#[tokio::test]
+async fn opaque_reasoning_is_captured_from_stream() {
+    let stub = StubServer::start(vec![StubReply::sse(vec![
+        chunk("served-alias", json!({"content":"ok"}), None),
+        chunk(
+            "served-alias",
+            json!({"opaque":{"signature":"opaque"}}),
+            Some("stop"),
+        ),
+    ])])
+    .await;
+    let client = OpenAiCompatClient::builder(&stub.base_url(), "test-model")
+        .dialect(OpaqueTestDialect)
+        .build()
+        .unwrap();
+    let events = collect(client.chat_stream(ask("hi")).await.unwrap()).await;
+    let opaque = events
+        .iter()
+        .position(|event| matches!(event, Ok(StreamEvent::OpaqueReasoning(_))))
+        .unwrap();
+    let stop = events
+        .iter()
+        .position(|event| matches!(event, Ok(StreamEvent::MessageStop { .. })))
+        .unwrap();
+    assert!(opaque < stop);
+    let mut acc = StreamAccumulator::new();
+    for event in events {
+        acc.push(&event.unwrap());
+    }
+    let response = acc.finish().unwrap();
+    assert!(
+        matches!(response.message, Message::Assistant { opaque_reasoning: Some(ref r), .. } if r.provider == "test-provider" && r.model == "test-model" && r.data == json!({"signature":"opaque"}))
+    );
+}
+
+#[tokio::test]
+async fn opaque_reasoning_is_dropped_when_truncated_calls_are_discarded() {
+    let mut body = truncated_completion("length");
+    body["choices"][0]["message"]["opaque"] = json!({"signature":"opaque"});
+    let stub = StubServer::start(vec![StubReply::json(body)]).await;
+    let client = OpenAiCompatClient::builder(&stub.base_url(), "test-model")
+        .dialect(OpaqueTestDialect)
+        .build()
+        .unwrap();
+    let response = client.chat(ask("hi")).await.unwrap();
+    assert!(matches!(
+        response.message,
+        Message::Assistant {
+            opaque_reasoning: None,
+            ..
+        }
+    ));
+}
+
+#[tokio::test]
+async fn raw_stream_rejects_duplicate_opaque_payloads() {
+    let mut first = chunk("m", json!({"opaque":{"signature":"one"}}), None);
+    first["usage"] = json!({"prompt_tokens": 3, "completion_tokens": 4});
+    let stub = StubServer::start(vec![StubReply::sse(vec![
+        first,
+        chunk("m", json!({"opaque":{"signature":"two"}}), Some("stop")),
+    ])])
+    .await;
+    let client = OpenAiCompatClient::builder(&stub.base_url(), "test-model")
+        .dialect(OpaqueTestDialect)
+        .build()
+        .unwrap();
+    let events = collect(client.chat_stream(ask("hi")).await.unwrap()).await;
+    assert!(
+        matches!(events.last(), Some(Err(ModelError::Decode(message)))
+        if message.contains("multiple opaque reasoning payloads"))
+    );
+    assert!(events.iter().any(|event| matches!(event, Ok(StreamEvent::Usage(usage)) if usage.input_tokens == 3 && usage.output_tokens == 4)));
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, Ok(StreamEvent::MessageStop { .. })))
+    );
 }

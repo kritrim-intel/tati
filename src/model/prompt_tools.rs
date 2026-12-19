@@ -80,7 +80,13 @@ pub(super) fn project(request: &ChatRequest) -> Result<ChatRequest, ModelError> 
                 content,
                 tool_calls,
                 ..
-            } => Message::assistant(render_assistant(content, tool_calls, envelope)),
+            } => Message::Assistant {
+                content: render_assistant(content, tool_calls, envelope),
+                reasoning: None,
+                opaque_reasoning: None,
+                tool_calls: Vec::new(),
+                usage: None,
+            },
             other => other.clone(),
         });
     }
@@ -187,6 +193,7 @@ pub(super) fn decode(response: ChatResponse) -> Result<ChatResponse, ModelError>
     };
     Ok(ChatResponse {
         message: Message::Assistant {
+            opaque_reasoning: None,
             content,
             reasoning,
             tool_calls,
@@ -297,6 +304,30 @@ mod tests {
     fn answer_envelope_becomes_text() {
         let (text, calls) = decode_text(r#"{"answer":"hi"}"#, false).unwrap();
         assert_eq!((text.as_str(), calls.len()), ("hi", 0));
+    }
+
+    #[test]
+    fn decoding_an_envelope_drops_opaque_reasoning() {
+        let mut message = Message::assistant(r#"{"answer":"hi"}"#);
+        if let Message::Assistant {
+            opaque_reasoning, ..
+        } = &mut message
+        {
+            *opaque_reasoning = Some(Box::new(crate::message::OpaqueReasoning {
+                provider: "test".into(),
+                model: "model".into(),
+                data: json!({"signature": "draft"}),
+            }));
+        }
+        let decoded = decode(ChatResponse {
+            message,
+            model: "model".into(),
+            usage: Default::default(),
+            finish_reason: FinishReason::EndTurn,
+            timing: None,
+        })
+        .unwrap();
+        assert_eq!(decoded.message, Message::assistant("hi"));
     }
 
     #[test]

@@ -51,6 +51,7 @@ fn earlier() -> Context {
         Message::system("a stored system message"),
         Message::user("my name is Mira"),
         Message::Assistant {
+            opaque_reasoning: None,
             content: String::new(),
             reasoning: Some("private thought".into()),
             tool_calls: vec![ToolCall::new("old", "noop", json!({}))],
@@ -357,6 +358,7 @@ async fn recent_counts_only_what_a_child_can_receive() {
     let context = Context::with_messages(vec![
         Message::user("older"),
         Message::Assistant {
+            opaque_reasoning: None,
             content: String::new(),
             reasoning: Some("only thought".into()),
             tool_calls: Vec::new(),

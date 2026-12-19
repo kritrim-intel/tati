@@ -72,6 +72,24 @@ impl AddAssign for Usage {
     }
 }
 
+/// Provider-specific reasoning that must only be replayed to its originating model.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OpaqueReasoning {
+    /// Stable provider identifier.
+    pub provider: String,
+    /// Originating model identifier.
+    pub model: String,
+    /// Provider-owned JSON payload.
+    pub data: Value,
+}
+
+impl OpaqueReasoning {
+    /// Return the payload only when both provider and model match exactly.
+    pub fn for_origin(&self, provider: &str, model: &str) -> Option<&Value> {
+        (self.provider == provider && self.model == model).then_some(&self.data)
+    }
+}
+
 /// A single message in a conversation.
 ///
 /// Serialized with a lowercase `role` tag.
@@ -95,6 +113,9 @@ pub enum Message {
         /// Thinking text from reasoning models, kept apart from the answer.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reasoning: Option<String>,
+        /// Opaque provider-specific reasoning, scoped to its origin.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        opaque_reasoning: Option<Box<OpaqueReasoning>>,
         /// Tools the model asked to run.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         tool_calls: Vec<ToolCall>,
@@ -137,6 +158,7 @@ impl Message {
     /// A plain assistant reply with no tool calls, reasoning or usage.
     pub fn assistant(content: impl Into<String>) -> Self {
         Message::Assistant {
+            opaque_reasoning: None,
             content: content.into(),
             reasoning: None,
             tool_calls: Vec::new(),
@@ -147,6 +169,7 @@ impl Message {
     /// An assistant reply that requests tool calls.
     pub fn assistant_with_tools(content: impl Into<String>, tool_calls: Vec<ToolCall>) -> Self {
         Message::Assistant {
+            opaque_reasoning: None,
             content: content.into(),
             reasoning: None,
             tool_calls,
@@ -260,6 +283,7 @@ mod tests {
     #[test]
     fn assistant_with_everything_round_trips() {
         let msg = Message::Assistant {
+            opaque_reasoning: None,
             content: "calling".into(),
             reasoning: Some("think".into()),
             tool_calls: vec![ToolCall::new("c1", "add", json!({"a": 1, "b": 2}))],

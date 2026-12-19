@@ -14,7 +14,7 @@ Run the companion program with `cargo run --example core_types`
 | --- | --- |
 | `System` | `content` |
 | `User` | `content` |
-| `Assistant` | `content`, `reasoning: Option<String>`, `tool_calls: Vec<ToolCall>`, `usage: Option<Usage>` |
+| `Assistant` | `content`, `reasoning: Option<String>`, `opaque_reasoning: Option<Box<OpaqueReasoning>>`, `tool_calls: Vec<ToolCall>`, `usage: Option<Usage>` |
 | `Tool` | `call_id`, `tool_name`, `content`, `is_error` |
 
 An assistant message that only requests tools has empty `content`. `reasoning` holds the
@@ -123,3 +123,5 @@ Three helpers make this easy to implement and consume:
 `message` sits under every layer; `model` depends only on `message` and `error`. The next
 parts build on these types: the OpenAI-compatible client implements `ChatModel`, the tool
 module produces `Message::Tool` results, and the agent loop drives a `ChatModel`.
+
+Provider integrators can retain opaque reasoning as `OpaqueReasoning { provider, model, data }`. Its `for_origin` method returns data only when both identifiers match. The optional field defaults to absent when reading older messages.

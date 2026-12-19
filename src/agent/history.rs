@@ -128,6 +128,7 @@ fn clean(messages: Vec<Message>) -> Vec<Message> {
                     continue;
                 }
                 out.push(Message::Assistant {
+                    opaque_reasoning: None,
                     content,
                     reasoning: None,
                     tool_calls,

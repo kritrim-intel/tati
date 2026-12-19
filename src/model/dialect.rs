@@ -19,6 +19,20 @@ use crate::error::ModelError;
 /// A provider whose wire format is not OpenAI-compatible is not a dialect: it implements
 /// [`ChatModel`](super::ChatModel) in its own client.
 pub trait Dialect: fmt::Debug + Send + Sync {
+    /// Stable provider identifier for origin-scoped opaque reasoning, if supported.
+    fn provider_id(&self) -> Option<&str> {
+        None
+    }
+
+    /// Read a complete opaque payload from a response message or stream delta, if present.
+    /// A stream delta must contain the complete payload, not a fragment.
+    fn read_opaque_reasoning(&self, _message: &Value) -> Option<Value> {
+        None
+    }
+
+    /// Write an origin-matched opaque payload to an assistant wire message.
+    fn opaque_reasoning(&self, _data: &Value, _message: &mut Map<String, Value>) {}
+
     /// Write every set option except `thinking` into `body`. The default is
     /// [`standard_sampling`]; call it first to rename or refuse single fields.
     fn sampling(

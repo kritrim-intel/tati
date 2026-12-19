@@ -10,7 +10,7 @@ use tokio::sync::mpsc;
 
 use super::types::{ChatResponse, FinishReason, Timing};
 use crate::error::ModelError;
-use crate::message::{Message, ToolCall, Usage, call_note, reply_text};
+use crate::message::{Message, OpaqueReasoning, ToolCall, Usage, call_note, reply_text};
 
 /// A boxed stream of model events, as returned by `ChatModel::chat_stream`.
 pub type ChatStream = Pin<Box<dyn Stream<Item = Result<StreamEvent, ModelError>> + Send>>;
@@ -48,7 +48,7 @@ pub enum BlockDelta {
 
 /// One event of a streamed model reply. Events arrive in order: `MessageStart`, then for
 /// each block `ContentStart`, any number of `ContentDelta`, `ContentStop`; `Usage` may
-/// appear anywhere, as may `Timing`; `MessageStop` ends the reply.
+/// appear anywhere, as may `Timing` and `OpaqueReasoning`; `MessageStop` ends the reply.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 #[non_exhaustive]
@@ -77,6 +77,8 @@ pub enum StreamEvent {
         /// Block index within the reply.
         index: usize,
     },
+    /// Complete provider-specific reasoning for this reply.
+    OpaqueReasoning(OpaqueReasoning),
     /// Usage metadata, usually sent once near the end.
     Usage(Usage),
     /// One or more token counts were not reported; numeric usage may be incomplete.
@@ -142,6 +144,8 @@ enum Block {
 #[derive(Debug, Default)]
 pub struct StreamAccumulator {
     model: String,
+    opaque_reasoning: Option<OpaqueReasoning>,
+    duplicate_opaque_reasoning: bool,
     blocks: Vec<Option<Block>>,
     usage: Usage,
     usage_seen: bool,
@@ -189,6 +193,13 @@ impl StreamAccumulator {
                 }
             }
             StreamEvent::ContentStop { .. } => {}
+            StreamEvent::OpaqueReasoning(value) => {
+                if self.opaque_reasoning.is_some() {
+                    self.duplicate_opaque_reasoning = true;
+                } else {
+                    self.opaque_reasoning = Some(value.clone());
+                }
+            }
             StreamEvent::Usage(u) => {
                 self.usage_incomplete |= self
                     .usage
@@ -227,6 +238,11 @@ impl StreamAccumulator {
     /// [`FinishReason::MaxTokens`] and any tool call's arguments were cut off, the outcome
     /// stays `MaxTokens` and the response carries no tool calls.
     pub fn finish(self) -> Result<ChatResponse, ModelError> {
+        if self.duplicate_opaque_reasoning {
+            return Err(ModelError::Decode(
+                "multiple opaque reasoning payloads in one stream".into(),
+            ));
+        }
         let finish_reason = self
             .finish_reason
             .ok_or_else(|| ModelError::Decode("stream ended without a message stop".into()))?;
@@ -282,6 +298,11 @@ impl StreamAccumulator {
         }
         Ok(ChatResponse {
             message: Message::Assistant {
+                opaque_reasoning: if cut_off {
+                    None
+                } else {
+                    self.opaque_reasoning.map(Box::new)
+                },
                 content,
                 reasoning: (!reasoning.is_empty()).then_some(reasoning),
                 tool_calls,
@@ -304,10 +325,14 @@ pub fn response_to_events(response: &ChatResponse) -> Vec<StreamEvent> {
     if let Message::Assistant {
         content,
         reasoning,
+        opaque_reasoning,
         tool_calls,
         ..
     } = &response.message
     {
+        if let Some(value) = opaque_reasoning {
+            events.push(StreamEvent::OpaqueReasoning(value.as_ref().clone()));
+        }
         if let Some(r) = reasoning {
             push_block(
                 &mut events,
@@ -436,6 +461,7 @@ mod tests {
     fn accumulator_rebuilds_text_reasoning_tool_call_and_usage() {
         let response = ChatResponse {
             message: Message::Assistant {
+                opaque_reasoning: None,
                 content: "hello".into(),
                 reasoning: Some("hmm".into()),
                 tool_calls: vec![ToolCall::new("c1", "add", json!({"a": 1}))],

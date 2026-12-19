@@ -831,14 +831,23 @@ impl Run {
             };
             self.without_thinking = false;
             let mut message = response.message;
-            if let Message::Assistant { tool_calls, .. } = &mut message {
+            if let Message::Assistant {
+                tool_calls,
+                opaque_reasoning,
+                ..
+            } = &mut message
+            {
+                let original_calls = tool_calls.clone();
                 unique_ids(tool_calls);
                 // From here on every name is the registered one, so hooks, approval,
                 // `stop_at_tools` and the history agree on which tool was meant.
-                for call in tool_calls {
+                for call in tool_calls.iter_mut() {
                     if let Some(name) = self.tools.resolve(&call.name) {
                         name.clone_into(&mut call.name);
                     }
+                }
+                if *tool_calls != original_calls {
+                    *opaque_reasoning = None;
                 }
             }
             self.emit(AgentEvent::ModelResponse {
@@ -873,7 +882,15 @@ impl Run {
                 return Ok(self.cancelled());
             }
             if calls.is_empty() || finalizing {
-                if let Message::Assistant { tool_calls, .. } = &mut message {
+                if let Message::Assistant {
+                    tool_calls,
+                    opaque_reasoning,
+                    ..
+                } = &mut message
+                {
+                    if !tool_calls.is_empty() {
+                        *opaque_reasoning = None;
+                    }
                     // Calls the model made without being offered tools are dropped: the
                     // history must not hold a call that has no result.
                     tool_calls.clear();
@@ -2742,9 +2759,11 @@ fn rejected_reply(mut message: Message, calls: &[ToolCall]) -> Message {
     if let Message::Assistant {
         content,
         tool_calls,
+        opaque_reasoning,
         ..
     } = &mut message
     {
+        *opaque_reasoning = None;
         let notes = calls
             .iter()
             .map(|c| call_note(&c.id, &c.name, &c.arguments.to_string()));

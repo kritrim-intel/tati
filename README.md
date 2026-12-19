@@ -31,6 +31,9 @@ tool schemas and template overhead. Estimates are approximate. See
 [qualification guide](docs/guide/6-quality/03-qualification.md) for the baseline and the
 optional harder multi-step, delegation and long-context screening cases.
 
+Provider integrations can preserve opaque reasoning tagged to its provider and model; replay
+is limited to that origin. See the [model client guide](docs/guide/2-models/02-model-client.md).
+
 ## Status
 
 Crates.io publication status must be verified before release. Implemented so far: core types, the OpenAI-compatible client for Ollama and

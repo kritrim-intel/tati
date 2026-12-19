@@ -865,6 +865,7 @@ fn is_preamble(event: &StreamEvent) -> bool {
     matches!(
         event,
         StreamEvent::MessageStart { .. }
+            | StreamEvent::OpaqueReasoning(_)
             | StreamEvent::Usage(_)
             | StreamEvent::UsageIncomplete
             | StreamEvent::Timing(_)

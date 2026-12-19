@@ -14,7 +14,8 @@ use super::ChatModel;
 use super::capabilities::ModelCapabilities;
 use super::dialect::{Dialect, GenericDialect, LlamaServerDialect, OllamaDialect};
 use super::openai_wire::{
-    ChunkTranslator, SseDecoder, parse_response, parse_server_timing, request_body,
+    ChunkTranslator, SseDecoder, opaque_reasoning_survives_projection, parse_response,
+    parse_server_timing, request_body,
 };
 use super::prompt_tools;
 use super::stream::{
@@ -274,7 +275,7 @@ impl OpenAiCompatClient {
             .map_err(|_| ModelError::Transport("timed out reading the response".into()))?
             .map_err(|e| ModelError::Transport(e.to_string()))?;
         let mut timing = Timing::new(started.elapsed());
-        let mut reply = parse_response(&text, &self.model)?;
+        let mut reply = parse_response(&text, &self.model, self.dialect.as_ref())?;
         timing.server = serde_json::from_str(&text)
             .ok()
             .and_then(|v| parse_server_timing(&v));
@@ -287,7 +288,14 @@ impl OpenAiCompatClient {
         let started = Instant::now();
         let response = self.post(&body).await?;
         let (tx, stream) = ChannelStream::channel(STREAM_BUFFER);
-        tokio::spawn(pump(response, tx, self.timeout, started));
+        tokio::spawn(pump(
+            response,
+            tx,
+            self.timeout,
+            started,
+            self.model.clone(),
+            self.dialect.clone(),
+        ));
         Ok(stream.boxed())
     }
 
@@ -323,7 +331,30 @@ impl OpenAiCompatClient {
 #[async_trait]
 impl ChatModel for OpenAiCompatClient {
     fn wire_request(&self, request: &ChatRequest) -> Result<ChatRequest, ModelError> {
-        self.prepare(request.clone()).map(|(wire, _)| wire)
+        let (mut wire, _) = self.prepare(request.clone())?;
+        let provider = self.dialect.provider_id();
+        for message in &mut wire.messages {
+            let keep_reasoning =
+                opaque_reasoning_survives_projection(message, self.dialect.as_ref());
+            if let crate::message::Message::Assistant {
+                reasoning,
+                opaque_reasoning,
+                ..
+            } = message
+            {
+                if !keep_reasoning {
+                    *reasoning = None;
+                    *opaque_reasoning = None;
+                }
+                if opaque_reasoning.as_ref().is_some_and(|opaque| {
+                    provider
+                        .is_none_or(|provider| opaque.for_origin(provider, &self.model).is_none())
+                }) {
+                    *opaque_reasoning = None;
+                }
+            }
+        }
+        Ok(wire)
     }
 
     fn sends_reasoning(&self) -> bool {
@@ -333,7 +364,7 @@ impl ChatModel for OpenAiCompatClient {
         }
         let mut probe = serde_json::Map::new();
         self.dialect.reasoning("probe", &mut probe);
-        !probe.is_empty()
+        !probe.is_empty() || self.dialect.provider_id().is_some()
     }
 
     async fn chat(&self, request: ChatRequest) -> Result<ChatResponse, ModelError> {
@@ -429,7 +460,14 @@ async fn emit(tx: &EventSender, events: Vec<StreamEvent>) -> bool {
 
 /// Read the SSE body and feed translated events into the channel until the stream ends,
 /// fails, stalls past `idle`, or the consumer drops it.
-async fn pump(mut response: reqwest::Response, tx: EventSender, idle: Duration, started: Instant) {
+async fn pump(
+    mut response: reqwest::Response,
+    tx: EventSender,
+    idle: Duration,
+    started: Instant,
+    model: String,
+    dialect: Arc<dyn Dialect>,
+) {
     let mut first_token = None;
     let mut decoder = SseDecoder::default();
     let mut translator = ChunkTranslator::default();
@@ -460,7 +498,7 @@ async fn pump(mut response: reqwest::Response, tx: EventSender, idle: Duration, 
                 done = true;
                 break;
             }
-            match translator.push(&payload) {
+            match translator.push_with_dialect(&payload, &model, dialect.as_ref()) {
                 Ok(events) => {
                     if first_token.is_none() && events.iter().any(is_output) {
                         first_token = Some(started.elapsed());
@@ -470,7 +508,9 @@ async fn pump(mut response: reqwest::Response, tx: EventSender, idle: Duration, 
                     }
                 }
                 Err(e) => {
-                    let _ = tx.send(Err(e)).await;
+                    if emit(&tx, translator.take_usage_events()).await {
+                        let _ = tx.send(Err(e)).await;
+                    }
                     return;
                 }
             }
@@ -480,7 +520,7 @@ async fn pump(mut response: reqwest::Response, tx: EventSender, idle: Duration, 
         && let Some(payload) = decoder.finish()
         && payload != "[DONE]"
     {
-        match translator.push(&payload) {
+        match translator.push_with_dialect(&payload, &model, dialect.as_ref()) {
             Ok(events) => {
                 if first_token.is_none() && events.iter().any(is_output) {
                     first_token = Some(started.elapsed());
@@ -490,7 +530,9 @@ async fn pump(mut response: reqwest::Response, tx: EventSender, idle: Duration, 
                 }
             }
             Err(e) => {
-                let _ = tx.send(Err(e)).await;
+                if emit(&tx, translator.take_usage_events()).await {
+                    let _ = tx.send(Err(e)).await;
+                }
                 return;
             }
         }

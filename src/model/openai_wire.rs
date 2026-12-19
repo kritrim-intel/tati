@@ -13,8 +13,8 @@ use super::types::ServerTiming;
 use super::types::{ChatRequest, ChatResponse, FinishReason, ResponseFormat, ToolChoice};
 use crate::error::ModelError;
 use crate::message::{
-    ContentBlock, ImageSource, Message, ToolCall, Usage, call_note, current_turn_start, reply_text,
-    result_text,
+    ContentBlock, ImageSource, Message, OpaqueReasoning, ToolCall, Usage, call_note,
+    current_turn_start, reply_text, result_text,
 };
 
 /// Wire keys owned by typed fields (set or not), which `extra` may never use.
@@ -46,7 +46,7 @@ pub(super) fn request_body(
     if include_usage {
         body.insert("stream_options".into(), json!({"include_usage": true}));
     }
-    let messages = messages_to_wire(&request.messages, dialect)?;
+    let messages = messages_to_wire(&request.messages, model, dialect)?;
     body.insert("messages".into(), messages);
     if !request.tools.is_empty() {
         let tools = request.tools.iter().map(|t| {
@@ -110,9 +110,29 @@ fn forced_choice(request: &ChatRequest) -> Result<Option<&ToolChoice>, ModelErro
     )))
 }
 
+pub(super) fn opaque_reasoning_survives_projection(
+    message: &Message,
+    dialect: &dyn Dialect,
+) -> bool {
+    let Message::Assistant {
+        reasoning: Some(reasoning),
+        ..
+    } = message
+    else {
+        return true;
+    };
+    let mut fields = Map::new();
+    dialect.reasoning(reasoning, &mut fields);
+    !fields.is_empty()
+}
+
 /// The `messages` array. A `tool` message holds only text, so the images of a batch of
 /// results follow it in one user message, after the last `tool` message of the batch.
-fn messages_to_wire(messages: &[Message], dialect: &dyn Dialect) -> Result<Value, ModelError> {
+fn messages_to_wire(
+    messages: &[Message],
+    model: &str,
+    dialect: &dyn Dialect,
+) -> Result<Value, ModelError> {
     let mut wire = Vec::with_capacity(messages.len());
     let mut images = Vec::new();
     let current = current_turn_start(messages);
@@ -129,6 +149,18 @@ fn messages_to_wire(messages: &[Message], dialect: &dyn Dialect) -> Result<Value
             && let Some(out) = out.as_object_mut()
         {
             dialect.reasoning(reasoning, out);
+        }
+        if i >= current
+            && let Message::Assistant {
+                opaque_reasoning: Some(opaque),
+                ..
+            } = message
+            && opaque_reasoning_survives_projection(message, dialect)
+            && let Some(provider) = dialect.provider_id()
+            && let Some(data) = opaque.for_origin(provider, model)
+            && let Some(out) = out.as_object_mut()
+        {
+            dialect.opaque_reasoning(data, out);
         }
         wire.push(out);
     }
@@ -290,6 +322,7 @@ fn reasoning_of(obj: &Value) -> Option<&str> {
 pub(super) fn parse_response(
     body: &str,
     requested_model: &str,
+    dialect: &dyn Dialect,
 ) -> Result<ChatResponse, ModelError> {
     let v: Value = serde_json::from_str(body)
         .map_err(|e| ModelError::Decode(format!("response is not JSON: {e}")))?;
@@ -367,6 +400,19 @@ pub(super) fn parse_response(
     );
     Ok(ChatResponse {
         message: Message::Assistant {
+            opaque_reasoning: (!cut_off)
+                .then(|| {
+                    dialect.provider_id().and_then(|provider| {
+                        dialect.read_opaque_reasoning(message).map(|data| {
+                            Box::new(OpaqueReasoning {
+                                provider: provider.to_owned(),
+                                model: requested_model.to_owned(),
+                                data,
+                            })
+                        })
+                    })
+                })
+                .flatten(),
             content: message
                 .get("content")
                 .and_then(Value::as_str)
@@ -447,9 +493,45 @@ pub(super) struct ChunkTranslator {
     usage_incomplete: bool,
     server_timing: Option<ServerTiming>,
     has_tool_calls: bool,
+    has_opaque_reasoning: bool,
 }
 
 impl ChunkTranslator {
+    /// Translate a chunk and retain complete opaque data provided by the dialect.
+    pub(super) fn push_with_dialect(
+        &mut self,
+        payload: &str,
+        model: &str,
+        dialect: &dyn Dialect,
+    ) -> Result<Vec<StreamEvent>, ModelError> {
+        let mut events = self.push(payload)?;
+        let Some(provider) = dialect.provider_id() else {
+            return Ok(events);
+        };
+        let value: Value = serde_json::from_str(payload)
+            .map_err(|e| ModelError::Decode(format!("bad stream chunk: {e}")))?;
+        if let Some(delta) = value
+            .get("choices")
+            .and_then(Value::as_array)
+            .and_then(|v| v.first())
+            .and_then(|v| v.get("delta"))
+            && let Some(data) = dialect.read_opaque_reasoning(delta)
+        {
+            if self.has_opaque_reasoning {
+                return Err(ModelError::Decode(
+                    "stream contained multiple opaque reasoning payloads".into(),
+                ));
+            }
+            self.has_opaque_reasoning = true;
+            events.push(StreamEvent::OpaqueReasoning(OpaqueReasoning {
+                provider: provider.to_owned(),
+                model: model.to_owned(),
+                data,
+            }));
+        }
+        Ok(events)
+    }
+
     /// Translate one `data:` payload (not `[DONE]`).
     pub(super) fn push(&mut self, payload: &str) -> Result<Vec<StreamEvent>, ModelError> {
         let v: Value = serde_json::from_str(payload)
@@ -519,6 +601,17 @@ impl ChunkTranslator {
         self.server_timing
     }
 
+    pub(super) fn take_usage_events(&mut self) -> Vec<StreamEvent> {
+        let mut events = Vec::new();
+        if let Some(usage) = self.usage.take() {
+            events.push(StreamEvent::Usage(usage));
+            if self.usage_incomplete {
+                events.push(StreamEvent::UsageIncomplete);
+            }
+        }
+        events
+    }
+
     /// End of stream: close the open block, then usage and the message stop.
     pub(super) fn finish(&mut self) -> Result<Vec<StreamEvent>, ModelError> {
         let reason = self
@@ -527,12 +620,7 @@ impl ChunkTranslator {
             .ok_or_else(|| ModelError::Decode("stream ended without a finish reason".into()))?;
         let mut events = Vec::new();
         self.close_current(&mut events);
-        if let Some(u) = self.usage.take() {
-            events.push(StreamEvent::Usage(u));
-            if self.usage_incomplete {
-                events.push(StreamEvent::UsageIncomplete);
-            }
-        }
+        events.extend(self.take_usage_events());
         events.push(StreamEvent::MessageStop {
             finish_reason: finish_reason(Some(&reason), self.has_tool_calls),
         });
@@ -639,7 +727,12 @@ mod usage_presence_tests {
                 "choices": [{"message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
                 "usage": usage_json
             });
-            let response = parse_response(&body.to_string(), "model").unwrap();
+            let response = parse_response(
+                &body.to_string(),
+                "model",
+                &super::super::dialect::GenericDialect,
+            )
+            .unwrap();
             assert_eq!(response.usage.input_tokens, expected_input);
             assert_eq!(response.usage.output_tokens, expected_output);
             let Message::Assistant { usage, .. } = response.message else {

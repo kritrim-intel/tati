@@ -185,3 +185,9 @@ to move the endpoint) and run `cargo test --test openai_client live_`. They asse
 
 Every reply from this client carries `timing`: duration, time to first token when streamed, and
 the server's own figures when it sends them. See [Observability](../6-quality/04-observability.md).
+
+Opaque provider reasoning survives stream accumulation and serialization. A compatible custom dialect opts in with `provider_id`, `read_opaque_reasoning` and `opaque_reasoning`; the client calls the latter only for a matching provider and configured model in the current turn. Capture tags the configured model name, even if a server reports an alias; streamed deltas must carry a single complete payload; a second opaque payload fails the stream. PromptJson rewrites assistant messages and therefore does not replay opaque data. Built-in dialects do not send opaque payloads. Non-compatible provider implementations must perform the same origin check.
+
+When a dialect drops textual reasoning from a projected message, opaque data attached
+to that message is also dropped. Context budgets without an exact wire projection may
+count reasoning the dialect later omits.

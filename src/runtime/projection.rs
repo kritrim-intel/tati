@@ -155,8 +155,15 @@ pub(crate) fn history_tokens(
         .map(|i| {
             let reasoning = match &messages[i] {
                 Message::Assistant {
-                    reasoning: Some(r), ..
-                } if i >= current => estimator.count(r),
+                    reasoning,
+                    opaque_reasoning,
+                    ..
+                } if i >= current => {
+                    reasoning.as_ref().map_or(0, |r| estimator.count(r))
+                        + opaque_reasoning
+                            .as_ref()
+                            .map_or(0, |r| estimator.count(&r.data.to_string()))
+                }
                 _ => 0,
             };
             message_tokens(estimator, &messages[i]) + reasoning
@@ -541,6 +548,7 @@ mod tests {
     #[test]
     fn only_reasoning_the_server_will_read_counts() {
         let turn = |reasoning: &str| Message::Assistant {
+            opaque_reasoning: None,
             content: "done".into(),
             reasoning: Some(reasoning.into()),
             tool_calls: Vec::new(),

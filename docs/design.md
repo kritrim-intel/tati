@@ -112,7 +112,7 @@ One enum, not a class hierarchy:
 pub enum Message {
     System { content: String },
     User { content: String },
-    Assistant { content: String, reasoning: Option<String>, tool_calls: Vec<ToolCall>, usage: Option<Usage> },
+    Assistant { content: String, reasoning: Option<String>, opaque_reasoning: Option<Box<OpaqueReasoning>>, tool_calls: Vec<ToolCall>, usage: Option<Usage> },
     Tool { call_id: String, tool_name: String, content: String, is_error: bool, blocks: Vec<ContentBlock> },
 }
 
@@ -227,6 +227,12 @@ as in agentbyte and Strands; a request's own set fields override them. Agents ca
 options. The `Dialect` trait on the client spells generation options for OpenAI-compatible
 servers and can be implemented by callers; a provider with another wire format implements
 `ChatModel`.
+
+`OpaqueReasoning` holds provider and model identifiers and provider-owned JSON. It survives
+message serialization and streaming. Compatible dialects explicitly opt in and receive it
+only when both identifiers match the receiving provider and configured model; generic and
+built-in dialects do not send opaque data. PromptJson projection clears it, as do assistant
+message mutations; a stream with multiple opaque payloads fails rather than discarding data. Provider integrators must preserve this check.
 
 The dialect also sends reasoning back, for assistant turns after the latest user message only.
 Without it Qwen3.5 9B repeated tool calls it had already made. Qwen's template drops older

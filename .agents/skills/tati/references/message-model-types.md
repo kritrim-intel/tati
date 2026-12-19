@@ -16,7 +16,7 @@ errors or process streamed model output.
 `tati::message::Message` is an enum with a lowercase `role` serde tag:
 
 - `System { content }`, `User { content }`
-- `Assistant { content, reasoning: Option<String>, tool_calls: Vec<ToolCall>, usage: Option<Usage> }`
+- `Assistant { content, reasoning: Option<String>, opaque_reasoning: Option<Box<OpaqueReasoning>>, tool_calls: Vec<ToolCall>, usage: Option<Usage> }`
 - `Tool { call_id, tool_name, content, is_error }`
 
 Constructors: `Message::system/user/assistant/assistant_with_tools/tool/tool_error`.
@@ -72,3 +72,5 @@ Blocks are `Text`, `Reasoning`, `ToolCall{id, name}`; tool arguments stream as r
 - Hold models as `Arc<dyn ChatModel>` / `Box<dyn ChatModel>`.
 - Put unknown provider options in `ChatRequest::extra`, not in new fields.
 - Never mix framework `FinishReason` values and raw provider strings in one string.
+
+`OpaqueReasoning` stores provider, model and JSON data; `for_origin` returns data only on an exact match. `StreamEvent::OpaqueReasoning` preserves it through accumulation.

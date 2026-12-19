@@ -76,3 +76,8 @@ when unset.
 - One client for every OpenAI-compatible server; never add a per-provider client.
 - Test against the stub server; live tests stay opt-in and assert structure only.
 - Do not leak `reqwest` types into agent code; errors are `ModelError`.
+
+Opaque reasoning is replayed only to a matching provider and configured model. Compatible custom dialects opt in using `provider_id`, `read_opaque_reasoning` and `opaque_reasoning`; custom `ChatModel` implementations must enforce matching themselves.
+
+A dialect that drops textual reasoning also drops the opaque payload attached to that
+message. Budget estimates before wire projection can include omitted reasoning.
