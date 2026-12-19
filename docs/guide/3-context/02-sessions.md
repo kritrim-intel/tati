@@ -194,3 +194,12 @@ cleanup fails; `revisions()` reads without the save lock, so during a concurrent
 return a set that is one save behind. A checkpoint can be emitted for a batch after which the
 run ends because a shared token or turn budget ran out. None of these loses the current
 snapshot.
+
+### Durable run claim foundation
+
+`SessionStore::claim_run` is an ownership primitive for future durable runs. The file store
+holds an advisory operating-system lock for the session until the returned guard is dropped;
+separate runs on the same session therefore conflict. Custom stores default to
+`SessionError::Unsupported`. The claim does not make `Session::run` durable or lock ordinary
+session saves: callers of those APIs still rely on revision checks. Operation journaling and
+recovery are not yet implemented.

@@ -20,5 +20,6 @@ pub use error::SessionError;
 pub use file::FileSessionStore;
 pub use id::SessionId;
 pub use store::{
-    SNAPSHOT_VERSION, SaveStrategy, Session, SessionSnapshot, SessionStore, SessionStream,
+    SNAPSHOT_VERSION, SaveStrategy, Session, SessionRunClaim, SessionSnapshot, SessionStore,
+    SessionStream,
 };

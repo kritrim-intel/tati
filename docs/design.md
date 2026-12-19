@@ -920,3 +920,8 @@ Token-limit evaluation checks use the run's reported input, output or total usag
 stream records incomplete token metadata explicitly, and run usage sinks propagate
 incompleteness through delegated agents. Retries or failed calls with uncertain usage
 are conservatively incomplete. Old trajectories lack this evidence and fail the check.
+
+The session store exposes an exclusive `claim_run` primitive for future durable agent runs.
+File-backed claims exclude other claims on the same session across processes and release on
+process exit. Ordinary session saves do not acquire this lock; durable run journaling and
+continuation are not implemented by the claim alone. Custom stores fail closed by default.

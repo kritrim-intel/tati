@@ -10,7 +10,9 @@ use serde_json::{Map, Value};
 use tokio::io::AsyncWriteExt;
 
 use super::groups;
-use super::{SNAPSHOT_VERSION, SessionError, SessionId, SessionSnapshot, SessionStore};
+use super::{
+    SNAPSHOT_VERSION, SessionError, SessionId, SessionRunClaim, SessionSnapshot, SessionStore,
+};
 use crate::message::{Message, Usage};
 use crate::runtime::{Context, Pause, Summary};
 
@@ -445,8 +447,56 @@ impl Inner {
     }
 }
 
+struct FileRunClaim(std::fs::File);
+
+impl SessionRunClaim for FileRunClaim {}
+
+impl Drop for FileRunClaim {
+    fn drop(&mut self) {
+        // Unlock explicitly: an in-progress child spawn can briefly inherit the descriptor.
+        let _ = self.0.unlock();
+    }
+}
+
 #[async_trait]
 impl SessionStore for FileSessionStore {
+    async fn claim_run(
+        &self,
+        session: &SessionId,
+        _run: &SessionId,
+    ) -> Result<Box<dyn SessionRunClaim>, SessionError> {
+        // Split the escaped name so even the longest valid id fits component limits.
+        let stem = file_stem(session);
+        let mut dir = self.inner.dir.join(".run-claims");
+        for chunk in stem.as_bytes().chunks(120) {
+            // file_stem contains ASCII only.
+            let part = std::str::from_utf8(chunk).map_err(|_| SessionError::Refused {
+                id: session.to_string(),
+                reason: "invalid claim path",
+            })?;
+            // Framing avoids special or reserved components and trailing dots on Windows.
+            dir.push(format!("p-{part}-"));
+        }
+        tokio::fs::create_dir_all(&dir)
+            .await
+            .map_err(|e| io(session, "create claim directory", e))?;
+        let file = tokio::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(dir.join("claim.lock"))
+            .await
+            .map_err(|e| io(session, "open claim", e))?
+            .into_std()
+            .await;
+        match file.try_lock() {
+            Ok(()) => Ok(Box::new(FileRunClaim(file))),
+            Err(std::fs::TryLockError::WouldBlock) => Err(SessionError::Busy {
+                id: session.to_string(),
+            }),
+            Err(std::fs::TryLockError::Error(e)) => Err(io(session, "lock claim", e)),
+        }
+    }
     async fn load(&self, id: &SessionId) -> Result<SessionSnapshot, SessionError> {
         self.inner
             .read(id)

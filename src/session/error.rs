@@ -6,6 +6,12 @@ use thiserror::Error;
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum SessionError {
+    /// Another durable run owns the session.
+    #[error("session `{id}` is already claimed by a durable run")]
+    Busy {
+        /// The claimed session id.
+        id: String,
+    },
     /// The id is empty, too long, starts with a dot or has a character outside
     /// `A-Z a-z 0-9 - _ .`. Nothing touched the disk.
     #[error("invalid session id {id:?}: {reason}")]

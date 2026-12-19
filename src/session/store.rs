@@ -24,6 +24,10 @@ pub struct SessionSnapshot {
     pub context: Context,
 }
 
+/// Exclusive ownership of a session while a durable run is active.
+/// Dropping the guard releases ownership, including after process exit.
+pub trait SessionRunClaim: Send + Sync {}
+
 /// Where sessions live. Inject your own to keep them in a database or object store.
 ///
 /// Object-safe, like `ChatModel` and `Tool`. Implementations must make `save` atomic (a
@@ -31,6 +35,15 @@ pub struct SessionSnapshot {
 /// `expected_revision` is not the stored one.
 #[async_trait]
 pub trait SessionStore: Send + Sync {
+    /// Exclusively claim a session for a durable run. Different runs of the same session
+    /// must exclude each other. Stores that do not implement claims fail closed.
+    async fn claim_run(
+        &self,
+        _session: &SessionId,
+        _run: &SessionId,
+    ) -> std::result::Result<Box<dyn SessionRunClaim>, SessionError> {
+        Err(SessionError::Unsupported("claim_run"))
+    }
     /// Read the snapshot for `id`. [`SessionError::NotFound`] when there is none.
     async fn load(&self, id: &SessionId) -> std::result::Result<SessionSnapshot, SessionError>;
 
