@@ -49,7 +49,7 @@ holds for arbitrary tools, so it does not depend on tool idempotency.
 | `OperationId` | one model call or one tool call inside a run | no |
 
 A session holds many runs. A run holds many operations. `OperationId` is derived from the run
-and a sequence number (`{run}/{seq}`), so it is stable across a restart and usable as an
+and a sequence number (`{session}/{run}/{seq}`), so it is stable across a restart and usable as an
 idempotency key. A workflow step that runs an agent uses a derived run id
 (`{workflow run}/{node}`).
 
@@ -144,7 +144,7 @@ Accepted by the owner. These settle the open questions before implementation.
 3. **Journal location:** a separate run record, so sessions stay small and finished runs can be dropped.
 4. **Partial streams:** a cut-off reply has no journal entry and the request is sent again. Partial text is kept for inspection only, never replayed.
 5. **Context trimming:** the full reply is journaled. Trimming applies only when building each request.
-6. **Retention:** journals are dropped at session commit by default, with a `keep_journal` option.
+6. **Retention:** after the session commit, operation entries are dropped by default and a completion receipt is kept. Use `keep_journal` to retain entries.
 
 Original questions, for reference:
 

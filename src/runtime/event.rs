@@ -165,7 +165,7 @@ pub enum AgentEvent {
 /// delegated to; token usage is in [`AgentResponse::usage`].
 ///
 /// A run resumed after an interrupt starts a new summary. Equality ignores the times.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[non_exhaustive]
 pub struct RunSummary {
     /// Model calls the loop made, including the ones after an empty reply, a tool repair or a
@@ -188,7 +188,7 @@ impl PartialEq for RunSummary {
 }
 
 /// The calls of one tool in a run. Equality ignores the time.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 #[non_exhaustive]
 pub struct ToolStats {
     /// Times the tool ran.

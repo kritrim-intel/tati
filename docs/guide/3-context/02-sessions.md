@@ -195,21 +195,38 @@ return a set that is one save behind. A checkpoint can be emitted for a batch af
 run ends because a shared token or turn budget ran out. None of these loses the current
 snapshot.
 
-### Durable run claim foundation
+## Recover a durable agent run
 
-`SessionStore::claim_run` is an ownership primitive for future durable runs. The file store
-holds an advisory operating-system lock for the session until the returned guard is dropped;
-separate runs on the same session therefore conflict. Custom stores default to
-`SessionError::Unsupported`. The claim does not make `Session::run` durable or lock ordinary
-session saves: callers of those APIs still rely on revision checks. Operation journaling and
-recovery are not yet implemented.
+Use `Session::run_durable` for a turn that must survive a process restart. Reopen
+the session from the same store and use the same run ID, task, and compatible agent.
+Use a fresh run ID for a new turn. File stores claim the session for the duration
+of a durable run. Custom stores must implement claims and revision-checked run
+records. Ordinary session APIs use the session revision checks independently.
 
-The store also exposes revision-checked `load_run`, `save_run`, and `delete_run` for separate
-runtime-owned run records. File-backed records are isolated by session and run ID and reuse
-the snapshot store's atomic replacement and revision checks. Custom stores default to
-`Unsupported`. These methods alone do not journal operations or resume an agent.
+The executor saves completed model replies and individual tool results in a separate
+run record. Recovery reuses those outcomes. A model stream that ends before a complete
+reply is requested again. Tool intent is saved before dispatch. If the process stops
+before a result is saved, recovery returns `SessionError::RecoveryRequired` with the
+operation ID. Pass `ToolRecovery::Retry` to dispatch again with the same
+`ToolContext::operation_id()`, or `ToolRecovery::Fail(message)` to continue with a tool
+error. Use the operation ID to deduplicate external effects where your tool supports it.
+Durability cannot guarantee exactly-once external effects.
 
-An unreadable run record fails closed. Keep the affected record for investigation and
-restore it from a verified backup before resuming that run. Use a new run ID for unrelated
-work. Recreating a deleted run record starts from a higher revision, so stale handles
-cannot update or delete the replacement.
+A paused run returns `FinishReason::Interrupt`. Use `Session::answer_durable` with the
+same run ID and the questions' answer IDs. Answers are persisted before dispatch. If
+that dispatch is interrupted, recovery uses the saved answers and still requires a
+decision for an uncertain call. An explicit cancellation recorded by the runtime
+requires a new run ID to start again.
+
+After the session commit, the runtime clears the operation journal by default and
+keeps a compact completion receipt to prevent replaying that run. Pass
+`keep_journal = true` to keep the operations. Treat the store as sensitive data: it can
+contain prompts, answers, and tool results. The filesystem store fails closed for
+unreadable records. Restore a verified backup before trying to resume one.
+
+Durable runs currently refuse background tools and hook-driven tool replacement.
+Build the agent with the same tool definitions and settings when recovering a run.
+
+Run [the offline example](../../../examples/durable_agent.rs) with
+`cargo run --example durable_agent`. It reopens a file-backed session and prints
+the saved result without invoking the model again.

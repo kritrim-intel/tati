@@ -48,6 +48,8 @@ pub enum WorkflowEventKind {
 pub enum StepStatus {
     /// It produced a valid value.
     Completed,
+    /// It needs human input.
+    Paused,
     /// It failed.
     Failed,
     /// It was cancelled.
@@ -157,6 +159,15 @@ pub enum StepError {
     /// The agent's model call failed.
     #[error("model call failed: {0}")]
     Model(ModelError),
+    /// A durable tool may have run before its result was saved.
+    #[error("tool operation `{operation}` requires an explicit recovery decision")]
+    RecoveryRequired {
+        /// Stable operation ID for `AgentStep::with_recovery`.
+        operation: String,
+    },
+    /// A durable agent step is waiting for answers.
+    #[error("the agent is waiting for answers")]
+    Paused(Vec<crate::runtime::Interrupt>),
     /// The agent stopped before it finished (token limit, iteration limit, context window).
     #[error("the agent did not finish: {0}")]
     Incomplete(FinishReason),

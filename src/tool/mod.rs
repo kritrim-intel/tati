@@ -175,6 +175,7 @@ pub struct ToolContext {
     pub cancellation: CancellationToken,
     agent_name: String,
     metadata: Arc<Map<String, Value>>,
+    operation_id: Option<String>,
     run_id: Option<u64>,
     turn: Option<usize>,
     position: Option<usize>,
@@ -197,6 +198,7 @@ impl ToolContext {
             cancellation,
             agent_name: String::new(),
             metadata: Arc::default(),
+            operation_id: None,
             run_id: None,
             turn: None,
             position: None,
@@ -206,6 +208,16 @@ impl ToolContext {
             state: ToolState::default(),
             stop: Arc::default(),
         }
+    }
+
+    /// Stable identity for a journaled tool operation, including deliberate retries.
+    pub fn operation_id(&self) -> Option<&str> {
+        self.operation_id.as_deref()
+    }
+
+    pub(crate) fn with_operation_id(mut self, id: String) -> Self {
+        self.operation_id = Some(id);
+        self
     }
 
     /// Set the name of the agent running the call.

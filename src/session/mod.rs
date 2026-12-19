@@ -10,15 +10,12 @@
 //! reprojected through the agent's `ContextPolicy` on every request, so a resumed
 //! conversation larger than the window is trimmed with tool-call/result groups intact.
 
+pub(crate) mod durable;
 mod error;
 mod file;
 mod groups;
 mod id;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "journal integration is pending")
-)]
-mod journal;
+pub(crate) mod journal;
 mod store;
 
 pub use error::SessionError;
@@ -28,3 +25,5 @@ pub use store::{
     SNAPSHOT_VERSION, SaveStrategy, Session, SessionRunClaim, SessionRunSnapshot, SessionSnapshot,
     SessionStore, SessionStream,
 };
+
+pub use durable::ToolRecovery;

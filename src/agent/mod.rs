@@ -191,6 +191,20 @@ impl Agent {
         runtime::spawn_resume(self.config.clone(), context, answers, cancel)
     }
 
+    pub(crate) fn supports_durable_run(&self) -> bool {
+        self.config.background.is_none()
+    }
+
+    pub(crate) fn durable_stream(
+        &self,
+        context: Context,
+        start: runtime::Start,
+        cancel: CancellationToken,
+        journal: crate::session::durable::Handle,
+    ) -> AgentStream {
+        runtime::spawn_durable(self.config.clone(), context, start, cancel, journal)
+    }
+
     /// Run the agent and stream its events. Must be called inside a tokio runtime. The
     /// stream ends after [`AgentEvent::Done`]; dropping it aborts the run.
     pub fn run_stream(&self, task: impl Into<String>, context: Context) -> AgentStream {

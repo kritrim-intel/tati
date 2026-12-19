@@ -57,6 +57,8 @@ pub enum StepOutcome {
     Completed(Value),
     /// The step failed.
     Failed(StepError),
+    /// A durable agent step is waiting for answers.
+    Paused(Vec<crate::runtime::Interrupt>),
     /// The step was cancelled.
     Cancelled,
     /// An earlier step failed or was cancelled, so this one never started.
@@ -536,6 +538,8 @@ impl Workflow {
                                 || matches!(other, StepOutcome::Cancelled)
                             {
                                 CheckpointStatus::Cancelled
+                            } else if matches!(other, StepOutcome::Paused(_)) {
+                                CheckpointStatus::Paused
                             } else {
                                 CheckpointStatus::Failed
                             };
@@ -632,7 +636,7 @@ impl Workflow {
             .into_inner()
             .unwrap_or_else(PoisonError::into_inner);
         if let Some(error) = failure {
-            return StepOutcome::Failed(error);
+            return to_outcome(Err(error));
         }
         let mut values = Map::new();
         for (slot, result) in steps.iter().zip(results) {
@@ -641,6 +645,7 @@ impl Workflow {
                     values.insert(slot.name.clone(), value);
                 }
                 // With no recorded failure, the only other ending is cancellation.
+                Err(StepError::Paused(questions)) => return StepOutcome::Paused(questions),
                 Err(_) => return StepOutcome::Cancelled,
             }
         }
@@ -673,6 +678,7 @@ impl Workflow {
         ctx.emit(WorkflowEventKind::StepFinished(match &result {
             Ok(_) => StepStatus::Completed,
             Err(StepError::Cancelled) => StepStatus::Cancelled,
+            Err(StepError::Paused(_)) => StepStatus::Paused,
             Err(_) => StepStatus::Failed,
         }));
         result
@@ -704,6 +710,7 @@ fn to_outcome(result: Result<Value, StepError>) -> StepOutcome {
     match result {
         Ok(value) => StepOutcome::Completed(value),
         Err(StepError::Cancelled) => StepOutcome::Cancelled,
+        Err(StepError::Paused(questions)) => StepOutcome::Paused(questions),
         Err(error) => StepOutcome::Failed(error),
     }
 }

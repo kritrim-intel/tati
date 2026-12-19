@@ -1,6 +1,6 @@
 //! [`AgentStep`]: run an [`Agent`] as a workflow step.
 
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use async_trait::async_trait;
 use serde_json::Value;
@@ -8,6 +8,7 @@ use serde_json::Value;
 use crate::agent::{Agent, AgentEvent, AgentResponse, Context};
 use crate::model::FinishReason;
 use crate::output::OutputConstraint;
+use crate::session::{Session, SessionId, SessionStore, ToolRecovery};
 
 use super::step::{Step, StepContext, StepError};
 
@@ -31,6 +32,9 @@ pub struct AgentStep {
     agent: Arc<Agent>,
     task: Option<TaskFn>,
     output: Option<OutputConstraint>,
+    store: Option<Arc<dyn SessionStore>>,
+    answers: Option<Vec<(String, Value)>>,
+    decisions: BTreeMap<String, ToolRecovery>,
 }
 
 impl AgentStep {
@@ -41,6 +45,9 @@ impl AgentStep {
             agent,
             task: None,
             output: None,
+            store: None,
+            answers: None,
+            decisions: BTreeMap::new(),
         }
     }
 
@@ -59,6 +66,78 @@ impl AgentStep {
         self
     }
 
+    /// Use a session store for this step's durable agent runs.
+    ///
+    /// The store should be dedicated to this workflow's agent steps. The durable run
+    /// identity comes from the workflow run and step key. Combined keys must fit a
+    /// session ID after ASCII escaping.
+    #[must_use]
+    pub fn durable(mut self, store: Arc<dyn SessionStore>) -> Self {
+        self.store = Some(store);
+        self
+    }
+
+    /// Supply answers when rebuilding a paused workflow for its next invocation.
+    #[must_use]
+    pub fn with_answers(mut self, answers: Vec<(String, Value)>) -> Self {
+        self.answers = Some(answers);
+        self
+    }
+
+    /// Supply decisions for interrupted tool calls when rebuilding the workflow.
+    #[must_use]
+    pub fn with_recovery(mut self, decisions: BTreeMap<String, ToolRecovery>) -> Self {
+        self.decisions = decisions;
+        self
+    }
+
+    async fn run_durable_step(
+        &self,
+        store: &Arc<dyn SessionStore>,
+        task: String,
+        ctx: &StepContext,
+        key: &str,
+    ) -> Result<Value, StepError> {
+        use std::fmt::Write as _;
+        let mut id = String::from("wf-");
+        for byte in key.bytes() {
+            if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.') {
+                id.push(char::from(byte));
+            } else {
+                write!(&mut id, "_{byte:02x}")
+                    .map_err(|error| StepError::Failed(error.to_string()))?;
+            }
+        }
+        let session_id =
+            SessionId::new(id).map_err(|error| StepError::Failed(error.to_string()))?;
+        let run = SessionId::new("step").map_err(|error| StepError::Failed(error.to_string()))?;
+        let mut session = Session::open(store.clone(), session_id)
+            .await
+            .map_err(|error| StepError::Failed(error.to_string()))?;
+        let response = session
+            .run_durable_inner(
+                &self.agent,
+                &run,
+                task,
+                self.decisions.clone(),
+                false,
+                self.answers.clone(),
+                ctx.cancel().clone(),
+                |event| ctx.emit_agent(event),
+            )
+            .await
+            .map_err(|error| match error {
+                crate::Error::Session(crate::session::SessionError::RecoveryRequired {
+                    operation,
+                }) => StepError::RecoveryRequired { operation },
+                other => StepError::Failed(other.to_string()),
+            })?;
+        if response.finish_reason == FinishReason::Interrupt {
+            return Err(StepError::Paused(response.interrupts().cloned().collect()));
+        }
+        finish(response, self.output.as_ref())
+    }
+
     fn task_for(&self, input: &Value) -> String {
         match (&self.task, input) {
             (Some(f), _) => f(input),
@@ -75,11 +154,13 @@ impl Step for AgentStep {
     }
 
     async fn run(&self, input: Value, ctx: &StepContext) -> Result<Value, StepError> {
-        let mut stream = self.agent.run_stream_with_cancel(
-            self.task_for(&input),
-            Context::new(),
-            ctx.cancel().clone(),
-        );
+        let task = self.task_for(&input);
+        if let Some((store, key)) = self.store.as_ref().zip(ctx.idempotency_key()) {
+            return self.run_durable_step(store, task, ctx, key).await;
+        }
+        let mut stream =
+            self.agent
+                .run_stream_with_cancel(task, Context::new(), ctx.cancel().clone());
         let mut response = None;
         loop {
             // Cancellation wins over a run that cannot notice it (a hook that never

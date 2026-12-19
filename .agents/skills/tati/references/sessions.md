@@ -73,9 +73,11 @@ atomic replace, stale rejection, the distinct errors.
 - Two handles on one id: the second save is `StaleRevision`; reload and retry.
 - Guide: `docs/guide/3-context/02-sessions.md`; example: `examples/sessions.rs`.
 
-`SessionStore::claim_run` is a foundation for future durable runs. File-store claims exclude
-other claims for the same session across processes until the guard is dropped; custom stores
-default to `Unsupported`. Ordinary session saves do not acquire this claim. This primitive does
-not yet provide operation journaling or durable agent execution.
-`load_run`, `save_run`, and `delete_run` persist separate runtime-owned records with revision
-checks. They are storage primitives, not an implemented journal or continuation.
+## Durable runs
+
+Call `Session::run_durable` with a stable run ID and reuse that ID, task and compatible
+agent on recovery. Match `SessionError::RecoveryRequired { operation }` and pass
+`ToolRecovery::Retry` or `ToolRecovery::Fail(message)` under that ID. A deliberate retry
+has the same `ToolContext::operation_id()`. Use `answer_durable` for a persisted pause.
+Default cleanup keeps a completion receipt and discards operation entries. Use
+`keep_journal` for inspection. See the [sessions guide](../../../../docs/guide/3-context/02-sessions.md).

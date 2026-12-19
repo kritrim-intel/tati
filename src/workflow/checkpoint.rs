@@ -129,6 +129,8 @@ pub enum CheckpointStatus {
     Ready,
     /// A node was started and its completion is not yet recorded.
     Running,
+    /// An agent step is waiting for input.
+    Paused,
     /// The current node returned an error.
     Failed,
     /// All nodes completed.
@@ -244,14 +246,16 @@ impl Checkpoint {
                 "node structure does not match nodes".into(),
             ));
         }
-        if self.status == CheckpointStatus::Running
-            && (self.completed.len() == self.nodes.len()
-                || self
-                    .attempts
-                    .get(self.completed.len())
-                    .copied()
-                    .unwrap_or(0)
-                    == 0)
+        if matches!(
+            self.status,
+            CheckpointStatus::Running | CheckpointStatus::Paused
+        ) && (self.completed.len() == self.nodes.len()
+            || self
+                .attempts
+                .get(self.completed.len())
+                .copied()
+                .unwrap_or(0)
+                == 0)
         {
             return Err(CheckpointError::Corrupt(
                 "running node has no attempt".into(),

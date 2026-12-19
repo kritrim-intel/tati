@@ -218,3 +218,17 @@ error rather than a pass-through.
 - Why `run` returns no `Result`: a failure is data you inspect next to the outputs that
   came before it.
 - Usage is not aggregated by the workflow: read it from `AgentEvent::Done` in the observer.
+
+
+### Pause and resume an agent step
+
+Configure `AgentStep::durable(session_store)` and use `Workflow::run_resumable` with
+a checkpoint store. The step uses a stable agent run derived from the workflow run
+and node. An agent pause produces `StepOutcome::Paused` and the checkpoint reports
+`CheckpointStatus::Paused`. Rebuild the same workflow with
+`AgentStep::with_answers`, then run it with the original workflow run ID and input.
+Use `AgentStep::with_recovery` to pass decisions for uncertain tool operations.
+
+Use a dedicated session store for the workflow's durable steps. A step's derived
+identity must fit the file store's session ID limits. The workflow resumes from the
+paused node and keeps completed earlier nodes.

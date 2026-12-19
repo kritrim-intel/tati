@@ -302,6 +302,206 @@ impl Session {
         Ok(response)
     }
 
+    /// Execute or recover a durable run by its stable ID.
+    ///
+    /// Reopen the session and use the same task and compatible agent after a restart.
+    /// Use a fresh run ID for each new turn. An uncertain tool requires an explicit
+    /// decision keyed by its operation ID. Completed journals are removed after the
+    /// session commit unless `keep_journal` is set.
+    pub async fn run_durable(
+        &mut self,
+        agent: &Agent,
+        run: &SessionId,
+        task: impl Into<String>,
+        decisions: std::collections::BTreeMap<String, super::ToolRecovery>,
+        keep_journal: bool,
+    ) -> Result<AgentResponse> {
+        self.run_durable_inner(
+            agent,
+            run,
+            task.into(),
+            decisions,
+            keep_journal,
+            None,
+            tokio_util::sync::CancellationToken::new(),
+            |_| {},
+        )
+        .await
+    }
+
+    /// Answer a durable pause and resume the same run. Answers are saved before dispatch.
+    pub async fn answer_durable(
+        &mut self,
+        agent: &Agent,
+        run: &SessionId,
+        task: impl Into<String>,
+        answers: Vec<(String, Value)>,
+        decisions: std::collections::BTreeMap<String, super::ToolRecovery>,
+        keep_journal: bool,
+    ) -> Result<AgentResponse> {
+        self.run_durable_inner(
+            agent,
+            run,
+            task.into(),
+            decisions,
+            keep_journal,
+            Some(answers),
+            tokio_util::sync::CancellationToken::new(),
+            |_| {},
+        )
+        .await
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "shared session and workflow run entry point"
+    )]
+    pub(crate) async fn run_durable_inner(
+        &mut self,
+        agent: &Agent,
+        run: &SessionId,
+        task: String,
+        decisions: std::collections::BTreeMap<String, super::ToolRecovery>,
+        keep_journal: bool,
+        answers: Option<Vec<(String, Value)>>,
+        cancel: tokio_util::sync::CancellationToken,
+        mut on_event: impl FnMut(AgentEvent) + Send,
+    ) -> Result<AgentResponse> {
+        use super::{
+            durable::{Completed, Durable, Paused, Record},
+            journal::Journal,
+        };
+
+        if !agent.supports_durable_run() {
+            return Err(SessionError::Unsupported("background tools in a durable run").into());
+        }
+        let handle = Durable::open(
+            self.store.clone(),
+            self.id.clone(),
+            run.clone(),
+            Record {
+                task,
+                agent: agent.name().into(),
+                base: self.revision,
+                initial: self.context.clone(),
+                journal: Journal::new(&self.id, run),
+                paused: None,
+                completed: None,
+                cancelled: false,
+                tool_state: Default::default(),
+            },
+            decisions,
+        )
+        .await?;
+
+        let (context, start) = {
+            let mut durable = handle.lock().await;
+            if let Some(completed) = durable.record.completed.clone() {
+                let response = completed.response(&self.context);
+                if self.revision == durable.record.base {
+                    self.context = response.context.clone();
+                    self.saved = false;
+                    self.save().await?;
+                }
+                durable.finalize(self.revision, keep_journal).await?;
+                return Ok(response);
+            }
+            if let Some(mut paused) = durable.record.paused.clone() {
+                let mut context = paused.context.clone();
+                let supplied = answers.is_some();
+                let Some(answers) = answers.or_else(|| paused.answers.clone()) else {
+                    return Ok(AgentResponse {
+                        context,
+                        message: None,
+                        finish_reason: FinishReason::Interrupt,
+                        usage: paused.usage,
+                        iterations: paused.iterations,
+                        error: None,
+                        summary: paused.summary,
+                    });
+                };
+                if paused
+                    .answers
+                    .as_ref()
+                    .is_some_and(|saved| *saved != answers)
+                {
+                    return Err(SessionError::Refused {
+                        id: run.to_string(),
+                        reason: "answers already recorded",
+                    }
+                    .into());
+                }
+                let start = crate::runtime::answered(&mut context, answers.clone())?;
+                if supplied && paused.answers.is_none() {
+                    paused.answers = Some(answers);
+                    durable.record.paused = Some(paused.clone());
+                    durable.save().await?;
+                }
+                durable.model = paused.model;
+                (context, start)
+            } else {
+                if answers.is_some() {
+                    return Err(ResumeError::NotPaused.into());
+                }
+                (
+                    durable.record.initial.clone(),
+                    crate::runtime::Start::Task(durable.record.task.clone()),
+                )
+            }
+        };
+
+        let mut stream = agent.durable_stream(context, start, cancel, handle.clone());
+        while let Some(event) = stream.next().await {
+            match event {
+                AgentEvent::HookFailed(error) => {
+                    on_event(AgentEvent::HookFailed(error.clone()));
+                    return Err(error.into());
+                }
+                AgentEvent::Done(response) => {
+                    let mut durable = handle.lock().await;
+                    match response.finish_reason {
+                        FinishReason::Interrupt => {
+                            durable.mark_waiting(&response.context)?;
+                            durable.record.paused = Some(Paused {
+                                context: response.context.clone(),
+                                model: durable.model,
+                                answers: None,
+                                usage: response.usage,
+                                iterations: response.iterations,
+                                summary: response.summary.clone(),
+                            });
+                            durable.save().await?;
+                        }
+                        FinishReason::EndTurn => {
+                            durable.record.completed = Some(Completed::from(response.as_ref()));
+                            durable.record.paused = None;
+                            durable.save().await?;
+                            self.context = response.context.clone();
+                            self.saved = false;
+                            self.save().await?;
+                            durable.finalize(self.revision, keep_journal).await?;
+                        }
+                        FinishReason::Cancelled => {
+                            durable.record.cancelled = true;
+                            durable.save().await?;
+                        }
+                        _ => {}
+                    }
+                    on_event(AgentEvent::Done(response.clone()));
+                    return Ok(*response);
+                }
+                event => on_event(event),
+            }
+        }
+        let failure = handle.lock().await.failure.take();
+        match failure {
+            Some(error) => Err(error.into()),
+            None => Err(crate::Error::Agent(
+                "durable run ended without a final response".into(),
+            )),
+        }
+    }
+
     /// Like [`run`](Session::run), streaming the events. The session is updated and saved as
     /// the run goes, by its [`SaveStrategy`]: when `Done` arrives for a run that ends with
     /// `EndTurn` or `Interrupt` (and, with `AfterEachBatch`, at each checkpoint). Dropping the

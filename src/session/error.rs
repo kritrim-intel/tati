@@ -12,6 +12,12 @@ pub enum SessionError {
         /// The claimed session id.
         id: String,
     },
+    /// The tool may have run before its result was saved.
+    #[error("tool operation `{operation}` requires an explicit recovery decision")]
+    RecoveryRequired {
+        /// Stable operation ID available to the tool on retry.
+        operation: String,
+    },
     /// The id is empty, too long, starts with a dot or has a character outside
     /// `A-Z a-z 0-9 - _ .`. Nothing touched the disk.
     #[error("invalid session id {id:?}: {reason}")]

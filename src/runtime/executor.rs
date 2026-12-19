@@ -207,6 +207,42 @@ pub(crate) fn spawn_child(
     ancestor: Option<UsageSink>,
     reservation: Option<Reservation>,
 ) -> AgentStream {
+    spawn_run(
+        config,
+        ctx,
+        start,
+        cancel,
+        parent,
+        ancestor,
+        reservation,
+        None,
+    )
+}
+
+pub(crate) fn spawn_durable(
+    config: Arc<LoopConfig>,
+    ctx: Context,
+    start: Start,
+    cancel: CancellationToken,
+    durable: crate::session::durable::Handle,
+) -> AgentStream {
+    spawn_run(config, ctx, start, cancel, None, None, None, Some(durable))
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "existing run inputs plus optional durability"
+)]
+fn spawn_run(
+    config: Arc<LoopConfig>,
+    ctx: Context,
+    start: Start,
+    cancel: CancellationToken,
+    parent: Option<ParentRef>,
+    ancestor: Option<UsageSink>,
+    reservation: Option<Reservation>,
+    durable: Option<crate::session::durable::Handle>,
+) -> AgentStream {
     let (tx, rx) = mpsc::channel(EVENT_BUFFER);
     // Made here, so that a delegated run is a child of the tool call that started it.
     let span = Span::agent(&config.agent_name);
@@ -248,6 +284,7 @@ pub(crate) fn spawn_child(
         };
         let config_limits = config.limits;
         let mut run = Run {
+            durable,
             run_id: next_run_id(),
             ctx,
             cancel,
@@ -336,6 +373,7 @@ enum Stop {
     Closed,
     /// A hook failed.
     Hook(HookError),
+    Durable(crate::session::SessionError),
 }
 
 /// Run `hooks` on one event, in registration order, and collect their answers. Tool call
@@ -466,6 +504,7 @@ enum Call {
 }
 
 struct Run {
+    durable: Option<crate::session::durable::Handle>,
     summary: RunSummary,
     run_id: u64,
     config: Arc<LoopConfig>,
@@ -530,7 +569,11 @@ impl Run {
 
     /// End a run that stopped without a finish: tell the consumer about a hook fault.
     async fn abandon(&self, stop: Stop) {
-        if let Stop::Hook(error) = stop {
+        if let Stop::Durable(error) = stop {
+            if let Some(durable) = &self.durable {
+                durable.lock().await.failure = Some(error);
+            }
+        } else if let Stop::Hook(error) = stop {
             let event = AgentEvent::HookFailed(error);
             telemetry::run_event(&event);
             let _ = self.tx.send(event).await;
@@ -777,23 +820,41 @@ impl Run {
             // Background tasks that finished are shown to the model on this turn.
             self.deliver(false).await?;
             self.emit(AgentEvent::ModelCall { iteration }).await?;
-            let extra = self.contribution().await?;
-            self.compact(iteration, finalizing, &extra).await?;
-            if self.cancel.is_cancelled() {
-                // The main call never starts: give back its turn.
+            let replayed = match &self.durable {
+                Some(durable) => durable.lock().await.replay_model(),
+                None => None,
+            };
+            let extra = if replayed.is_some() {
+                String::new()
+            } else {
+                let extra = self.contribution().await?;
+                self.compact(iteration, finalizing, &extra).await?;
+                extra
+            };
+            if self.cancel.is_cancelled() || self.meter.exhausted() {
                 self.iterations = iteration - 1;
                 self.link.refund_turn();
-                return Ok(self.cancelled());
-            }
-            // The summary may have used up the limit: no model call then, and the turn is
-            // given back.
-            if self.meter.exhausted() {
-                self.iterations = iteration - 1;
-                self.link.refund_turn();
-                return Ok(Finish::new(FinishReason::TokenLimit, last_assistant));
+                return if self.cancel.is_cancelled() {
+                    Ok(self.cancelled())
+                } else {
+                    Ok(Finish::new(FinishReason::TokenLimit, last_assistant))
+                };
             }
 
-            let response = match self.call_model(finalizing, &extra).await? {
+            let live = replayed.is_none();
+            let call = match replayed {
+                Some((response, context)) => {
+                    self.summary.model_calls += 1;
+                    self.meter.add(response.usage);
+                    self.record(response.usage);
+                    if let Some(context) = context {
+                        self.ctx = context;
+                    }
+                    Call::Done(Box::new(response))
+                }
+                None => self.call_model(finalizing, &extra).await?,
+            };
+            let response = match call {
                 Call::Cancelled => return Ok(self.cancelled()),
                 Call::Limit { sent } => {
                     // A turn that made no model call is given back.
@@ -830,6 +891,7 @@ impl Run {
                 Call::Done(response) => *response,
             };
             self.without_thinking = false;
+            let saved = (live && self.durable.is_some()).then(|| response.clone());
             let mut message = response.message;
             if let Message::Assistant {
                 tool_calls,
@@ -849,6 +911,19 @@ impl Run {
                 if *tool_calls != original_calls {
                     *opaque_reasoning = None;
                 }
+            }
+            if let Some((saved, durable)) = saved.zip(self.durable.as_ref()) {
+                let calls = if finalizing {
+                    Vec::new()
+                } else {
+                    message.tool_calls().to_vec()
+                };
+                durable
+                    .lock()
+                    .await
+                    .model_completed(saved, calls, self.ctx.clone())
+                    .await
+                    .map_err(Stop::Durable)?;
             }
             self.emit(AgentEvent::ModelResponse {
                 iteration,
@@ -977,6 +1052,24 @@ impl Run {
                     .tools
                     .check_batch(&calls, &loaded_tools(&self.ctx.state))
             {
+                if let Some(durable) = &self.durable {
+                    let mut durable = durable.lock().await;
+                    for call in &calls {
+                        if matches!(
+                            durable.tool(call).await.map_err(Stop::Durable)?,
+                            crate::session::durable::ToolRecord::Fresh
+                        ) {
+                            durable
+                                .record_unstarted_result(
+                                    call,
+                                    ToolOutput::error(problem.to_string()),
+                                    false,
+                                )
+                                .await
+                                .map_err(Stop::Durable)?;
+                        }
+                    }
+                }
                 let rejected = rejected_reply(message, &calls);
                 if self.can_repair(iteration) {
                     self.repair(iteration, rejected, &problem).await?;
@@ -1997,6 +2090,28 @@ impl Run {
     ) -> Result<Batch, Stop> {
         // Calls finished before a pause keep their result and are not touched again.
         states.resize(calls.len(), PausedCall::default());
+        let mut durable_sequences = vec![None; calls.len()];
+        if let Some(durable) = &self.durable {
+            let mut durable = durable.lock().await;
+            if let Some(state) = durable.state() {
+                self.ctx.state = state.clone();
+            }
+            for (i, call) in calls.iter().enumerate() {
+                if states[i].result.is_some() {
+                    continue;
+                }
+                match durable.tool(call).await.map_err(Stop::Durable)? {
+                    crate::session::durable::ToolRecord::Fresh => {}
+                    crate::session::durable::ToolRecord::Retry(sequence) => {
+                        durable_sequences[i] = Some(sequence)
+                    }
+                    crate::session::durable::ToolRecord::Complete(output, stop) => {
+                        states[i].result = Some(output);
+                        states[i].stop = stop;
+                    }
+                }
+            }
+        }
         let mut stop_requests: Vec<bool> = states.iter().map(|s| s.stop).collect();
         let stop_flags: Vec<Arc<AtomicBool>> = calls.iter().map(|_| Arc::default()).collect();
         let mut slots: Vec<Option<ToolOutput>> = states.iter().map(|s| s.result.clone()).collect();
@@ -2024,6 +2139,13 @@ impl Run {
             let (plan, denial, asks) = self
                 .before_tool(i, states[i].attempt, call, &states[i].answers)
                 .await?;
+            if self.durable.is_some()
+                && (plan.call != *call || !Arc::ptr_eq(&plan.tools, &self.tools))
+            {
+                return Err(Stop::Durable(crate::session::SessionError::Unsupported(
+                    "dynamic tool replacement in a durable run",
+                )));
+            }
             // A call that was waiting names a tool exactly. If that tool is gone, a near
             // miss must not take the call, or the answer given for it.
             gates.push(if resumed && !plan.tools.contains(&plan.call.name) {
@@ -2045,6 +2167,14 @@ impl Run {
                     let ran = &plans[i].call;
                     self.finish_slot(&mut slots, i, attempt, &calls[i], ran, output, denial)
                         .await?;
+                    if let (Some(durable), Some(output)) = (&self.durable, &slots[i]) {
+                        durable
+                            .lock()
+                            .await
+                            .record_unstarted_result(&calls[i], output.clone(), false)
+                            .await
+                            .map_err(Stop::Durable)?;
+                    }
                 }
             }
         }
@@ -2123,6 +2253,22 @@ impl Run {
                     .with_stop_flag(stop_flags[i].clone());
                 links[i] = CallLink::new(states[i].answers.clone(), states[i].saved.clone());
                 let mut ctx = ctx.with_call_link(links[i].clone());
+                if let Some(durable) = &self.durable {
+                    let mut durable = durable.lock().await;
+                    let sequence = match durable_sequences[i] {
+                        Some(sequence) => {
+                            durable
+                                .restart_tool(sequence)
+                                .await
+                                .map_err(Stop::Durable)?;
+                            sequence
+                        }
+                        None => durable.start_tool(call).await.map_err(Stop::Durable)?,
+                    };
+                    durable_sequences[i] = Some(sequence);
+                    ctx = ctx.with_operation_id(durable.operation_id(sequence));
+                }
+
                 // Decided by the tool that runs now: a hook may have swapped it on a retry.
                 if tools.get(&owned.name).is_some_and(|t| t.wants_history()) {
                     let parent = history.get_or_insert_with(|| {
@@ -2201,6 +2347,16 @@ impl Run {
                 Err(error) => {
                     tool_usage.mark_incomplete();
                     let id = error.id();
+                    if let Some((durable, sequence)) = self
+                        .durable
+                        .as_ref()
+                        .zip(slot_of.get(&id).and_then(|&i| durable_sequences[i]))
+                    {
+                        let operation = durable.lock().await.operation_id(sequence);
+                        return Err(Stop::Durable(
+                            crate::session::SessionError::RecoveryRequired { operation },
+                        ));
+                    }
                     let name = slot_of.get(&id).map_or("", |&i| calls[i].name.as_str());
                     (
                         id,
@@ -2264,6 +2420,13 @@ impl Run {
                     )
                     .await?;
                 cancelled |= cancelled_again;
+                if self.durable.is_some()
+                    && (plan.call != calls[i] || !Arc::ptr_eq(&plan.tools, &self.tools))
+                {
+                    return Err(Stop::Durable(crate::session::SessionError::Unsupported(
+                        "dynamic tool replacement in a durable run",
+                    )));
+                }
                 plans[i] = plan;
                 match gate(&plans[i], denial, asks, &mut states[i]) {
                     Gate::Refused(output, denial) => done = Some((output, Some(denial))),
@@ -2293,6 +2456,17 @@ impl Run {
                         }
                         None => output,
                     };
+                    if let (Some(durable), Some(sequence)) = (&self.durable, durable_sequences[i]) {
+                        let stop = stop_requests[i]
+                            || self.config.stop_at_tools.contains(&plans[i].call.name);
+                        let mut durable = durable.lock().await;
+                        durable.record_state(state.snapshot());
+                        durable
+                            .complete_tool(sequence, output.clone(), stop)
+                            .await
+                            .map_err(Stop::Durable)?;
+                        durable_sequences[i] = None;
+                    }
                     self.emit_result(&calls[i], &output).await?;
                     Ok(output)
                 };
@@ -2396,6 +2570,23 @@ impl Run {
         }
         for (stop, plan) in stop_requests.iter_mut().zip(&plans) {
             *stop |= self.config.stop_at_tools.contains(&plan.call.name);
+        }
+        if !self.cancel.is_cancelled()
+            && let Some(durable) = &self.durable
+        {
+            let mut durable = durable.lock().await;
+            for (i, call) in calls.iter().enumerate() {
+                if durable
+                    .model
+                    .is_some_and(|model| durable.record.journal.tool(model, call).is_none())
+                    && let Some(output) = &slots[i]
+                {
+                    durable
+                        .record_unstarted_result(call, output.clone(), stop_requests[i])
+                        .await
+                        .map_err(Stop::Durable)?;
+                }
+            }
         }
         Ok(Batch::Done(unwrap_slots(slots), stop_requests))
     }

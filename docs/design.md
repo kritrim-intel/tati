@@ -927,10 +927,15 @@ stream records incomplete token metadata explicitly, and run usage sinks propaga
 incompleteness through delegated agents. Retries or failed calls with uncertain usage
 are conservatively incomplete. Old trajectories lack this evidence and fail the check.
 
-The session store exposes an exclusive `claim_run` primitive for future durable agent runs.
-File-backed claims exclude other claims on the same session across processes and release on
-process exit. Ordinary session saves do not acquire this lock; durable run journaling and
-continuation are not implemented by the claim alone. Custom stores fail closed by default.
-`SessionStore` also provides separate revision-checked runtime-owned run records. File-backed
-records reuse the session snapshot's atomic replacement and compare-and-swap behavior, under a
-separate per-session namespace; these primitives do not yet resume agent operations.
+### Durable agent runs
+
+Opt-in session runs use revisioned run records separate from the conversation snapshot.
+A file-backed session claim excludes other durable runs for that session across processes
+and releases on process exit. Ordinary session saves still use their revision check.
+Custom stores must implement claims and revision-checked run record operations.
+The executor records complete model replies and per-tool intents and outcomes with
+stable session/run/operation identities. A recovered run can reuse completed
+operations and requires an explicit decision before dispatching an uncertain tool.
+A durable workflow agent step stores its pause in the associated session run record
+and resumes against the same node. Commit the session before reducing the run journal
+to its completion receipt.

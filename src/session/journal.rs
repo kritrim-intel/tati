@@ -11,7 +11,7 @@ const VERSION: u32 = 1;
 
 // The journal is introduced ahead of its executor integration.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub(super) struct Journal {
+pub(crate) struct Journal {
     version: u32,
     session_id: String,
     run_id: String,
@@ -19,12 +19,18 @@ pub(super) struct Journal {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-enum Operation {
+pub(crate) enum Operation {
     ModelCompleted {
         reply: ChatResponse,
+        #[serde(default)]
+        calls: Option<Vec<ToolCall>>,
+        #[serde(default)]
+        context: Option<Box<crate::runtime::Context>>,
     },
     ToolStarted {
         call: ToolCall,
+        #[serde(default)]
+        waiting: bool,
     },
     ToolCompleted {
         call: ToolCall,
@@ -34,13 +40,13 @@ enum Operation {
 }
 
 /// An operator decision for a tool whose intent was saved without a result.
-pub(super) enum RecoveryAction {
+pub(crate) enum RecoveryAction {
     Retry,
     Fail(String),
 }
 
 #[derive(Debug, PartialEq)]
-pub(super) enum JournalError {
+pub(crate) enum JournalError {
     Identity,
     Transition,
     Message,
@@ -49,7 +55,7 @@ pub(super) enum JournalError {
 }
 
 impl Journal {
-    pub(super) fn new(session: &SessionId, run: &SessionId) -> Self {
+    pub(crate) fn new(session: &SessionId, run: &SessionId) -> Self {
         Self {
             version: VERSION,
             session_id: session.to_string(),
@@ -58,60 +64,110 @@ impl Journal {
         }
     }
 
-    pub(super) fn operation_id(&self, sequence: usize) -> String {
+    pub(crate) fn tool(&self, model: usize, call: &ToolCall) -> Option<(usize, &Operation)> {
+        self.operations.iter().enumerate().skip(model + 1)
+            .take_while(|(_, operation)| !matches!(operation, Operation::ModelCompleted { .. }))
+            .find(|(_, operation)| matches!(operation,
+                Operation::ToolStarted { call: saved, .. } | Operation::ToolCompleted { call: saved, .. }
+                    if saved == call))
+    }
+
+    pub(crate) fn next_model(
+        &self,
+        previous: Option<usize>,
+    ) -> Option<(usize, &ChatResponse, Option<&crate::runtime::Context>)> {
+        self.operations
+            .iter()
+            .enumerate()
+            .skip(previous.map_or(0, |index| index + 1))
+            .find_map(|(index, operation)| match operation {
+                Operation::ModelCompleted { reply, context, .. } => {
+                    Some((index, reply, context.as_deref()))
+                }
+                _ => None,
+            })
+    }
+
+    pub(crate) fn operation_id(&self, sequence: usize) -> String {
         format!("{}/{}/{}", self.session_id, self.run_id, sequence)
     }
 
-    pub(super) fn next_sequence(&self) -> usize {
+    pub(crate) fn next_sequence(&self) -> usize {
         self.operations.len()
     }
 
-    pub(super) fn model_completed(
+    #[cfg(test)]
+    pub(crate) fn model_completed(
         &mut self,
         sequence: usize,
         reply: ChatResponse,
     ) -> Result<(), JournalError> {
+        self.save_model(sequence, reply, None, None)
+    }
+
+    pub(crate) fn save_model(
+        &mut self,
+        sequence: usize,
+        reply: ChatResponse,
+        calls: Option<Vec<ToolCall>>,
+        context: Option<crate::runtime::Context>,
+    ) -> Result<(), JournalError> {
         self.check_append(sequence)?;
         if let Some((index, prior)) = self.latest_model()
-            && !Self::batch_complete(prior.message.tool_calls(), &self.operations[index + 1..])
+            && !Self::batch_complete(prior, &self.operations[index + 1..])
         {
             return Err(JournalError::Transition);
         }
         if !matches!(reply.message, Message::Assistant { .. }) {
             return Err(JournalError::Message);
         }
-        self.operations.push(Operation::ModelCompleted { reply });
+        self.operations.push(Operation::ModelCompleted {
+            reply,
+            calls,
+            context: context.map(Box::new),
+        });
         Ok(())
     }
 
-    pub(super) fn tool_started(
+    pub(crate) fn tool_started(
         &mut self,
         sequence: usize,
         call: ToolCall,
     ) -> Result<(), JournalError> {
         self.check_append(sequence)?;
-        let Some((reply_index, reply)) = self.latest_model() else {
+        let Some((reply_index, requested)) = self.latest_model() else {
             return Err(JournalError::Transition);
         };
         let used = self.operations[reply_index + 1..].iter().any(|operation| {
             matches!(operation,
-                Operation::ToolStarted { call: prior }
+                Operation::ToolStarted { call: prior, .. }
                     | Operation::ToolCompleted { call: prior, .. } if prior.id == call.id)
         });
-        if used || !reply.message.tool_calls().contains(&call) {
+        if used || !requested.contains(&call) {
             return Err(JournalError::Transition);
         }
-        self.operations.push(Operation::ToolStarted { call });
+        self.operations.push(Operation::ToolStarted {
+            call,
+            waiting: false,
+        });
         Ok(())
     }
 
-    pub(super) fn tool_completed(
+    pub(crate) fn set_waiting(&mut self, sequence: usize, value: bool) -> Result<(), JournalError> {
+        let Some(Operation::ToolStarted { waiting, .. }) = self.operations.get_mut(sequence) else {
+            return Err(JournalError::Transition);
+        };
+        *waiting = value;
+        Ok(())
+    }
+
+    pub(crate) fn tool_completed(
         &mut self,
         sequence: usize,
         output: ToolOutput,
         stop: bool,
     ) -> Result<(), JournalError> {
-        let Some(Operation::ToolStarted { call }) = self.operations.get(sequence) else {
+        let Some(Operation::ToolStarted { call, .. }) = self.operations.get(sequence) else {
             return Err(JournalError::Transition);
         };
         self.operations[sequence] = Operation::ToolCompleted {
@@ -124,12 +180,12 @@ impl Journal {
 
     /// Reuse the saved call on deliberate retry, leaving its intent in place until the
     /// result is durably stored. A second interruption still requires an operator decision.
-    pub(super) fn recover_tool(
+    pub(crate) fn recover_tool(
         &mut self,
         sequence: usize,
         action: RecoveryAction,
     ) -> Result<Option<ToolCall>, JournalError> {
-        let Some(Operation::ToolStarted { call }) = self.operations.get(sequence) else {
+        let Some(Operation::ToolStarted { call, .. }) = self.operations.get(sequence) else {
             return Err(JournalError::Transition);
         };
         match action {
@@ -141,20 +197,22 @@ impl Journal {
         }
     }
 
-    pub(super) fn recovery_required(&self) -> Option<usize> {
+    #[cfg(test)]
+    pub(crate) fn recovery_required(&self) -> Option<usize> {
         self.operations
             .iter()
             .position(|op| matches!(op, Operation::ToolStarted { .. }))
     }
 
-    pub(super) fn pending_tools(&self) -> impl Iterator<Item = usize> + '_ {
+    #[cfg(test)]
+    pub(crate) fn pending_tools(&self) -> impl Iterator<Item = usize> + '_ {
         self.operations
             .iter()
             .enumerate()
             .filter_map(|(index, op)| matches!(op, Operation::ToolStarted { .. }).then_some(index))
     }
 
-    pub(super) fn validate(
+    pub(crate) fn validate(
         &self,
         session: &SessionId,
         run: &SessionId,
@@ -170,17 +228,19 @@ impl Journal {
         let mut tool_ids = std::collections::HashSet::new();
         for (index, operation) in self.operations.iter().enumerate() {
             match operation {
-                Operation::ModelCompleted { reply } => {
+                Operation::ModelCompleted { reply, calls, .. } => {
                     if !Self::batch_complete(requested, &self.operations[batch_start..index])
                         || !matches!(reply.message, Message::Assistant { .. })
                     {
                         return Err(JournalError::Record);
                     }
-                    requested = reply.message.tool_calls();
+                    requested = calls
+                        .as_deref()
+                        .unwrap_or_else(|| reply.message.tool_calls());
                     batch_start = index + 1;
                     tool_ids.clear();
                 }
-                Operation::ToolStarted { call } | Operation::ToolCompleted { call, .. } => {
+                Operation::ToolStarted { call, .. } | Operation::ToolCompleted { call, .. } => {
                     if !requested.contains(call) || !tool_ids.insert(&call.id) {
                         return Err(JournalError::Record);
                     }
@@ -190,13 +250,18 @@ impl Journal {
         Ok(())
     }
 
-    fn latest_model(&self) -> Option<(usize, &ChatResponse)> {
+    fn latest_model(&self) -> Option<(usize, &[ToolCall])> {
         self.operations
             .iter()
             .enumerate()
             .rev()
             .find_map(|(index, operation)| match operation {
-                Operation::ModelCompleted { reply } => Some((index, reply)),
+                Operation::ModelCompleted { reply, calls, .. } => Some((
+                    index,
+                    calls
+                        .as_deref()
+                        .unwrap_or_else(|| reply.message.tool_calls()),
+                )),
                 _ => None,
             })
     }
@@ -406,7 +471,7 @@ mod tests {
         assert_eq!(recovered.operation_id(2), "support/order-run/2");
         assert!(matches!(
             &recovered.operations[0],
-            Operation::ModelCompleted { reply: stored } if stored == &reply
+            Operation::ModelCompleted { reply: stored, .. } if stored == &reply
         ));
         assert!(matches!(
             &recovered.operations[1],
@@ -431,7 +496,11 @@ mod tests {
             Err(JournalError::Transition)
         );
         assert_eq!(journal.tool_started(2, call), Err(JournalError::Transition));
-        journal.operations.push(Operation::ModelCompleted { reply });
+        journal.operations.push(Operation::ModelCompleted {
+            reply,
+            calls: None,
+            context: None,
+        });
         assert_eq!(journal.validate(&session, &run), Err(JournalError::Record));
     }
 
@@ -480,7 +549,11 @@ mod tests {
             journal.model_completed(2, reply.clone()),
             Err(JournalError::Transition)
         );
-        journal.operations.push(Operation::ModelCompleted { reply });
+        journal.operations.push(Operation::ModelCompleted {
+            reply,
+            calls: None,
+            context: None,
+        });
         assert_eq!(journal.validate(&session, &run), Err(JournalError::Record));
     }
 
@@ -492,6 +565,8 @@ mod tests {
             run_id: "run".into(),
             operations: vec![Operation::ModelCompleted {
                 reply: response(Message::user("invalid")),
+                calls: None,
+                context: None,
             }],
         };
         assert_eq!(
