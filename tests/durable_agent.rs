@@ -11,8 +11,8 @@ use std::{
 use serde_json::json;
 use tati::{
     Error,
-    agent::Agent,
-    message::ToolCall,
+    agent::{Agent, ContextBudget, ContextPolicy},
+    message::{Message, ToolCall},
     model::FinishReason,
     session::{FileSessionStore, Session, SessionError, SessionId, SessionStore, ToolRecovery},
     testing::{MockModel, Turn},
@@ -59,6 +59,7 @@ async fn recover_parallel(retry: bool) {
     let agent = Arc::new(
         Agent::builder("example", model.clone())
             .instructions("Follow the task.")
+            .context_policy(ContextPolicy::new(ContextBudget::new(4_096, 512)))
             .tool(FunctionTool::new("complete", "Complete a task.", {
                 let count = complete.clone();
                 move |_: Args, _| {
@@ -86,27 +87,36 @@ async fn recover_parallel(retry: bool) {
             .build()
             .unwrap(),
     );
-    let worker = tokio::spawn({
+    let mut worker = tokio::spawn({
         let store = store.clone();
         let agent = agent.clone();
         async move {
-            Session::fresh(store, id("session"))
+            let mut session = Session::fresh(store, id("session"));
+            for index in 0..8 {
+                session.context_mut().messages.extend([
+                    Message::user(format!("old item {index}: {}", "a".repeat(4_000))),
+                    Message::assistant("noted"),
+                ]);
+            }
+            session.save().await.unwrap();
+            session
                 .run_durable(&agent, &id("run"), "task", BTreeMap::new(), true)
                 .await
         }
     });
-    tokio::time::timeout(Duration::from_secs(3), async {
-        started.notified().await;
-        loop {
-            let record = store.load_run(&id("session"), &id("run")).await.unwrap();
-            if record.data.to_string().contains("saved sibling") {
-                break;
+    tokio::select! {
+        result = &mut worker => panic!("worker ended before its intended crash: {result:?}"),
+        result = tokio::time::timeout(Duration::from_secs(12), async {
+            started.notified().await;
+            loop {
+                let record = store.load_run(&id("session"), &id("run")).await.unwrap();
+                if record.data.to_string().contains("saved sibling") {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
             }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
+        }) => result.expect("both tool boundaries must be reached before simulating a crash"),
+    }
     worker.abort();
     assert!(worker.await.unwrap_err().is_cancelled());
 
@@ -152,6 +162,18 @@ async fn recover_parallel(retry: bool) {
     assert_eq!(calls.len(), if retry { 2 } else { 1 });
     assert!(calls.iter().all(|id| id == &operation));
     let history = &model.requests()[1].messages;
+    assert!(
+        session
+            .context()
+            .messages
+            .iter()
+            .any(|message| message.content().starts_with("old item 0"))
+    );
+    assert!(
+        !history
+            .iter()
+            .any(|message| message.content().starts_with("old item 0"))
+    );
     assert!(
         history
             .iter()
