@@ -1,17 +1,19 @@
-//! [`Workflow`]: ordered steps and their outcomes.
+//! [`Workflow`]: nodes run in order, with parallel groups and branches, and their outcomes.
 
+use std::collections::HashSet;
 use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 
 use crate::tool::validate_args;
 
+use super::checkpoint::{Checkpoint, CheckpointEntry, CheckpointError, CheckpointStore, RunId};
 use super::schema::check_enforceable;
 use super::step::{
     Observer, Step, StepContext, StepError, StepStatus, WorkflowEvent, WorkflowEventKind,
@@ -24,7 +26,7 @@ pub enum WorkflowBuildError {
     /// No steps were added.
     #[error("a workflow needs at least one step")]
     NoSteps,
-    /// Two steps share a name.
+    /// Two steps, groups or arms share a name.
     #[error("duplicate step name `{0}`")]
     DuplicateStep(String),
     /// A step's input or output schema uses something the validator cannot enforce.
@@ -37,6 +39,9 @@ pub enum WorkflowBuildError {
         /// What is wrong.
         reason: String,
     },
+    /// A parallel group or a branch has no steps or arms.
+    #[error("`{0}` needs at least one step or arm")]
+    EmptyGroup(String),
     /// A step or the workflow has an empty name.
     #[error("names must not be empty")]
     EmptyName,
@@ -56,26 +61,27 @@ pub enum StepOutcome {
     NotRun,
 }
 
-/// A step's name and outcome.
+/// A node's name and outcome.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StepRecord {
-    /// Step name.
+    /// Node name: a step's name, a parallel group's name or a branch's name.
     pub name: String,
     /// How it ended.
     pub outcome: StepOutcome,
 }
 
-/// The result of a workflow run: one record per step, in order.
+/// The result of a workflow run: one record per node, in order.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WorkflowOutcome {
     /// Workflow name.
     pub workflow: String,
-    /// Every step, in order, including those that did not run.
+    /// Every node, in order, including those that did not run. A parallel group's value maps
+    /// each child's name to its output; a branch's value is the chosen arm's output.
     pub steps: Vec<StepRecord>,
 }
 
 impl WorkflowOutcome {
-    /// The final value: the last step's output, only when every step completed.
+    /// The final value: the last node's output, only when every node completed.
     pub fn value(&self) -> Option<&Value> {
         if !self.is_completed() {
             return None;
@@ -86,14 +92,14 @@ impl WorkflowOutcome {
         }
     }
 
-    /// Whether every step completed.
+    /// Whether every node completed.
     pub fn is_completed(&self) -> bool {
         self.steps
             .iter()
             .all(|r| matches!(r.outcome, StepOutcome::Completed(_)))
     }
 
-    /// The outcome of the step called `name`.
+    /// The outcome of the node called `name`.
     pub fn step(&self, name: &str) -> Option<&StepOutcome> {
         self.steps
             .iter()
@@ -126,7 +132,7 @@ impl StepSchemas {
         self
     }
 
-    /// Check the step's output before the next step starts.
+    /// Check the step's output before the next node starts.
     #[must_use]
     pub fn output(mut self, schema: Value) -> Self {
         self.output = Some(schema);
@@ -141,10 +147,58 @@ struct Slot {
     schemas: StepSchemas,
 }
 
+impl Slot {
+    fn new(step: Box<dyn Step>, schemas: StepSchemas) -> Self {
+        Self {
+            name: step.name().to_owned(),
+            step,
+            schemas,
+        }
+    }
+}
+
+/// A child of a parallel group, boxed so the group can poll them together.
+type ChildFuture<'a> = Pin<Box<dyn Future<Output = Result<Value, StepError>> + Send + 'a>>;
+
+/// Chooses the arm a branch runs from its input: the arm's name, or `None` for no arm.
+type Selector = Box<dyn Fn(&Value) -> Option<String> + Send + Sync>;
+
+/// One node of a workflow.
+enum Node {
+    /// A single step.
+    Step(Slot),
+    /// Children run concurrently on the same input.
+    Parallel { name: String, steps: Vec<Slot> },
+    /// One arm runs, chosen from the input.
+    Branch {
+        name: String,
+        select: Selector,
+        arms: Vec<Slot>,
+    },
+}
+
+impl Node {
+    fn name(&self) -> &str {
+        match self {
+            Node::Step(slot) => &slot.name,
+            Node::Parallel { name, .. } | Node::Branch { name, .. } => name,
+        }
+    }
+
+    /// The steps that run as part of this node (the node itself for a single step).
+    fn children(&self) -> Vec<&Slot> {
+        match self {
+            Node::Step(slot) => vec![slot],
+            Node::Parallel { steps, .. } => steps.iter().collect(),
+            Node::Branch { arms, .. } => arms.iter().collect(),
+        }
+    }
+}
+
 /// Builds a [`Workflow`].
 pub struct WorkflowBuilder {
     name: String,
-    steps: Vec<Slot>,
+    nodes: Vec<Node>,
     observer: Option<Observer>,
 }
 
@@ -158,10 +212,46 @@ impl WorkflowBuilder {
     /// Append a step whose input and/or output is validated against JSON schemas.
     #[must_use]
     pub fn step_checked(mut self, step: impl Step + 'static, schemas: StepSchemas) -> Self {
-        self.steps.push(Slot {
-            name: step.name().to_owned(),
-            step: Box::new(step),
-            schemas,
+        self.nodes
+            .push(Node::Step(Slot::new(Box::new(step), schemas)));
+        self
+    }
+
+    /// Append a parallel group. Every step gets the same input and they run concurrently; the
+    /// group's output maps each step's name to its output. Fail-fast: the first step to fail
+    /// cancels the others, which end as cancelled, and the group fails with that error. The
+    /// steps are not schema-checked.
+    #[must_use]
+    pub fn parallel(mut self, name: impl Into<String>, steps: Vec<Box<dyn Step>>) -> Self {
+        let steps = steps
+            .into_iter()
+            .map(|step| Slot::new(step, StepSchemas::new()))
+            .collect();
+        self.nodes.push(Node::Parallel {
+            name: name.into(),
+            steps,
+        });
+        self
+    }
+
+    /// Append a branch. `select` reads the input and returns the name of one arm, which then
+    /// runs with the same input; the branch's output is that arm's output. No arm chosen, or
+    /// an unknown name, fails the branch. The arms are not schema-checked.
+    #[must_use]
+    pub fn branch(
+        mut self,
+        name: impl Into<String>,
+        select: impl Fn(&Value) -> Option<String> + Send + Sync + 'static,
+        arms: Vec<Box<dyn Step>>,
+    ) -> Self {
+        let arms = arms
+            .into_iter()
+            .map(|arm| Slot::new(arm, StepSchemas::new()))
+            .collect();
+        self.nodes.push(Node::Branch {
+            name: name.into(),
+            select: Box::new(select),
+            arms,
         });
         self
     }
@@ -176,44 +266,62 @@ impl WorkflowBuilder {
 
     /// Validate and build.
     pub fn build(self) -> Result<Workflow, WorkflowBuildError> {
-        if self.name.is_empty() || self.steps.iter().any(|s| s.name.is_empty()) {
+        if self.name.is_empty() {
             return Err(WorkflowBuildError::EmptyName);
         }
-        if self.steps.is_empty() {
+        if self.nodes.is_empty() {
             return Err(WorkflowBuildError::NoSteps);
         }
-        let mut seen = std::collections::HashSet::new();
-        for step in &self.steps {
-            if !seen.insert(step.name.as_str()) {
-                return Err(WorkflowBuildError::DuplicateStep(step.name.clone()));
+        let mut seen = HashSet::new();
+        for node in &self.nodes {
+            if node.name().is_empty() {
+                return Err(WorkflowBuildError::EmptyName);
             }
-            for (which, schema) in [
-                ("input", &step.schemas.input),
-                ("output", &step.schemas.output),
-            ] {
-                if let Some(schema) = schema {
-                    check_enforceable(schema).map_err(|reason| {
-                        WorkflowBuildError::UnsupportedSchema {
-                            step: step.name.clone(),
-                            which,
-                            reason,
-                        }
-                    })?;
+            // Group and branch names share the namespace with the steps inside them, so
+            // every outcome name is unique.
+            let is_group = !matches!(node, Node::Step(_));
+            if is_group && !seen.insert(node.name()) {
+                return Err(WorkflowBuildError::DuplicateStep(node.name().to_owned()));
+            }
+            if is_group && node.children().is_empty() {
+                return Err(WorkflowBuildError::EmptyGroup(node.name().to_owned()));
+            }
+            for slot in node.children() {
+                if slot.name.is_empty() {
+                    return Err(WorkflowBuildError::EmptyName);
+                }
+                if !seen.insert(slot.name.as_str()) {
+                    return Err(WorkflowBuildError::DuplicateStep(slot.name.clone()));
+                }
+                for (which, schema) in [
+                    ("input", &slot.schemas.input),
+                    ("output", &slot.schemas.output),
+                ] {
+                    if let Some(schema) = schema {
+                        check_enforceable(schema).map_err(|reason| {
+                            WorkflowBuildError::UnsupportedSchema {
+                                step: slot.name.clone(),
+                                which,
+                                reason,
+                            }
+                        })?;
+                    }
                 }
             }
         }
         Ok(Workflow {
             name: self.name,
-            steps: self.steps,
+            nodes: self.nodes,
             observer: self.observer,
         })
     }
 }
 
-/// Ordered steps run one after another.
+/// Nodes that run in order: steps, parallel groups and branches. There are no cycles, so a
+/// run is bounded by the number of nodes.
 pub struct Workflow {
     name: String,
-    steps: Vec<Slot>,
+    nodes: Vec<Node>,
     observer: Option<Observer>,
 }
 
@@ -222,7 +330,7 @@ impl Workflow {
     pub fn builder(name: impl Into<String>) -> WorkflowBuilder {
         WorkflowBuilder {
             name: name.into(),
-            steps: Vec::new(),
+            nodes: Vec::new(),
             observer: None,
         }
     }
@@ -232,30 +340,30 @@ impl Workflow {
         &self.name
     }
 
-    /// Run every step in order, feeding each output to the next step.
+    /// Run every node in order, feeding each output to the next node.
     ///
-    /// A step's input schema is checked before it runs and its output schema before the
-    /// next step starts. A failed, invalid or cancelled step ends the run: later steps are
-    /// [`StepOutcome::NotRun`] and earlier outcomes are kept. `cancel` is passed to every
-    /// step; once it fires, the next step is not started and is reported as cancelled.
+    /// A step's input schema is checked before it runs and its output schema before the next
+    /// node starts. A failed, invalid or cancelled node ends the run: later nodes are
+    /// [`StepOutcome::NotRun`] and earlier outcomes are kept. `cancel` reaches every step; once
+    /// it fires, the next node is not started and is reported as cancelled. Nothing is
+    /// persisted: use [`run_resumable`](Self::run_resumable) to keep progress.
     pub async fn run(&self, input: Value, cancel: CancellationToken) -> WorkflowOutcome {
-        let mut records = Vec::with_capacity(self.steps.len());
+        let mut records = Vec::with_capacity(self.nodes.len());
         let mut current = Some(input);
-        for slot in &self.steps {
+        for node in &self.nodes {
             let outcome = match current.take() {
                 None => StepOutcome::NotRun,
                 Some(_) if cancel.is_cancelled() => StepOutcome::Cancelled,
-                Some(input) => match self.run_slot(slot, input, &cancel).await {
-                    Ok(value) => {
+                Some(input) => match self.run_node(node, input, &cancel).await {
+                    StepOutcome::Completed(value) => {
                         current = Some(value.clone());
                         StepOutcome::Completed(value)
                     }
-                    Err(StepError::Cancelled) => StepOutcome::Cancelled,
-                    Err(error) => StepOutcome::Failed(error),
+                    other => other,
                 },
             };
             records.push(StepRecord {
-                name: slot.name.clone(),
+                name: node.name().to_owned(),
                 outcome,
             });
         }
@@ -263,6 +371,161 @@ impl Workflow {
             workflow: self.name.clone(),
             steps: records,
         }
+    }
+
+    /// Like [`run`](Self::run), but saves a checkpoint to `store` after each node completes
+    /// and, when `run` already has a checkpoint, resumes from it.
+    ///
+    /// A resumed run does not run the nodes its checkpoint records as completed: they are
+    /// reported as `Completed` with the stored value, and the next node gets the last stored
+    /// value as input. A node that failed or was cancelled is not recorded, so resuming a
+    /// failed run runs that node again. A checkpoint for another workflow, another input or
+    /// another node list is a [`CheckpointError::Mismatch`]: the run is not restarted silently.
+    ///
+    /// Delivery is at least once. A node that was running when the process died runs again on
+    /// resume, so steps with side effects must be idempotent. A parallel group is one unit: a
+    /// crash inside it reruns the whole group.
+    pub async fn run_resumable(
+        &self,
+        run: &RunId,
+        store: &dyn CheckpointStore,
+        input: Value,
+        cancel: CancellationToken,
+    ) -> Result<WorkflowOutcome, CheckpointError> {
+        let names: Vec<&str> = self.nodes.iter().map(Node::name).collect();
+        let mut checkpoint = match store.load(run).await? {
+            Some(saved) => {
+                saved.verify(&self.name, &input, &names)?;
+                saved
+            }
+            None => {
+                // Record the input and the node list before anything runs, so a resume can
+                // check them.
+                let fresh = Checkpoint::new(
+                    &self.name,
+                    input.clone(),
+                    names.iter().map(|name| (*name).to_owned()).collect(),
+                );
+                store.save(run, &fresh).await?;
+                fresh
+            }
+        };
+
+        let mut records = Vec::with_capacity(self.nodes.len());
+        for entry in &checkpoint.completed {
+            records.push(StepRecord {
+                name: entry.name.clone(),
+                outcome: StepOutcome::Completed(entry.output.clone()),
+            });
+        }
+        let done = checkpoint.completed.len();
+        let mut current = Some(match checkpoint.completed.last() {
+            Some(entry) => entry.output.clone(),
+            None => input,
+        });
+
+        for node in &self.nodes[done..] {
+            let outcome = match current.take() {
+                None => StepOutcome::NotRun,
+                Some(_) if cancel.is_cancelled() => StepOutcome::Cancelled,
+                Some(input) => match self.run_node(node, input, &cancel).await {
+                    StepOutcome::Completed(value) => {
+                        checkpoint.completed.push(CheckpointEntry {
+                            name: node.name().to_owned(),
+                            output: value.clone(),
+                        });
+                        store.save(run, &checkpoint).await?;
+                        current = Some(value.clone());
+                        StepOutcome::Completed(value)
+                    }
+                    other => other,
+                },
+            };
+            records.push(StepRecord {
+                name: node.name().to_owned(),
+                outcome,
+            });
+        }
+        Ok(WorkflowOutcome {
+            workflow: self.name.clone(),
+            steps: records,
+        })
+    }
+
+    async fn run_node(&self, node: &Node, input: Value, cancel: &CancellationToken) -> StepOutcome {
+        match node {
+            Node::Step(slot) => to_outcome(self.run_slot(slot, input, cancel).await),
+            Node::Parallel { steps, .. } => self.run_parallel(steps, input, cancel).await,
+            Node::Branch { name, select, arms } => {
+                let Some(arm_name) = select(&input) else {
+                    return StepOutcome::Failed(StepError::Failed(format!(
+                        "branch `{name}` chose no arm"
+                    )));
+                };
+                match arms.iter().find(|arm| arm.name == arm_name) {
+                    Some(arm) => to_outcome(self.run_slot(arm, input, cancel).await),
+                    None => StepOutcome::Failed(StepError::Failed(format!(
+                        "branch `{name}` has no arm `{arm_name}`"
+                    ))),
+                }
+            }
+        }
+    }
+
+    async fn run_parallel(
+        &self,
+        steps: &[Slot],
+        input: Value,
+        cancel: &CancellationToken,
+    ) -> StepOutcome {
+        // Cancelling the group stops the siblings; the run's own token is left alone. Steps in a
+        // group stop cooperatively, like any step: a sibling that ignores the token delays the
+        // group's result until it returns.
+        let group = cancel.child_token();
+        let first_failure: Mutex<Option<StepError>> = Mutex::new(None);
+        let futures: Vec<ChildFuture<'_>> = steps
+            .iter()
+            .map(|slot| {
+                let input = input.clone();
+                let group = group.clone();
+                let first_failure = &first_failure;
+                Box::pin(async move {
+                    let result = self.run_slot(slot, input, &group).await;
+                    if let Err(error) = &result {
+                        // Any child ending its group's run stops the siblings. Only a real
+                        // failure is recorded, and only if the run itself was still live.
+                        if !matches!(error, StepError::Cancelled) && !cancel.is_cancelled() {
+                            first_failure
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .get_or_insert_with(|| error.clone());
+                        }
+                        group.cancel();
+                    }
+                    result
+                })
+                    as Pin<Box<dyn Future<Output = Result<Value, StepError>> + Send + '_>>
+            })
+            .collect();
+        let results = JoinAll::new(futures).await;
+
+        let failure = first_failure
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(error) = failure {
+            return StepOutcome::Failed(error);
+        }
+        let mut values = Map::new();
+        for (slot, result) in steps.iter().zip(results) {
+            match result {
+                Ok(value) => {
+                    values.insert(slot.name.clone(), value);
+                }
+                // With no recorded failure, the only other ending is cancellation.
+                Err(_) => return StepOutcome::Cancelled,
+            }
+        }
+        StepOutcome::Completed(Value::Object(values))
     }
 
     async fn run_slot(
@@ -305,6 +568,51 @@ impl Workflow {
             validate_args(schema, &value).map_err(StepError::InvalidOutput)?;
         }
         Ok(value)
+    }
+}
+
+fn to_outcome(result: Result<Value, StepError>) -> StepOutcome {
+    match result {
+        Ok(value) => StepOutcome::Completed(value),
+        Err(StepError::Cancelled) => StepOutcome::Cancelled,
+        Err(error) => StepOutcome::Failed(error),
+    }
+}
+
+/// Polls all futures until each has finished and returns their outputs in order. Used for
+/// parallel groups, where every child is driven on the same task.
+struct JoinAll<'a, T> {
+    futures: Vec<Pin<Box<dyn Future<Output = T> + Send + 'a>>>,
+    outputs: Vec<Option<T>>,
+}
+
+impl<'a, T> JoinAll<'a, T> {
+    fn new(futures: Vec<Pin<Box<dyn Future<Output = T> + Send + 'a>>>) -> Self {
+        let outputs = std::iter::repeat_with(|| None)
+            .take(futures.len())
+            .collect();
+        Self { futures, outputs }
+    }
+}
+
+impl<T: Unpin> Future for JoinAll<'_, T> {
+    type Output = Vec<T>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.get_mut();
+        let mut pending = false;
+        for (future, output) in this.futures.iter_mut().zip(this.outputs.iter_mut()) {
+            if output.is_none() {
+                match future.as_mut().poll(cx) {
+                    Poll::Ready(value) => *output = Some(value),
+                    Poll::Pending => pending = true,
+                }
+            }
+        }
+        if pending {
+            return Poll::Pending;
+        }
+        Poll::Ready(this.outputs.drain(..).flatten().collect())
     }
 }
 

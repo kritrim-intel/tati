@@ -17,7 +17,7 @@ tools, memory, and context management.
 | `tool` | `Tool` trait and `ToolSet` |
 | `agent` | `Agent` and its builder: the tool loop, `run` and `run_stream` |
 | `runtime` | `Context`, `AgentEvent`, `AgentResponse`, cancellation |
-| `workflow` | Sequential workflows with validated JSON handoffs |
+| `workflow` | Workflows with validated JSON handoffs, parallel groups, branches and resumable checkpoints |
 
 ## Target models
 

@@ -1,15 +1,21 @@
 //! Workflow layer: ordered steps that pass JSON from one to the next.
 //!
-//! A [`Step`] takes a JSON value and returns a JSON value. A [`Workflow`] runs steps in
-//! order and reports a named [`StepOutcome`] for each. Sequential only: there are no graphs,
-//! branches or checkpoints.
+//! A [`Step`] takes a JSON value and returns a JSON value. A [`Workflow`] runs its nodes in
+//! order and reports a named [`StepOutcome`] for each: a step, a parallel group of steps, or a
+//! branch that runs one of its arms. A run can save a checkpoint after each node and resume from
+//! it. There are no cycles.
 
 mod agent_step;
+mod checkpoint;
 mod run;
 mod schema;
 mod step;
 
 pub use agent_step::AgentStep;
+pub use checkpoint::{
+    CHECKPOINT_VERSION, Checkpoint, CheckpointEntry, CheckpointError, CheckpointStore,
+    FileCheckpointStore, RunId,
+};
 pub use run::{
     StepOutcome, StepRecord, StepSchemas, Workflow, WorkflowBuildError, WorkflowBuilder,
     WorkflowOutcome,

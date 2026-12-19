@@ -5,7 +5,7 @@ with its request, response and stream-event types, the OpenAI-compatible client,
 module, `testing::MockModel`, and the agent (builder, loop, events, streaming,
 cancellation). Milestone 2.1 adds the `Retry` wrapper and `ConcurrencyLimit`; Milestone 2.2
 adds constrained output (`output` module) and `ModelCapabilities`. Milestone 3.3 adds bounded
-memory recall (`memory` module). Milestone 3.6 adds the sequential `workflow` module. Config is not built yet.
+memory recall (`memory` module). Milestone 3.6 adds the `workflow` module; parallel groups, branches and resumable checkpoints follow (ticket #12). Config is not built yet.
 
 Tati (তাঁতি) is the Bengali word for a weaver. The library weaves models, tools, agents
 and workflows into intelligent systems. Goals: lightweight, local-first, modular,
@@ -94,7 +94,7 @@ src/
   tool/            # Tool trait, ToolSet, ToolOutput
   agent/           # Agent, AgentBuilder, AgentResponse
   memory/          # Memory trait and an in-memory implementation
-  workflow/        # Step, AgentStep, Workflow (sequential, JSON in and out)
+  workflow/        # Step, AgentStep, Workflow (steps, parallel groups, branches, checkpoints; JSON in and out)
   runtime/         # Context, events, cancellation, the agent loop executor
   session/         # SessionStore, Session, FileSessionStore (versioned snapshots)
 ```
@@ -743,19 +743,18 @@ Not supported: OAuth, sampling, roots, subscriptions. Tests run against a server
 in `tests/mcp_server`, over a duplex stream, a real child process and a local HTTP socket.
 Guide: `docs/guide/1-tools/04-mcp.md`.
 
-### Workflow (Milestone 3.6)
+### Workflow (Milestone 3.6, with ticket #12)
 
-Sequential only. `Step` is an object-safe async trait over `serde_json::Value`
+Nodes run in order. `Step` is an object-safe async trait over `serde_json::Value`
 (`run(input, &StepContext) -> Result<Value, StepError>`); `function_step` wraps an async
 closure and `AgentStep` adapts an `Arc<Agent>` (fresh `Context` per run, optional
 `OutputConstraint` decoding). `Workflow::builder` takes ordered steps, optionally with
 `StepSchemas` (input and output JSON schemas checked with the tool validator, so a
 structured handoff is valid before the next step starts). `run(input, cancel)` returns a
-`WorkflowOutcome` of named `StepOutcome`s (`Completed`, `Failed`, `Cancelled`, `NotRun`); the
-first non-completed step stops the run and earlier outcomes are kept. An observer receives
+`WorkflowOutcome` of named `StepOutcome`s (`Completed`, `Failed`, `Cancelled`, `NotRun`), one per node; the
+first non-completed node stops the run and earlier outcomes are kept. An observer receives
 `WorkflowEvent`s tagged with workflow and step name, including every `AgentEvent` of an agent
-step. `workflow` imports `agent`; `agent` never imports `workflow`. No graphs, branches or
-checkpoints. Schemas are used as written (open objects stay open, `false` rejects) and
+step. `workflow` imports `agent`; `agent` never imports `workflow`. Nodes are steps, `parallel` groups (same input, output keyed by child name, a failing child cancels its siblings and fails the group) and `branch` nodes (a selector picks one arm); there are no cycles. `run_resumable` saves a `Checkpoint` through an injected `CheckpointStore` after each completed node, keyed by a validated `RunId`, and resumes from it: completed nodes are not rerun, and a different workflow, input or node list is refused. Delivery is at least once; `FileCheckpointStore` writes one file per run through a temporary file and a rename. Schemas are used as written (open objects stay open, `false` rejects) and
 unenforceable ones (`$ref`, `pattern`, ...) fail `build()`. Step panics become `Failed`
 outcomes, observer panics are ignored, cancellation also races an agent run so a hung hook
 cannot block it. Migration: the draft synchronous `Step`/`Workflow::new/then/run(&str)` is

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+Workflows gain parallel groups (fail-fast), branches that pick one arm, and resumable runs: `run_resumable` checkpoints each completed node through a `CheckpointStore` (`FileCheckpointStore`).
+
 ## 0.1.1
 
 Validate the GitHub Actions trusted publishing workflow for both crates.

@@ -1,12 +1,15 @@
 # Workflow: Step, Workflow, AgentStep
 
-Read this to chain functions and agents into a repeatable sequential task.
+Read this to chain functions and agents into a repeatable task: steps in order, parallel groups,
+branches, and runs that resume from checkpoints.
 
 ## Contents
 
 - Build and run
 - Steps
+- Parallel groups and branches
 - Validated handoffs
+- Resumable runs
 - Agent steps
 - Outcomes, events, cancellation
 - Rules
@@ -18,12 +21,15 @@ let wf = Workflow::builder("name")
     .step(function_step("a", |input, ctx| async move { Ok(json!(1)) }))
     .step_checked(AgentStep::new("b", Arc::new(agent)).output(constraint),
                   StepSchemas::new().output(schema))
+    .parallel("both", vec![Box::new(function_step("x", f)), Box::new(function_step("y", g))])
+    .branch("pick", |v| Some("x".into()), vec![Box::new(function_step("x", f))])
     .observer(|e: &WorkflowEvent| { /* workflow, step, kind */ })
-    .build()?;                                   // WorkflowBuildError: no steps, empty or duplicate name
+    .build()?;                                   // WorkflowBuildError: no nodes, empty or duplicate name, empty group/branch
 let outcome = wf.run(json!("input"), CancellationToken::new()).await;   // no Result
+// resumable: wf.run_resumable(&RunId::new("id")?, &FileCheckpointStore::new(dir), input, token).await?
 ```
 
-All of it is in `tati::workflow`. Sequential only: no graphs, branches or checkpoints.
+All of it is in `tati::workflow`. Nodes run once each, top to bottom: no loops or graphs.
 
 ## Steps
 
@@ -33,12 +39,31 @@ All of it is in `tati::workflow`. Sequential only: no graphs, branches or checkp
 - `StepError`: `Failed(String)`, `Cancelled`, `InvalidInput`, `InvalidOutput`, `Model`,
   `Incomplete`, `Hook`, `Output`, `Panicked`.
 
+## Parallel groups and branches
+
+- `parallel(name, Vec<Box<dyn Step>>)`: children run at once on the same input; output is an object
+  keyed by child name. The first child to fail cancels the others (they end `Cancelled`) and the
+  group fails with that error. A child that returns `Cancelled` also stops its siblings. Children
+  must watch `ctx.cancel()`. Children are not schema-checked.
+- `branch(name, select, Vec<Box<dyn Step>>)`: `select(&input) -> Option<String>` picks one arm by name;
+  it runs with the same input. No arm or an unknown name fails the branch.
+
 ## Validated handoffs
 
 `StepSchemas::new().input(schema).output(schema)` with `step_checked`. Input is checked before
 the step runs, output before the next step starts. Same validator as tool arguments, schema used as
 written (objects stay open unless `additionalProperties: false`; `false` rejects). `$ref`, `pattern`,
 `format`, `minItems`... fail `build()` with `UnsupportedSchema`.
+
+## Resumable runs
+
+`run_resumable(&RunId, &dyn CheckpointStore, input, token)` saves a checkpoint after each node and
+resumes from it with the same run id. Completed nodes are not run again (reported as `Completed`
+with the stored value); a failed node runs again. A checkpoint for another workflow, input or node
+list is `CheckpointError::Mismatch`. Delivery is at least once: a node running at a crash runs again,
+so side-effecting steps must be idempotent. `FileCheckpointStore::new(dir)` keeps one `<run>.json`
+per run (temp file, sync, rename). `RunId` is letters, digits, `-`, `_`, `.`, at most 128 characters.
+`run` (no store) saves nothing.
 
 ## Agent steps
 
@@ -50,10 +75,10 @@ cancelled runs fail or cancel the step.
 
 ## Outcomes, events, cancellation
 
-- `WorkflowOutcome { workflow, steps: Vec<StepRecord{name, outcome}> }`; `value()` is the last
-  output only when every step completed; `step(name)`, `is_completed()`.
+- `WorkflowOutcome { workflow, steps: Vec<StepRecord{name, outcome}> }`, one per node; `value()` is the last
+  output only when every node completed; `step(name)`, `is_completed()`.
 - `StepOutcome`: `Completed(Value)`, `Failed(StepError)`, `Cancelled`, `NotRun`. The first
-  non-completed step stops the run; earlier outcomes stay.
+  non-completed node stops the run; earlier outcomes stay.
 - Observer events: `StepStarted`, `Agent(AgentEvent)`, `StepFinished(StepStatus)`, each tagged
   with workflow and step name.
 - The token is cooperative; the workflow refuses to start a step once it has fired (rechecked after
@@ -63,6 +88,6 @@ cancelled runs fail or cancel the step.
 
 ## Rules
 
-- Sequential only: no graph, branch or checkpoint layer.
+- No loops or graphs: nodes run once, top to bottom.
 - Orchestration of agents belongs in delegation, not in a workflow.
-- Guide: `docs/guide/5-multi-agent/03-workflow.md`; example: `examples/workflow.rs`.
+- Guide: `docs/guide/5-multi-agent/03-workflow.md`; examples: `examples/workflow.rs`, `examples/durable_workflow.rs`.
