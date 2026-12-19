@@ -912,6 +912,10 @@ Evaluation snapshots pair a repeated report with its full dataset definition. Co
 
 `EvalSnapshotStore` is an object-safe async interface for saving, loading and listing named snapshots. Applications can inject implementations and report backend errors through `SnapshotStoreError::Io`. The existing `SnapshotStore` uses JSON files and temporary-file replacement. Feature `eval-sqlite` adds `SqliteSnapshotStore`, using a file-backed SQLite database and transactional SQL upserts; its blocking database operations run on Tokio blocking workers. Comparison validates loaded reports independently. Feature `eval-ui` embeds a compiled React UI and uses an optional Axum loopback service to list, inspect and compare snapshots through an injected store. The default UI is read-only; `serve_with_suites` additionally runs application-registered suites sequentially, reports in-memory per-case progress, supports cancellation and saves snapshots after each completed repeat. State-changing requests require the exact same Origin. Run status is not durable and only one run is active per server.
 
+The opt-in small-model example also has a `challenge` suite for multi-step tool calls,
+delegation with arithmetic, and fact use with a longer synthetic note. Its five-seed
+screen is preliminary and does not replace the 20-seed qualification gate.
+
 Token-limit evaluation checks use the run's reported input, output or total usage. The
 stream records incomplete token metadata explicitly, and run usage sinks propagate
 incompleteness through delegated agents. Retries or failed calls with uncertain usage

@@ -90,16 +90,72 @@ cargo run --example small_model_eval       # offline, scripted MockModels
 
 - Tasks: one native `add` call, a two-tool sequence (`add` then `multiply`), a structured
   verdict with an integer bounded to 1..=10, and a delegation to two specialists.
+- Set `TATI_EVAL_SUITE=challenge` for three harder cases: a three-step arithmetic chain,
+  delegation followed by arithmetic, and using a fact at the beginning of a long synthetic
+  note before an arithmetic tool call. Their checks require the calls and final answer, not just a plausible
+  answer. The note scales with the available input budget, but tokenizer estimates differ;
+  inspect recorded usage and do not treat it as an exact near-limit test.
+- Five runs are a preliminary screen, not the 20-seed qualification gate. Set
+  `TATI_EVAL_SEEDS=0,1,2,3,6` to include the previously problematic 9B delegation seeds;
+  explicit seeds override `TATI_EVAL_RUNS`.
 - Configurations: native tool calls and `ToolCallMode::PromptJson`, each with and without
   `ToolRepairPolicy`.
 - Environment: `TATI_MODEL`, `TATI_EVAL_RUNS` (default 5), `TATI_BACKEND`, `TATI_BASE_URL`,
-  `TATI_EVAL_CONFIG` (run one configuration, e.g. `"native, repair"`), `TATI_THINKING`
+  `TATI_EVAL_CONFIG` (run one configuration, e.g. `"native, repair"`), `TATI_EVAL_SUITE`,
+  `TATI_EVAL_SEEDS`, `TATI_THINKING`
   (`on`/`off`) and `TATI_EVAL_OUT` (append one JSON line per run, with the transcript).
-- Live runs share one sampling profile and use the run index as the seed. Each failure is
+- Live runs share one sampling profile and use explicit seeds, or the run index by default. Each failure is
   listed with its class.
 - The gate and the measured results are in [the small-model qualification](03-qualification.md).
 - A transport failure or timeout counts as a failed run.
 - Unload the model afterwards with `ollama stop <model>`.
+
+### Preliminary challenge screen
+
+On 19 December 2026, Ollama 0.40.16 ran the challenge suite on a GeForce RTX 4060
+Laptop GPU (8 GiB). Both Qwen3.5 4B (`d8b0f5e9760c`) and 9B (`6488c96fa5fa`)
+reported 100% GPU at both 4,096 and 8,192 effective context tokens. Native tools, two
+repair attempts, thinking off, a 1,024-token generation reserve, and seeds 0, 1, 2, 3,
+and 6 were used. This targeted sample intentionally includes two seeds that failed
+9B delegation previously; it is not an unbiased reliability estimate or qualification.
+
+| Model | Context | Three-step arithmetic | Delegation and arithmetic | Long-note fact use |
+| --- | ---: | ---: | ---: | ---: |
+| 4B | 4096 | 5/5 | 5/5 | 5/5 |
+| 9B | 4096 | 5/5 | 3/5 | 5/5 |
+| 4B | 8192 | 5/5 | 5/5 | 4/5 |
+| 9B | 8192 | 5/5 | 3/5 | 5/5 |
+
+9B received incorrect specialist facts at seeds 1 and 6 in both windows. At seed 1,
+the returned price was 100 instead of 19; at seed 6, the returned stock code was 3452
+instead of KX-7731. The 4B 8K long-note failure returned the correct answer without the
+required tool call. All three-step trials passed before a subsequent scoring fix made
+swapped operands acceptable. A later check also requires both distinct specialists to be
+called; every recorded delegation trial requested both roles. A later check also separates
+missing delegation from an incorrect specialist fact and enforces the final arithmetic after
+delegation. Raw records label the four 9B failures `missed specialist`; the more precise
+current label is `wrong specialist fact`. These changes did not alter pass counts. The
+screen used the development checkout before these fixes; local records include the benchmark
+binary and source hashes. Raw synthetic transcripts and recorded
+processor placement remain on the benchmark machine. Token counts are aggregated over model calls, not a measure of a
+single prompt's occupancy. These long-note cases do not test near-limit truncation.
+
+To reproduce, start an Ollama server with the chosen effective context, one parallel slot,
+`OLLAMA_KV_CACHE_TYPE=q8_0` and `OLLAMA_FLASH_ATTENTION=1`. The measured run used a
+dedicated server on port 11435; verify placement with `ollama ps` and use a separate
+output file for each model and window:
+
+```bash
+TATI_MODEL=qwen3.5:9b TATI_BACKEND=ollama TATI_CTX=4096 TATI_RESERVE=1024 \
+  TATI_BASE_URL=http://127.0.0.1:11435/v1 TATI_THINKING=off \
+  TATI_EVAL_SUITE=challenge TATI_EVAL_SEEDS=0,1,2,3,6 \
+  TATI_EVAL_CONFIG='native, repair' TATI_EVAL_OUT=challenge-9b-4096.jsonl \
+  cargo run --release --example small_model_eval
+```
+
+Set `TATI_BASE_URL` when using a dedicated server, and use the same seed list for each
+comparison. Restart or reconfigure the server before switching windows, and verify its
+effective context rather than relying on `TATI_CTX` alone.
 
 Related: [context management](../3-context/01-context-management.md),
 [constrained output](../2-models/04-constrained-output.md), [prompt tools](../2-models/05-prompt-tool-protocol.md),

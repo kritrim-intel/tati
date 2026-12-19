@@ -28,7 +28,8 @@ Context management is opt-in. The default policy uses a 32k window; configure
 choose another window and reply reserve. Match the server configuration and allow room for
 tool schemas and template overhead. Estimates are approximate. See
 [small-model readiness](docs/guide/6-quality/02-small-model-readiness.md) and the
-[qualification guide](docs/guide/6-quality/03-qualification.md) for running the baseline.
+[qualification guide](docs/guide/6-quality/03-qualification.md) for the baseline and the
+optional harder multi-step, delegation and long-context screening cases.
 
 ## Status
 
