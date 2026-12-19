@@ -1278,3 +1278,43 @@ async fn modern_checkpoint_missing_structure_is_corrupt() {
         Err(tati::workflow::CheckpointError::Corrupt(_))
     ));
 }
+
+#[tokio::test]
+async fn checkpoint_validation_preserves_a_valid_precreated_record() {
+    let dir = temp_dir("precreated");
+    let store = FileCheckpointStore::new(&dir);
+    let run = run_id("precreated");
+    let workflow = Workflow::builder("w")
+        .version("1")
+        .step(function_step("a", |value, _| async move { Ok(value) }))
+        .build()
+        .unwrap();
+    let mut record = workflow.new_checkpoint(json!(1));
+    store.save(&run, &record).await.unwrap();
+    record.revision = 1;
+
+    record.legacy_structure = true;
+    assert!(matches!(
+        store.save(&run, &record).await,
+        Err(CheckpointError::Corrupt(_))
+    ));
+    record.legacy_structure = false;
+    record.structure = Some(vec![vec!["step".into(), "wrong".into()]]);
+    assert!(matches!(
+        store.save(&run, &record).await,
+        Err(CheckpointError::Corrupt(_))
+    ));
+
+    let outcome = workflow
+        .run_resumable(&run, &store, json!(1), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(outcome.value(), Some(&json!(1)));
+
+    std::fs::write(dir.join("future.json"), br#"{"version":99,"revision":1}"#).unwrap();
+    assert!(matches!(
+        store.load(&run_id("future")).await,
+        Err(CheckpointError::UnsupportedVersion(99))
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+}

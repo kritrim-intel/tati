@@ -4,6 +4,8 @@
 
 Workflows gain parallel groups (fail-fast), branches that pick one arm, and resumable runs: `run_resumable` checkpoints each completed node through a `CheckpointStore` (`FileCheckpointStore`).
 
+Custom workflow checkpoint stores must now implement exclusive run claims and compare-and-increment saves. Use `Workflow::new_checkpoint` to construct a resumable record with its workflow structure.
+
 ## 0.1.1
 
 Validate the GitHub Actions trusted publishing workflow for both crates.

@@ -149,7 +149,15 @@ Older checkpoints load with missing metadata defaulted; their original child str
 recorded and therefore cannot be checked. Legacy records have an empty workflow version;
 resume them without `.version(...)`; start a new run id when adopting an explicit version.
 Custom stores must implement atomic revision checks and
-exclusive `claim`; the default claim refuses execution. The ordinary `run` path does not persist.
+exclusive `claim`; the default claim refuses execution. Use
+`Workflow::new_checkpoint(input)` if a caller needs to create an initial record before running.
+Ordinary `run` does not persist. Dropping its future emits a cancelled finish event for
+any started step whose finish event has yet to fire.
+
+An attempt counts a persisted execution reservation. A process may stop or cancellation
+may arrive after the reservation and before the node is dispatched. The structure check
+covers node kinds and names. Bump the workflow version when schemas, branch selectors,
+or step behavior change.
 
 ## Agent steps
 

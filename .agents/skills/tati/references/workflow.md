@@ -65,7 +65,9 @@ input or node structure is refused. Legacy records lack child structure and cann
 `store.inspect(&run)` reports status, next node and attempts. Cancellation is persisted when
 observed, and a cancelled run cannot resume implicitly; start a new run id. An OS lock excludes
 concurrent file-store runners (`Busy`); saves use atomic revision checks (`StaleRevision`).
-Custom stores must implement exclusive `claim` and atomic revision-checked saves. The ordinary
+Custom stores must implement exclusive `claim` and atomic revision-checked saves. Use
+`Workflow::new_checkpoint(input)` to pre-create a record. Attempts count persisted
+reservations and may include a reservation interrupted before dispatch. The ordinary
 `run` does not persist and its durable context metadata is `None`.
 
 ## Agent steps

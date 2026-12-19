@@ -169,7 +169,7 @@ pub struct Checkpoint {
     /// Last persisted status.
     #[serde(default)]
     pub status: CheckpointStatus,
-    /// Attempts made for each node.
+    /// Persisted execution reservations for each node. A reservation can precede dispatch.
     #[serde(default)]
     pub attempts: Vec<u64>,
     /// Encoded node kinds and child names; absent on legacy checkpoints.
@@ -184,8 +184,8 @@ pub struct Checkpoint {
 
 impl Checkpoint {
     /// An empty checkpoint for a run of `workflow` that starts with `input`, whose nodes are
-    /// named `nodes`, in order. Set `structure` before resuming, or let
-    /// [`Workflow::run_resumable`](super::Workflow::run_resumable) create checkpoints.
+    /// named `nodes`, in order. For a resumable record with its workflow structure, use
+    /// [`Workflow::new_checkpoint`](super::Workflow::new_checkpoint).
     pub fn new(workflow: impl Into<String>, input: Value, nodes: Vec<String>) -> Self {
         Self {
             version: CHECKPOINT_VERSION,
@@ -235,14 +235,35 @@ impl Checkpoint {
                 "attempt count does not match nodes".into(),
             ));
         }
-        if self
-            .structure
-            .as_ref()
-            .is_some_and(|s| s.len() != self.nodes.len())
-        {
-            return Err(CheckpointError::Corrupt(
-                "node structure does not match nodes".into(),
-            ));
+        if let Some(structure) = &self.structure {
+            if self.legacy_structure {
+                return Err(CheckpointError::Corrupt(
+                    "contradictory checkpoint structure metadata".into(),
+                ));
+            }
+            if structure.len() != self.nodes.len()
+                || structure.iter().zip(&self.nodes).any(|(entry, node)| {
+                    match entry.split_first() {
+                        Some((kind, children)) if kind == "step" => {
+                            children.len() != 1 || children.first() != Some(node)
+                        }
+                        Some((kind, children)) if kind == "parallel" || kind == "branch" => {
+                            children.is_empty()
+                                || children.iter().any(String::is_empty)
+                                || children
+                                    .iter()
+                                    .collect::<std::collections::HashSet<_>>()
+                                    .len()
+                                    != children.len()
+                        }
+                        _ => true,
+                    }
+                })
+            {
+                return Err(CheckpointError::Corrupt(
+                    "node structure does not match nodes".into(),
+                ));
+            }
         }
         if self.status == CheckpointStatus::Running
             && (self.completed.len() == self.nodes.len()
@@ -334,6 +355,14 @@ impl Checkpoint {
 fn decode_checkpoint(bytes: &[u8]) -> Result<Checkpoint, CheckpointError> {
     let value: Value = serde_json::from_slice(bytes)
         .map_err(|error| CheckpointError::Corrupt(error.to_string()))?;
+    if let Some(version) = value
+        .get("version")
+        .and_then(Value::as_u64)
+        .and_then(|version| u32::try_from(version).ok())
+        && version != CHECKPOINT_VERSION
+    {
+        return Err(CheckpointError::UnsupportedVersion(version));
+    }
     if let Some(fields) = value.as_object()
         && !fields.contains_key("legacy_structure")
         && [
@@ -352,11 +381,6 @@ fn decode_checkpoint(bytes: &[u8]) -> Result<Checkpoint, CheckpointError> {
     }
     let checkpoint: Checkpoint = serde_json::from_value(value)
         .map_err(|error| CheckpointError::Corrupt(error.to_string()))?;
-    if checkpoint.legacy_structure && checkpoint.structure.is_some() {
-        return Err(CheckpointError::Corrupt(
-            "contradictory checkpoint structure metadata".into(),
-        ));
-    }
     checkpoint.validate()?;
     Ok(checkpoint)
 }
