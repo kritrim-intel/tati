@@ -1,23 +1,76 @@
-# TaTi
+# TaTi (তাঁতি)
 
 <p align="center">
   <img src="assets/tati-logo.png" alt="TaTi logo" width="400">
 </p>
 
-TaTi is a lightweight, local-first Rust library for building AI agents with models,
-tools, memory, and context management.
+TaTi (তাঁতি, Bengali for “weaver”) is a lightweight, local-first Rust library for
+building your own agent harness around local LLMs. It brings together model
+streaming, tool execution, memory, and context management, and runs with Ollama
+or llama.cpp. TaTi also powers the Kritrim OS agent harness.
 
-## Core components
+## Build a local agent
 
-| Module | Purpose |
-| --- | --- |
-| `message` | `Message`, `ToolCall`, and `Usage`, shared across the library |
-| `error` | `Error` and `ModelError` with an HTTP error classifier |
-| `model` | Async `ChatModel` trait, request/response types, stream events |
-| `tool` | `Tool` trait and `ToolSet` |
-| `agent` | `Agent` and its builder: the tool loop, `run` and `run_stream` |
-| `runtime` | `Context`, `AgentEvent`, `AgentResponse`, cancellation |
-| `workflow` | Workflows with validated JSON handoffs, parallel groups, branches and resumable checkpoints with run claims and inspection |
+This example connects to a running Ollama server with Qwen3.5 4B. Set the server's
+context window to 8,192 tokens to match the agent's context policy.
+
+```rust
+use std::sync::Arc;
+use tati::{
+    agent::{Agent, Context, ContextBudget, ContextPolicy, RunLimits},
+    model::OpenAiCompatClient,
+};
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let model = Arc::new(OpenAiCompatClient::ollama("qwen3.5:4b").build()?);
+    let agent = Agent::builder("notes", model)
+        .instructions("Summarize notes in one sentence and preserve deadlines.")
+        .context_policy(ContextPolicy::new(
+            ContextBudget::new(8_192, 1_024).with_protocol_overhead(256),
+        ))
+        .limits(RunLimits::default().output_tokens(512))
+        .build()?;
+
+    let reply = agent
+        .run("Send the draft on Tuesday. Review it with Priya first.", Context::new())
+        .await?;
+    println!("{}", reply.text());
+    Ok(())
+}
+```
+
+The context policy reserves room for the reply and model protocol. The output
+limit budgets generation across model calls in a run. See the [run limits guide](docs/guide/4-agents/01-agent-loop.md#token-limits)
+for how enforcement works when a provider reports usage.
+
+From a checkout, try these examples without a model server. Leave `TATI_MODEL` unset for the first command:
+
+```sh
+cargo run --example agent
+cargo run --example run_limits
+cargo run --features eval --example support_eval
+```
+
+The [agent example](examples/agent.rs) registers an addition tool and streams
+tool calls and results. Set `TATI_MODEL=qwen3.5:4b` to run it against Ollama.
+The [run limits example](examples/run_limits.rs) shows the token limit stopping
+a repeated tool loop. The [support evaluation](examples/support_eval.rs) checks
+tool input and output and compares two versions of an agent on the same dataset.
+
+### See a regression in the trace
+
+The support agent looks up order B200 and receives `processing`. The baseline
+still tells the customer it shipped. The candidate reports the tool result
+correctly. The same two orders run twice against each agent:
+
+```text
+Overall: 2/4 -> 4/4 (Some(Improved))
+  processing order: 0/2 -> 2/2 (Some(Improved))
+```
+
+For runs you retain, open the [evaluation UI](docs/guide/6-quality/05-evaluation.md#browse-saved-snapshots)
+to inspect the answer, tool arguments, tool result and token usage for each case.
 
 ## Target models
 
@@ -36,7 +89,7 @@ is limited to that origin. See the [model client guide](docs/guide/2-models/02-m
 
 ## Status
 
-Crates.io publication status must be verified before release. Implemented so far: core types, the OpenAI-compatible client for Ollama and
+TaTi is available on crates.io as [`tati`](https://crates.io/crates/tati). The repository includes core types, the OpenAI-compatible client for Ollama and
 llama.cpp, tools, the agent loop, retry, constrained output, context management, hooks,
 approval and resume, sessions, memory (in RAM or in a file), agents as tools, delegation, workflows, and optional
 sandboxed tools and an MCP client. An agent can also be described by a [JSON document](docs/guide/4-agents/11-declarative-config.md), with tools and secrets supplied by code and environment. The guides cover each topic.

@@ -415,6 +415,21 @@ impl Workflow {
         }
     }
 
+    /// Build the initial record for this workflow and input without running it.
+    pub fn new_checkpoint(&self, input: Value) -> Checkpoint {
+        let mut checkpoint = Checkpoint::new(
+            &self.name,
+            input,
+            self.nodes
+                .iter()
+                .map(|node| node.name().to_owned())
+                .collect(),
+        );
+        checkpoint.workflow_version = self.version.clone();
+        checkpoint.structure = Some(self.nodes.iter().map(Node::structure).collect());
+        checkpoint
+    }
+
     /// Like [`run`](Self::run), but saves a checkpoint to `store` after each node completes
     /// and, when `run` already has a checkpoint, resumes from it.
     ///
@@ -460,13 +475,7 @@ impl Workflow {
             None => {
                 // Record the input and the node list before anything runs, so a resume can
                 // check them.
-                let mut fresh = Checkpoint::new(
-                    &self.name,
-                    input.clone(),
-                    names.iter().map(|name| (*name).to_owned()).collect(),
-                );
-                fresh.workflow_version = self.version.clone();
-                fresh.structure = Some(structure);
+                let mut fresh = self.new_checkpoint(input.clone());
                 store.save(run, &fresh).await?;
                 fresh.revision += 1;
                 fresh
