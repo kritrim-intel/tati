@@ -56,6 +56,10 @@ cargo fmt --all --check
 - Before finishing a change, `cargo fmt`, clippy and the full test run must pass.
 
 If the sandbox blocks `glab api` from reaching GitLab, retry with approved network access.
+If the crates.io API returns HTTP 403, verify published versions in the sparse registry index:
+`curl -fsS https://index.crates.io/ta/ti/tati` and
+`curl -fsS https://index.crates.io/ta/ti/tati-macros`. Inspect the JSON lines' `vers` and
+`yanked` fields for the version being checked.
 If `jq` is unavailable, parse `glab api` JSON output with Python’s `json` module.
 If `cargo test` reports `bind stub` with `PermissionDenied`, rerun the same command with
 approved localhost access so the mock servers can bind.
