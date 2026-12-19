@@ -50,11 +50,14 @@ often ends a turn with empty content and the answer in `reasoning`; use `Thinkin
 ## The evaluation harness
 
 `cargo run --release --example small_model_eval` with `TATI_MODEL`, `TATI_EVAL_RUNS` (default 5),
-`TATI_BACKEND`, `TATI_BASE_URL`, `TATI_EVAL_CONFIG`, `TATI_EVAL_SUITE`, `TATI_EVAL_SEEDS`, `TATI_THINKING`, `TATI_EVAL_OUT`. It prints a
+`TATI_BACKEND`, `TATI_BASE_URL`, `TATI_EVAL_CONFIG`, `TATI_EVAL_SUITE`, `TATI_EVAL_SEEDS`, `TATI_EVAL_TASKS` (comma-separated task labels from the selected suite), `TATI_THINKING`, `TATI_EVAL_OUT`. It prints a
 success-rate table for tasks (native tool call, two-tool sequence, bounded verdict, delegation)
 across native/PromptJson and with/without `ToolRepairPolicy`, then each failure's class. Unset `TATI_MODEL` runs offline with `MockModel`. Run `ollama stop <model>`
 when done. `TATI_EVAL_SUITE=challenge` selects multi-step arithmetic, delegation with
 arithmetic, and using a fact at the beginning of a longer synthetic note. The default five runs are a preliminary
 screen, not the qualification gate; inspect reported usage because the note is not an exact
 near-limit probe. For the 9B delegation seeds previously associated with failures, use
-`TATI_EVAL_SEEDS=0,1,2,3,6`; explicit seeds override the run count.
+`TATI_EVAL_SEEDS=0,1,2,3,6`; explicit seeds override the run count. Never run Ollama and
+`llama-server` at the same time; run backend phases sequentially. Captured streaming
+fixtures from both backends live in `tests/fixtures/streaming/` and are replayed by
+`tests/streaming_fixtures.rs`.

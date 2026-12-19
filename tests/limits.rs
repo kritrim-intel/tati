@@ -1,6 +1,8 @@
 //! Seam: `Agent::run`, `run_stream` and `resume` with `MockModel` turns that report usage.
 //! Asserts when a run stops, what it spent and what its history holds.
 
+mod common;
+
 use futures_core::Stream;
 use std::future::poll_fn;
 use std::pin::Pin;
@@ -727,4 +729,88 @@ async fn usage_read_by_a_retry_before_a_cancel_is_counted() {
 
     assert_eq!(response.finish_reason, FinishReason::Cancelled);
     assert_eq!(response.usage, usage(100, 10));
+}
+
+// ------------------------------------------------------------------ live (opt-in)
+//
+// Budget exhaustion on a real model: set `TATI_LIVE_OLLAMA_MODEL` or
+// `TATI_LIVE_LLAMA_SERVER_MODEL` (each with an optional `_URL`) to run. A tiny
+// total-token limit must stop the run after the crossing reply's tools ran.
+
+#[derive(Deserialize, schemars::JsonSchema)]
+struct AddArgs {
+    a: i64,
+    b: i64,
+}
+
+async fn live_token_limit(
+    model_var: &str,
+    url_var: &str,
+    preset: fn(&str) -> tati::model::OpenAiCompatBuilder,
+) {
+    let Some(model) = std::env::var(model_var).ok().filter(|m| !m.is_empty()) else {
+        return;
+    };
+    common::assert_only_live_backend(model_var);
+    let runs: usize = std::env::var("TATI_LIVE_RUNS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(3);
+    let mut limited = 0;
+    for _ in 0..runs {
+        let mut builder = preset(&model);
+        if let Ok(url) = std::env::var(url_var)
+            && !url.is_empty()
+        {
+            builder = builder.base_url(url);
+        }
+        let client: Arc<dyn ChatModel> =
+            Arc::new(builder.timeout(Duration::from_secs(180)).build().unwrap());
+        let add = FunctionTool::new(
+            "add",
+            "Add two integers a and b.",
+            |args: AddArgs, _: tati::tool::ToolContext| async move {
+                Ok(ToolOutput::new((args.a + args.b).to_string()))
+            },
+        );
+        let agent = Agent::builder("live", client)
+            .instructions("Use the add tool for arithmetic.")
+            .tool(add)
+            .limits(RunLimits::default().total_tokens(100))
+            .build()
+            .unwrap();
+        let response = agent
+            .run("What is 17 plus 25? Use the add tool.", Context::new())
+            .await
+            .unwrap();
+        assert!(response.error.is_none(), "{response:?}");
+        assert!(!response.summary.usage_incomplete, "{response:?}");
+        assert_paired(&response.context.messages);
+        if response.finish_reason == FinishReason::TokenLimit {
+            limited += 1;
+        }
+    }
+    println!("{model_var}: token limit stopped {limited}/{runs} runs");
+    // A structural budget check should not pass on a single lucky run.
+    assert!(limited * 2 > runs, "token limit did not stop most runs");
+}
+
+#[tokio::test]
+async fn live_ollama_token_limit_stops_the_run() {
+    live_token_limit(
+        "TATI_LIVE_OLLAMA_MODEL",
+        "TATI_LIVE_OLLAMA_URL",
+        tati::model::OpenAiCompatClient::ollama,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn live_llama_server_token_limit_stops_the_run() {
+    live_token_limit(
+        "TATI_LIVE_LLAMA_SERVER_MODEL",
+        "TATI_LIVE_LLAMA_SERVER_URL",
+        tati::model::OpenAiCompatClient::llama_server,
+    )
+    .await;
 }

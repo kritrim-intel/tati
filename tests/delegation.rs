@@ -2,6 +2,8 @@
 //! specialists, with `MockModel` models and recording tools. Asserts what each specialist's
 //! model was sent, the lead's history, and the shared depth and turn budget.
 
+mod common;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
@@ -1373,6 +1375,7 @@ async fn live_delegation(
     let Some(model) = std::env::var(model_var).ok().filter(|m| !m.is_empty()) else {
         return;
     };
+    common::assert_only_live_backend(model_var);
     let runs: usize = std::env::var("TATI_LIVE_RUNS")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -1444,7 +1447,10 @@ async fn live_delegation(
     println!(
         "{model}: delegated to both {delegated_both}/{runs}, correct answer {answered}/{runs}"
     );
-    assert!(delegated_both > 0, "no run reached both specialists");
+    assert!(
+        delegated_both * 2 > runs,
+        "most runs did not reach both specialists"
+    );
 }
 
 #[tokio::test]
@@ -1460,6 +1466,119 @@ async fn live_ollama_delegation_reaches_both_specialists() {
 #[tokio::test]
 async fn live_llama_server_delegation_reaches_both_specialists() {
     live_delegation(
+        "TATI_LIVE_LLAMA_SERVER_MODEL",
+        "TATI_LIVE_LLAMA_SERVER_URL",
+        tati::model::OpenAiCompatClient::llama_server,
+    )
+    .await;
+}
+
+// Nested delegation: lead -> manager -> worker on one shared budget. The
+// worker's fact is visible only inside its own tool, so a correct lead answer
+// proves both delegation levels ran on the real model.
+async fn live_nested_delegation(
+    model_var: &str,
+    url_var: &str,
+    preset: fn(&str) -> tati::model::OpenAiCompatBuilder,
+) {
+    let Some(model) = std::env::var(model_var).ok().filter(|m| !m.is_empty()) else {
+        return;
+    };
+    common::assert_only_live_backend(model_var);
+    let runs: usize = std::env::var("TATI_LIVE_RUNS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(3);
+    let client = |model: &str| {
+        let mut builder = preset(model);
+        if let Ok(url) = std::env::var(url_var)
+            && !url.is_empty()
+        {
+            builder = builder.base_url(url);
+        }
+        Arc::new(
+            builder
+                .timeout(std::time::Duration::from_secs(180))
+                .build()
+                .unwrap(),
+        ) as Arc<dyn ChatModel>
+    };
+    let mut reached_worker = 0;
+    let mut answered = 0;
+    for _ in 0..runs {
+        let model = client(&model);
+        let worker = Agent::builder("worker", model.clone())
+            .instructions("Call the stock_level tool, then reply with its value only.")
+            .tool(Fact {
+                name: "stock_level",
+                answer: "stock code KX-7731",
+            })
+            .max_iterations(3)
+            .finalize_on_exhaustion(true)
+            .build()
+            .unwrap();
+        let budget = DelegateBudget::new(2, 12);
+        let manager_tool = DelegateTool::builder(budget.clone())
+            .specialist("worker", "Does the lookup.", &worker)
+            .build()
+            .unwrap();
+        let manager = Agent::builder("manager", model.clone())
+            .instructions("Delegate to the worker once, then reply with its value only.")
+            .tool(manager_tool)
+            .max_iterations(4)
+            .finalize_on_exhaustion(true)
+            .build()
+            .unwrap();
+        let lead_tool = DelegateTool::builder(budget)
+            .specialist("manager", "Delegates the lookup to a worker.", &manager)
+            .build()
+            .unwrap();
+        let lead = Agent::builder("lead", model)
+            .instructions(
+                "You cannot know the stock code yourself. Delegate to the manager once, \
+                 then state the value it returns.",
+            )
+            .tool(lead_tool)
+            .max_iterations(6)
+            .finalize_on_exhaustion(true)
+            .build()
+            .unwrap();
+        let response = lead
+            .run("Give me the stock code of the widget.", Context::new())
+            .await
+            .unwrap();
+        let results = tool_results(&response.context.messages);
+        if results.iter().any(|r| !r.2 && r.1.contains("KX-7731")) {
+            reached_worker += 1;
+        }
+        if response.text().contains("KX-7731") {
+            answered += 1;
+        }
+    }
+    println!(
+        "{model_var}: nested delegation reached worker {reached_worker}/{runs}, correct answer {answered}/{runs}"
+    );
+    // Live models are uneven, but a structural check should not pass on a single
+    // lucky run: require a majority to reach the worker and answer correctly.
+    assert!(
+        reached_worker * 2 > runs && answered * 2 > runs,
+        "nested delegation did not mostly reach the worker and answer correctly"
+    );
+}
+
+#[tokio::test]
+async fn live_ollama_nested_delegation_reaches_the_worker() {
+    live_nested_delegation(
+        "TATI_LIVE_OLLAMA_MODEL",
+        "TATI_LIVE_OLLAMA_URL",
+        tati::model::OpenAiCompatClient::ollama,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn live_llama_server_nested_delegation_reaches_the_worker() {
+    live_nested_delegation(
         "TATI_LIVE_LLAMA_SERVER_MODEL",
         "TATI_LIVE_LLAMA_SERVER_URL",
         tati::model::OpenAiCompatClient::llama_server,

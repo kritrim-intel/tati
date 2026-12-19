@@ -1106,6 +1106,7 @@ fn live_client(
     preset: fn(&str) -> tati::model::OpenAiCompatBuilder,
 ) -> Option<Arc<dyn ChatModel>> {
     let model = std::env::var(model_var).ok().filter(|m| !m.is_empty())?;
+    common::assert_only_live_backend(model_var);
     let mut builder = preset(&model);
     if let Ok(url) = std::env::var(url_var)
         && !url.is_empty()

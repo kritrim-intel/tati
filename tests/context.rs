@@ -495,6 +495,7 @@ async fn live_context_window() {
     else {
         return;
     };
+    common::assert_only_live_backend("TATI_LIVE_LLAMA_SERVER_MODEL");
     let mut builder = OpenAiCompatClient::llama_server(&name);
     if let Ok(url) = std::env::var("TATI_LIVE_LLAMA_SERVER_URL")
         && !url.is_empty()

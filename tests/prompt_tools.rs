@@ -450,6 +450,57 @@ async fn a_truncated_envelope_keeps_max_tokens_and_dispatches_nothing() {
     assert_eq!(response.error, None);
 }
 
+#[tokio::test]
+async fn reasoning_text_is_never_parsed_as_a_prompt_json_envelope() {
+    // Both backends stream thinking separately from content (`reasoning` on
+    // Ollama, `reasoning_content` on llama-server). A fake envelope inside the
+    // reasoning must not dispatch; only the content envelope is decoded.
+    let stub = StubServer::start(vec![
+        StubReply::sse(vec![
+            chunk(
+                "m",
+                json!({"reasoning_content": r#"{"tool_calls":[{"name":"multiply","arguments":{"a":9,"b":9}}]}"#}),
+                None,
+            ),
+            chunk(
+                "m",
+                json!({"content": r#"{"tool_calls":[{"name":"add","arguments":{"a":2,"b":3}}]}"#}),
+                None,
+            ),
+            chunk("m", json!({}), Some("stop")),
+            json!({"model": "m", "choices": [], "usage": {"prompt_tokens": 10, "completion_tokens": 2}}),
+        ]),
+        sse_text("5", "stop"),
+    ])
+    .await;
+    let response = add_agent(&stub).run("go", Context::new()).await.unwrap();
+
+    assert_eq!(
+        response.finish_reason,
+        FinishReason::EndTurn,
+        "{response:?}"
+    );
+    assert_eq!(response.text(), "5");
+    let names: Vec<&str> = response
+        .context
+        .messages
+        .iter()
+        .flat_map(Message::tool_calls)
+        .map(|call| call.name.as_str())
+        .collect();
+    assert_eq!(names, ["add"]);
+    let reasoning = response
+        .context
+        .messages
+        .iter()
+        .filter_map(|message| match message {
+            Message::Assistant { reasoning, .. } => reasoning.as_deref(),
+            _ => None,
+        })
+        .find(|r| r.contains("multiply"));
+    assert!(reasoning.is_some(), "{:?}", response.context.messages);
+}
+
 // ---------------------------------------------------------------- review fixes
 
 #[tokio::test]

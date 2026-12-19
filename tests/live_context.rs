@@ -2,6 +2,8 @@
 //! (`docs/guide/6-quality/03-qualification.md`). Set `TATI_LIVE_LLAMA_SERVER_MODEL` or `TATI_LIVE_OLLAMA_MODEL`
 //! (each with an optional `_URL`); the server must serve the window specified by `TATI_CTX`.
 
+mod common;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -61,6 +63,7 @@ fn client(
     preset: fn(&str) -> OpenAiCompatBuilder,
 ) -> Option<Arc<dyn ChatModel>> {
     let model = std::env::var(model_var).ok().filter(|m| !m.is_empty())?;
+    common::assert_only_live_backend(model_var);
     let mut builder = preset(&model).default_options(GenerationOptions {
         max_tokens: Some(256),
         temperature: Some(0.0),

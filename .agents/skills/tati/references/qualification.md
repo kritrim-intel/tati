@@ -16,6 +16,16 @@ A cell also needs a near-limit request answered inside the window less the 4,096
   `ContextOverflow`. Start `llama-server` with `--no-context-shift` so an oversized request
   fails instead of dropping the oldest tokens.
 
+Matched reruns after the token-estimate fix (issue #10, thinking off fixed in advance,
+seeds 0–19): 4B full matrix 20/19/20/20 on Ollama and 20/20 everywhere on `llama-server`;
+9B two-tools 20/20 on both. PromptJson+repair two-tools is weaker (17–19/20 on 4B) because
+batched calls force the model to predict intermediate operands. Sanitized SSE fixtures from
+both backends are in `tests/fixtures/streaming/` (replay: `tests/streaming_fixtures.rs`);
+nested delegation and token-budget exhaustion are covered by opt-in live tests in
+`tests/delegation.rs` and `tests/limits.rs`. Run Ollama and `llama-server` phases
+sequentially, never together, and use the upstream llama.cpp build
+(`~/llama.cpp/build/bin/llama-server`), not the unsloth dev build.
+
 ## Matched 4K and 8K Ollama runs
 
 Both Qwen3.5 4B and 9B qualified at 4K and 8K on a CPU runner with a 1,024-token

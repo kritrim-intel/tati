@@ -29,6 +29,20 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 
+/// Live backends run in sequential phases, never together (GPU contention).
+/// Call after the calling test's own skip check, with its model variable:
+/// panics when the other backend is also configured.
+pub fn assert_only_live_backend(model_var: &str) {
+    let other_var = match model_var {
+        "TATI_LIVE_OLLAMA_MODEL" => "TATI_LIVE_LLAMA_SERVER_MODEL",
+        _ => "TATI_LIVE_OLLAMA_MODEL",
+    };
+    assert!(
+        !std::env::var(other_var).is_ok_and(|v| !v.is_empty()),
+        "set only one of {model_var} and {other_var} at a time; run backend phases sequentially"
+    );
+}
+
 /// A request the stub received.
 #[derive(Debug, Clone)]
 pub struct RecordedRequest {

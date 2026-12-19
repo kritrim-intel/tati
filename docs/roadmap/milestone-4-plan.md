@@ -34,9 +34,10 @@ qualification critical path. M4.4 splits in two. M4.5 last.
   harness collapses errors to `false`; keep the error class.
 - Status: measured. All four cells meet the gate: 4B at the server's thinking default, 9B only
   with `Thinking::Off` (it otherwise ends turns with the answer inside its thinking block), see
-  [../guide/6-quality/03-qualification.md](../guide/6-quality/03-qualification.md). Open:
-  Ollama truncates oversized requests silently, and the 4B cells were not re-run after the
-  token-estimate fix.
+  [../guide/6-quality/03-qualification.md](../guide/6-quality/03-qualification.md). The 4B
+  matrix was rerun after the token-estimate fix under issue #10 (thinking off fixed in
+  advance; all tasks at or over the gate on both backends), closing that caveat. Open:
+  Ollama truncates oversized requests silently (documented backend limit).
 
 ### M4.2 Sampling, thinking and streamed tool calls
 
@@ -45,8 +46,14 @@ qualification critical path. M4.4 splits in two. M4.5 last.
   Verify each is honored on both backends and expose them through the agent path.
 - Status: typed `top_k`, `min_p`, penalties and `thinking` are in `GenerationOptions` and
   verified on the wire, and live on Qwen3.5 4B (Ollama and llama-server: thinking off returns no
-  reasoning). Not done: streamed fixtures, 9B vs 4B two-tools gap, nested-delegation and
-  budget evals, inline thinking text below.
+  reasoning). Done under issue #10: sanitized SSE fixtures captured from both backends
+  (`tests/fixtures/streaming/`, replayed by `tests/streaming_fixtures.rs`) with no-dispatch
+  asserted for streams cut before the finish chunk; reasoning kept out of PromptJson and
+  verdict parsing; matched 20-run comparisons (9B two-tools gap was the thinking-on empty
+  replies — 20/20 with thinking off on both backends; PromptJson+repair two-tools weakness
+  is batched operand prediction, 17–19/20); nested delegation and token-budget exhaustion
+  verified live on both backends (3/3 each). Inline thinking text is forwarded as answer
+  text only when a backend sends it as content; reasoning deltas stay in `reasoning`.
 - Inline thinking text is forwarded as answer text. Keep reasoning out of PromptJson and verdict
   parsing.
 - Agents always use `chat_stream`. Capture sanitized SSE fixtures from both backends: interleaved

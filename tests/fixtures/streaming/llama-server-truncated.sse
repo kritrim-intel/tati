@@ -1,0 +1,16 @@
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"role":"assistant","content":null}}],"created":1797661973,"id":"chatcmpl-LooELqI1wXI2EtS3H8nOIFTHsZmviMKV","model":"qwen3.5-4b","system_fingerprint":"b12993-0570c9701","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"reasoning_content":"The"}}],"created":1797661973,"id":"chatcmpl-LooELqI1wXI2EtS3H8nOIFTHsZmviMKV","model":"qwen3.5-4b","system_fingerprint":"b12993-0570c9701","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"reasoning_content":" user"}}],"created":1797661973,"id":"chatcmpl-LooELqI1wXI2EtS3H8nOIFTHsZmviMKV","model":"qwen3.5-4b","system_fingerprint":"b12993-0570c9701","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"reasoning_content":" is"}}],"created":1797661973,"id":"chatcmpl-LooELqI1wXI2EtS3H8nOIFTHsZmviMKV","model":"qwen3.5-4b","system_fingerprint":"b12993-0570c9701","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"reasoning_content":" asking"}}],"created":1797661973,"id":"chatcmpl-LooELqI1wXI2EtS3H8nOIFTHsZmviMKV","model":"qwen3.5-4b","system_fingerprint":"b12993-0570c9701","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":"length","index":0,"delta":{}}],"created":1797661973,"id":"chatcmpl-LooELqI1wXI2EtS3H8nOIFTHsZmviMKV","model":"qwen3.5-4b","system_fingerprint":"b12993-0570c9701","object":"chat.completion.chunk"}
+
+data: {"choices":[],"created":1797661973,"id":"chatcmpl-LooELqI1wXI2EtS3H8nOIFTHsZmviMKV","model":"qwen3.5-4b","system_fingerprint":"b12993-0570c9701","object":"chat.completion.chunk","usage":{"completion_tokens":4,"prompt_tokens":294,"total_tokens":298,"prompt_tokens_details":{"cached_tokens":290}},"timings":{"cache_n":290,"prompt_n":4,"prompt_ms":52.883,"prompt_per_token_ms":13.22075,"prompt_per_second":75.63867405404383,"predicted_n":4,"predicted_ms":47.714,"predicted_per_token_ms":15.904666666666666,"predicted_per_second":62.87462799178438}}
+
+data: [DONE]
+

@@ -124,6 +124,10 @@ Approved set: `tokio`, `reqwest`, `serde`, `serde_json`, `thiserror`, `async-tra
 - The HTTP client is tested against a local stub server, not a real model.
 - Live-model tests (Ollama, `llama-server`) are opt-in: skip them unless the endpoint
   environment variable is set, so `cargo test` passes on a machine with no model running.
+- Never run Ollama and `llama-server` at the same time for qualification or live runs;
+  run backend phases sequentially (they contend for GPU memory). Use the upstream
+  llama.cpp build pinned in the qualification guide (`~/llama.cpp/build/bin/llama-server`);
+  the unsloth dev build died mid-run twice on 2026-12-19.
 - Assert message roles and content, tool call ids, usage fields and error paths
   explicitly.
 - Do not use `#[tokio::test]` flavors that hide ordering bugs without a reason.

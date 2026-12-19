@@ -52,6 +52,80 @@ response does not mean the complete prompt fit. Raw transcripts stay on the benc
 For a faster preliminary screen, set `TATI_EVAL_RUNS=5`; this does not meet the 20-run gate.
 See [issue #8](https://github.com/kritrim-intel/tati/issues/8).
 
+## Captured streaming fixtures (issue #10)
+
+Agents always stream, so the wire shapes both backends send are pinned by sanitized
+captures in `tests/fixtures/streaming/` (synthetic prompts only, no local paths or secrets),
+replayed offline by `tests/streaming_fixtures.rs`:
+
+| Fixture | Backend | Shows |
+|---|---|---|
+| `ollama-tool-call.sse` | Ollama 0.40.16 | reasoning fragments, one tool-call chunk, `finish_reason: tool_calls`, usage in a later chunk |
+| `ollama-two-tools.sse` | Ollama | first of two requested calls (`add(3,4)`) |
+| `ollama-text.sse` | Ollama | `reasoning` deltas kept out of content, `stop`, late usage |
+| `ollama-truncated.sse` | Ollama | `max_tokens: 4` ends `length` during reasoning, late usage |
+| `llama-server-*.sse` | llama.cpp b12993 | same scenarios; `reasoning_content` deltas, tool arguments fragmented over several chunks |
+
+Capture with `curl -N` against `/v1/chat/completions` with `stream: true`,
+`stream_options.include_usage: true`, temperature 0 and seed 0 for reproducible captures
+(the harness itself samples at temperature 1.0; see `profile()` in
+`examples/small_model_eval.rs`); the truncated capture adds `max_tokens: 4`. The fixtures
+prove accumulated shape only; interleaved multi-call fragments and cut-off arguments have
+deterministic stub coverage in `tests/openai_client.rs`, and the agent dispatch rule —
+a stream cut before its finish chunk executes no tool — is asserted end-to-end in
+`tests/streaming_fixtures.rs` and `tests/agent.rs`. Reasoning never enters PromptJson or
+verdict parsing: decoding reads content only (`tests/prompt_tools.rs`).
+
+The two-tools checker measures requested order from history, not the execution log:
+calls batched in one reply execute concurrently, so log order is a race. With the old
+order-strict log check, correct batched PromptJson runs were misclassified.
+
+Backend phases run sequentially, never Ollama and `llama-server` at the same time; they
+contend for GPU memory. The unsloth llama.cpp dev build died mid-run twice during these
+runs (2026-12-19); the pinned upstream build above completed them.
+
+## Matched reruns after the token-estimate fix (issue #10)
+
+Same gate as the historical 32K runs, with thinking fixed off in advance for every cell:
+native tool calls, `ToolRepairPolicy::new(2)`, 32,768-token window, 4,096 reserve, seeds
+0 to 19, on 2026-12-19 (RTX 4060 Laptop; Ollama 0.40.16 with
+`OLLAMA_CONTEXT_LENGTH=32768`; llama.cpp b12993 `0570c9701` with `-c 32768 -np 1 --jinja
+-ngl 99 --fit off --flash-attn on`, q8_0 KV cache; same model builds as the pins below).
+The harness gained a `TATI_EVAL_TASKS` filter for focused cells, and the two-tools checker
+now reads requested order from history (see above), so PromptJson and native cells are
+measured by the same rule.
+
+| Cell | Tool call | Two tools | Verdict | Delegation |
+|---|---|---|---|---|
+| 4B, Ollama | 20/20 | 19/20 | 20/20 | 20/20 |
+| 4B, `llama-server` | 20/20 | 20/20 | 20/20 | 20/20 |
+| 9B, Ollama (two tools only) | — | 20/20 | — | — |
+| 9B, `llama-server` (two tools only) | — | 20/20 | — | — |
+
+All cells meet the 18/20 gate. Near-limit probes rerun inside the budget on both backends
+(Ollama 28,436 and `llama-server` 28,443 of 28,672 input tokens, via the opt-in
+`tests/live_context.rs`). This closes the historical caveat that the 4B task matrix
+predated the token-estimate fix.
+
+The 9B two-tools gap is explained: with thinking on (the historical first table), 9B
+often ended the final turn with the answer inside its thinking block and empty content.
+With thinking off it matches 4B (20/20 on both backends here). The one native failure
+(4B, Ollama, seed 1) called `add` twice, the second time with the multiply operands.
+
+`PromptJson, repair` on 4B (tool call / two tools): Ollama 20/20 and 17/20; `llama-server`
+20/20 and 19/20. PromptJson batches both calls into one envelope, so the model must
+predict the multiply operands before seeing the `add` result; the remaining failures are
+wrong predicted operands (and one run that called no tool), not parsing failures. Native
+sequential turns see each result first. PromptJson remains a non-gating configuration.
+
+Live structure checks added for the remaining M4.2 items, both backends, 3 runs each:
+nested delegation (lead → manager → worker) reached the worker in 3/3 runs on Ollama and
+`llama-server` (`tests/delegation.rs`), and a 100-token run limit stopped the run in 3/3
+runs on both (`tests/limits.rs`); near-limit probes above cover budget-edge context.
+Retained caveats: Ollama still truncates oversized requests silently (known backend
+limit, documented in Context below), and the 9B quantization differs between backends, so
+9B cells compare setups, not only servers.
+
 ## Historical 32K runs (M4.1)
 
 ## Gate
@@ -73,6 +147,8 @@ Other configurations (no repair, `PromptJson`) are reported when run but do not 
 thinking off.** The task runs in the first table were made before the token-estimate fix
 (`2a8b1ea`) and were not repeated; the near-limit check was re-run after it. The thinking-off
 runs were added after the 9B failures, so the gate did not fix the thinking setting in advance.
+Superseded by the matched reruns above, which fixed thinking off in advance and reran the
+4B matrix after the fix.
 
 | Cell | Tool call | Two tools | Verdict | Delegation | Near limit | Overflow |
 |---|---|---|---|---|---|---|

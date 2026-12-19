@@ -9,6 +9,7 @@
 //! - `TATI_EVAL_SEEDS`: explicit comma-separated seeds (overrides `TATI_EVAL_RUNS`)
 //! - `TATI_BACKEND` (`ollama` or `llama-server`) and `TATI_BASE_URL`: the endpoint
 //! - `TATI_EVAL_CONFIG`: run only the configuration with this label
+//! - `TATI_EVAL_TASKS`: comma-separated task labels from the selected suite (e.g. `two tools`)
 //! - `TATI_EVAL_SUITE`: `baseline` (default) or `challenge`
 //! - `TATI_CTX` and `TATI_RESERVE`: window and generation reserve (default 32768 and 4096)
 //! - `TATI_THINKING`: `on` or `off`; unset leaves the server default
@@ -129,7 +130,7 @@ impl Tool for Fact {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Task {
     AddCall,
     TwoToolSequence,
@@ -392,6 +393,12 @@ async fn run_once(
         Task::AddCall if !single_add_call(&calls, 17, 25) => Some("wrong tool calls"),
         Task::AddCall if !mentions_integer(text, "42") => Some("wrong answer"),
         Task::TwoToolSequence if !baseline_two_tool_calls(&calls) => Some("wrong tool calls"),
+        Task::TwoToolSequence
+            if requested_names(&response.context.messages)
+                != ["add".to_owned(), "multiply".to_owned()] =>
+        {
+            Some("wrong tool calls")
+        }
         Task::TwoToolSequence if !mentions_integer(text, "35") => Some("wrong answer"),
         Task::ChallengeMath if !challenge_math_calls(&calls) => Some("wrong tool calls"),
         Task::ChallengeMath if !mentions_integer(text, "46") => Some("wrong answer"),
@@ -459,10 +466,26 @@ fn single_add_call(calls: &[String], a: i64, b: i64) -> bool {
     calls == [format!("add({a},{b})")] || calls == [format!("add({b},{a})")]
 }
 
+/// Executed calls, order-insensitive: calls batched in one reply run
+/// concurrently, so the execution log order is a race. The requested order is
+/// checked separately from history (`requested_names`).
 fn baseline_two_tool_calls(calls: &[String]) -> bool {
     calls.len() == 2
-        && ["add(3,4)", "add(4,3)"].contains(&calls[0].as_str())
-        && ["multiply(7,5)", "multiply(5,7)"].contains(&calls[1].as_str())
+        && calls
+            .iter()
+            .any(|call| ["add(3,4)", "add(4,3)"].contains(&call.as_str()))
+        && calls
+            .iter()
+            .any(|call| ["multiply(7,5)", "multiply(5,7)"].contains(&call.as_str()))
+}
+
+/// Tool names the model requested, in request order, across all its turns.
+fn requested_names(messages: &[Message]) -> Vec<String> {
+    messages
+        .iter()
+        .flat_map(Message::tool_calls)
+        .map(|call| call.name.clone())
+        .collect()
 }
 
 fn delegates_before_add(messages: &[Message]) -> bool {
@@ -644,6 +667,32 @@ fn token_setting(name: &str, default: usize) -> Result<usize, Box<dyn std::error
     }
 }
 
+/// Keep only the suite tasks named in `value` (comma-separated labels), preserving suite order.
+fn filter_tasks(suite: &[Task], value: &str) -> Result<Vec<Task>, String> {
+    let mut wanted: Vec<&str> = Vec::new();
+    for label in value
+        .split(',')
+        .map(str::trim)
+        .filter(|label| !label.is_empty())
+    {
+        if !suite.iter().any(|task| task.label() == label) {
+            return Err(format!("unknown TATI_EVAL_TASKS label: {label}"));
+        }
+        if wanted.contains(&label) {
+            return Err(format!("duplicate TATI_EVAL_TASKS label: {label}"));
+        }
+        wanted.push(label);
+    }
+    if wanted.is_empty() {
+        return Err("TATI_EVAL_TASKS names no tasks".into());
+    }
+    Ok(suite
+        .iter()
+        .copied()
+        .filter(|task| wanted.contains(&task.label()))
+        .collect())
+}
+
 fn parse_seeds(value: &str) -> Result<Vec<u64>, Box<dyn std::error::Error>> {
     let mut seeds = Vec::new();
     for value in value.split(',') {
@@ -672,10 +721,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if budget.available() == 0 {
         return Err("TATI_CTX leaves no input budget after reserve and protocol overhead".into());
     }
-    let tasks: &[Task] = match std::env::var("TATI_EVAL_SUITE").as_deref() {
+    let suite_tasks: &[Task] = match std::env::var("TATI_EVAL_SUITE").as_deref() {
         Ok("challenge") => &Task::CHALLENGE,
         Ok("baseline") | Err(_) => &Task::ALL,
         Ok(_) => return Err("TATI_EVAL_SUITE must be baseline or challenge".into()),
+    };
+    let tasks = match std::env::var("TATI_EVAL_TASKS") {
+        Ok(value) => filter_tasks(suite_tasks, &value)
+            .map_err(|error| -> Box<dyn std::error::Error> { error.into() })?,
+        Err(_) => suite_tasks.to_vec(),
     };
     let runs: u64 = std::env::var("TATI_EVAL_RUNS")
         .ok()
@@ -787,6 +841,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod challenge_tests {
     use super::*;
+
+    #[test]
+    fn task_filter_keeps_suite_order_and_refuses_unknown_or_duplicate_labels() {
+        let filtered = filter_tasks(&Task::ALL, "two tools, tool call").unwrap();
+        assert_eq!(filtered, [Task::AddCall, Task::TwoToolSequence]);
+        assert!(filter_tasks(&Task::ALL, "nope").is_err());
+        assert!(filter_tasks(&Task::ALL, "two tools,two tools").is_err());
+        assert!(filter_tasks(&Task::ALL, " ").is_err());
+        assert!(filter_tasks(&Task::CHALLENGE, "two tools").is_err());
+    }
 
     #[test]
     fn single_add_checks_accept_both_operand_orders() {
@@ -916,15 +980,44 @@ mod challenge_tests {
     }
 
     #[test]
-    fn baseline_checks_accept_swapped_operands() {
+    fn baseline_checks_accept_swapped_operands_and_execution_order() {
         assert!(baseline_two_tool_calls(&[
             "add(4,3)".into(),
             "multiply(5,7)".into()
         ]));
-        assert!(!baseline_two_tool_calls(&[
+        // Batched calls execute concurrently; log order is not the request order.
+        assert!(baseline_two_tool_calls(&[
             "multiply(5,7)".into(),
             "add(4,3)".into()
         ]));
+        assert!(!baseline_two_tool_calls(&[
+            "multiply(5,7)".into(),
+            "multiply(7,5)".into()
+        ]));
+    }
+
+    #[test]
+    fn requested_order_comes_from_history_not_execution_log() {
+        let batched = vec![
+            Message::user("compute"),
+            Message::assistant_with_tools(
+                "",
+                vec![
+                    ToolCall::new("c1", "add", json!({"a": 3, "b": 4})),
+                    ToolCall::new("c2", "multiply", json!({"a": 7, "b": 5})),
+                ],
+            ),
+        ];
+        assert_eq!(requested_names(&batched), ["add", "multiply"]);
+        let repeated = vec![Message::assistant_with_tools(
+            "",
+            vec![
+                ToolCall::new("c1", "add", json!({"a": 1, "b": 1})),
+                ToolCall::new("c2", "add", json!({"a": 3, "b": 4})),
+                ToolCall::new("c3", "multiply", json!({"a": 7, "b": 5})),
+            ],
+        )];
+        assert_ne!(requested_names(&repeated), ["add", "multiply"]);
     }
 
     #[test]
