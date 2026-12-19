@@ -69,9 +69,8 @@ request, a journaled tool result is used instead of a new call. Only the first o
 no journal entry runs again. Model operations with no entry are retried. Tool operations with
 a started marker and no result are not retried unless the caller explicitly asks for it.
 
-Where the journal lives is an open question (below). The default is an additive
-`journal: Vec<JournalEntry>` on the run record, with a serde default, so existing snapshots
-still load.
+The journal lives in a separate run record, so sessions stay small and a finished run can be
+removed after its session commit. Existing snapshots must remain readable.
 
 ## Decisions
 
@@ -81,8 +80,8 @@ still load.
 2. **Durability is opt-in.** An agent without a store behaves exactly as today. The
    journal is written only when a store is attached, so ordinary agents keep their current
    cost.
-3. **Checkpoint-based, not replay-based.** Recovery loads the journal and continues. It does
-   not re-execute Rust code to reach the same state.
+3. **Checkpoint-based, not deterministic code replay.** Recovery loads saved state and
+   journaled operation results. It does not re-execute arbitrary Rust code to reach that state.
 4. **Model replies are recovered, not regenerated.** Once a reply is journaled, a later
    request for the same turn uses it. This is the main benefit for local models.
 5. **Tool side effects are not silently repeated.** A started-but-unfinished tool call
@@ -99,7 +98,7 @@ still load.
 
 ## Phase A: harden resumable workflows
 
-Small and additive; can ship before the agent work.
+Small and additive; can ship before the agent work. Tracked by [#21](https://github.com/kritrim-intel/tati/issues/21).
 
 - `StepContext` exposes `run_id()`, `attempt()` and `idempotency_key()` (`{run}/{node}`) under
   `Option`, so non-durable runs are unchanged.
@@ -113,6 +112,8 @@ Small and additive; can ship before the agent work.
 - Store errors mirror `SessionError`: `Busy`, `StaleRevision`, `Corrupt`, `UnsupportedVersion`.
 
 ## Phase B: durable agent execution
+
+Tracked by [#22](https://github.com/kritrim-intel/tati/issues/22), after phase A.
 
 - Journal model and tool operations inside the agent loop, as described above.
 - Resume a journaled run: replay completed operations, run the first unfinished one.
@@ -191,7 +192,7 @@ a `Running` node re-runs with a new attempt, and a second runner on the same run
 
 - [#13](https://github.com/kritrim-intel/tati/issues/13) (handoff and planner) needs the same
   pause and resume path for agent-to-agent handoff. Decide the `Pause` shape once.
-- The reasoning-replay field (open question 2) is also required by
+- The reasoning-replay field (decision 2) is also required by
   [#15](https://github.com/kritrim-intel/tati/issues/15) if that provider is ever built.
 - The small-model work in [#10](https://github.com/kritrim-intel/tati/issues/10) benefits from
   journaled model replies, because a long local call no longer has to be repeated.
