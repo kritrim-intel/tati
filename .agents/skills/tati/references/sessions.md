@@ -77,3 +77,5 @@ atomic replace, stale rejection, the distinct errors.
 other claims for the same session across processes until the guard is dropped; custom stores
 default to `Unsupported`. Ordinary session saves do not acquire this claim. This primitive does
 not yet provide operation journaling or durable agent execution.
+`load_run`, `save_run`, and `delete_run` persist separate runtime-owned records with revision
+checks. They are storage primitives, not an implemented journal or continuation.

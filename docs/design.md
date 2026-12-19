@@ -925,3 +925,6 @@ The session store exposes an exclusive `claim_run` primitive for future durable 
 File-backed claims exclude other claims on the same session across processes and release on
 process exit. Ordinary session saves do not acquire this lock; durable run journaling and
 continuation are not implemented by the claim alone. Custom stores fail closed by default.
+`SessionStore` also provides separate revision-checked runtime-owned run records. File-backed
+records reuse the session snapshot's atomic replacement and compare-and-swap behavior, under a
+separate per-session namespace; these primitives do not yet resume agent operations.

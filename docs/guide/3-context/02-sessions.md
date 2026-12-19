@@ -203,3 +203,13 @@ separate runs on the same session therefore conflict. Custom stores default to
 `SessionError::Unsupported`. The claim does not make `Session::run` durable or lock ordinary
 session saves: callers of those APIs still rely on revision checks. Operation journaling and
 recovery are not yet implemented.
+
+The store also exposes revision-checked `load_run`, `save_run`, and `delete_run` for separate
+runtime-owned run records. File-backed records are isolated by session and run ID and reuse
+the snapshot store's atomic replacement and revision checks. Custom stores default to
+`Unsupported`. These methods alone do not journal operations or resume an agent.
+
+An unreadable run record fails closed. Keep the affected record for investigation and
+restore it from a verified backup before resuming that run. Use a new run ID for unrelated
+work. Recreating a deleted run record starts from a higher revision, so stale handles
+cannot update or delete the replacement.

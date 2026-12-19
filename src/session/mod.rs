@@ -14,12 +14,17 @@ mod error;
 mod file;
 mod groups;
 mod id;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "journal integration is pending")
+)]
+mod journal;
 mod store;
 
 pub use error::SessionError;
 pub use file::FileSessionStore;
 pub use id::SessionId;
 pub use store::{
-    SNAPSHOT_VERSION, SaveStrategy, Session, SessionRunClaim, SessionSnapshot, SessionStore,
-    SessionStream,
+    SNAPSHOT_VERSION, SaveStrategy, Session, SessionRunClaim, SessionRunSnapshot, SessionSnapshot,
+    SessionStore, SessionStream,
 };

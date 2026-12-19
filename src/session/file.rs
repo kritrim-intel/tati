@@ -11,7 +11,8 @@ use tokio::io::AsyncWriteExt;
 
 use super::groups;
 use super::{
-    SNAPSHOT_VERSION, SessionError, SessionId, SessionRunClaim, SessionSnapshot, SessionStore,
+    SNAPSHOT_VERSION, SessionError, SessionId, SessionRunClaim, SessionRunSnapshot,
+    SessionSnapshot, SessionStore,
 };
 use crate::message::{Message, Usage};
 use crate::runtime::{Context, Pause, Summary};
@@ -161,6 +162,31 @@ fn file_stem(id: &SessionId) -> String {
         }
     }
     stem
+}
+
+fn scoped_dir(root: &Path, namespace: &str, id: &SessionId) -> Result<PathBuf, SessionError> {
+    let stem = file_stem(id);
+    let mut dir = root.join(namespace);
+    for chunk in stem.as_bytes().chunks(120) {
+        let part = std::str::from_utf8(chunk).map_err(|_| SessionError::Refused {
+            id: id.to_string(),
+            reason: "invalid scoped path",
+        })?;
+        dir.push(format!("p-{part}-"));
+    }
+    Ok(dir)
+}
+
+fn run_record_error(mut error: SessionError, session: &SessionId, run: &SessionId) -> SessionError {
+    match &mut error {
+        SessionError::NotFound(id)
+        | SessionError::Corrupt { id, .. }
+        | SessionError::UnsupportedVersion { id, .. }
+        | SessionError::StaleRevision { id, .. }
+        | SessionError::Io { id, .. } => *id = format!("{session}/{run}"),
+        _ => {}
+    }
+    error
 }
 
 impl Inner {
@@ -460,23 +486,83 @@ impl Drop for FileRunClaim {
 
 #[async_trait]
 impl SessionStore for FileSessionStore {
+    async fn load_run(
+        &self,
+        session: &SessionId,
+        run: &SessionId,
+    ) -> Result<SessionRunSnapshot, SessionError> {
+        let dir = scoped_dir(&self.inner.dir, ".run-records", session)?;
+        let dir = scoped_dir(&dir, "runs", run)?;
+        let key = SessionId::new("record")?;
+        let saved = FileSessionStore::new(dir)
+            .load(&key)
+            .await
+            .map_err(|error| run_record_error(error, session, run))?;
+        let mut expected = Context::new();
+        expected.metadata = saved.context.metadata.clone();
+        if saved.context != expected || saved.context.metadata.len() != 1 {
+            return Err(SessionError::Corrupt {
+                id: format!("{session}/{run}"),
+                reason: "invalid run record envelope".into(),
+            });
+        }
+        let data = saved
+            .context
+            .metadata
+            .get("run_record")
+            .cloned()
+            .ok_or_else(|| SessionError::Corrupt {
+                id: format!("{session}/{run}"),
+                reason: "missing run record".into(),
+            })?;
+        Ok(SessionRunSnapshot {
+            revision: saved.revision,
+            data,
+        })
+    }
+    async fn save_run(
+        &self,
+        session: &SessionId,
+        run: &SessionId,
+        data: &Value,
+        expected_revision: u64,
+    ) -> Result<u64, SessionError> {
+        match self.load_run(session, run).await {
+            Ok(_) | Err(SessionError::NotFound(_)) => {}
+            Err(error) => return Err(error),
+        }
+        let dir = scoped_dir(&self.inner.dir, ".run-records", session)?;
+        let dir = scoped_dir(&dir, "runs", run)?;
+        let key = SessionId::new("record")?;
+        let mut context = Context::new();
+        context.metadata.insert("run_record".into(), data.clone());
+        FileSessionStore::new(dir)
+            .save(&key, &context, expected_revision)
+            .await
+            .map_err(|error| run_record_error(error, session, run))
+    }
+    async fn delete_run(
+        &self,
+        session: &SessionId,
+        run: &SessionId,
+        expected_revision: u64,
+    ) -> Result<(), SessionError> {
+        self.load_run(session, run).await?;
+        let dir = scoped_dir(&self.inner.dir, ".run-records", session)?;
+        let dir = scoped_dir(&dir, "runs", run)?;
+        let key = SessionId::new("record")?;
+        FileSessionStore::new(dir)
+            .delete(&key, expected_revision)
+            .await
+            .map_err(|error| run_record_error(error, session, run))
+    }
     async fn claim_run(
         &self,
         session: &SessionId,
         _run: &SessionId,
     ) -> Result<Box<dyn SessionRunClaim>, SessionError> {
         // Split the escaped name so even the longest valid id fits component limits.
-        let stem = file_stem(session);
-        let mut dir = self.inner.dir.join(".run-claims");
-        for chunk in stem.as_bytes().chunks(120) {
-            // file_stem contains ASCII only.
-            let part = std::str::from_utf8(chunk).map_err(|_| SessionError::Refused {
-                id: session.to_string(),
-                reason: "invalid claim path",
-            })?;
-            // Framing avoids special or reserved components and trailing dots on Windows.
-            dir.push(format!("p-{part}-"));
-        }
+        let dir = scoped_dir(&self.inner.dir, ".run-claims", session)?;
         tokio::fs::create_dir_all(&dir)
             .await
             .map_err(|e| io(session, "create claim directory", e))?;

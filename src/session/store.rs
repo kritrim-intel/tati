@@ -24,6 +24,15 @@ pub struct SessionSnapshot {
     pub context: Context,
 }
 
+/// A separate revisioned run record. The runtime validates the data it stores here.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SessionRunSnapshot {
+    /// Revision to pass to the next save or delete.
+    pub revision: u64,
+    /// Versioned runtime-owned run data.
+    pub data: Value,
+}
+
 /// Exclusive ownership of a session while a durable run is active.
 /// Dropping the guard releases ownership, including after process exit.
 pub trait SessionRunClaim: Send + Sync {}
@@ -35,6 +44,33 @@ pub trait SessionRunClaim: Send + Sync {}
 /// `expected_revision` is not the stored one.
 #[async_trait]
 pub trait SessionStore: Send + Sync {
+    /// Load a run record, independently of the session snapshot.
+    async fn load_run(
+        &self,
+        _session: &SessionId,
+        _run: &SessionId,
+    ) -> std::result::Result<SessionRunSnapshot, SessionError> {
+        Err(SessionError::Unsupported("load_run"))
+    }
+    /// Atomically replace a run record if its revision matches, returning the new revision.
+    async fn save_run(
+        &self,
+        _session: &SessionId,
+        _run: &SessionId,
+        _data: &Value,
+        _expected_revision: u64,
+    ) -> std::result::Result<u64, SessionError> {
+        Err(SessionError::Unsupported("save_run"))
+    }
+    /// Remove a run record if its revision matches.
+    async fn delete_run(
+        &self,
+        _session: &SessionId,
+        _run: &SessionId,
+        _expected_revision: u64,
+    ) -> std::result::Result<(), SessionError> {
+        Err(SessionError::Unsupported("delete_run"))
+    }
     /// Exclusively claim a session for a durable run. Different runs of the same session
     /// must exclude each other. Stores that do not implement claims fail closed.
     async fn claim_run(
