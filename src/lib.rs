@@ -21,6 +21,8 @@ pub mod memory;
 pub mod message;
 pub mod model;
 pub mod offload;
+#[cfg(feature = "orchestration")]
+pub mod orchestration;
 #[cfg(feature = "otel")]
 pub mod otel;
 pub mod output;

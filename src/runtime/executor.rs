@@ -96,6 +96,8 @@ pub(crate) struct LoopConfig {
     pub max_iterations: usize,
     pub finalize_on_exhaustion: bool,
     pub stop_at_tools: HashSet<String>,
+    #[cfg(feature = "orchestration")]
+    pub preferred_stop_tool: Option<String>,
     pub response_format: Option<ResponseFormat>,
     pub cancel_policy: CancelPolicy,
     pub tool_execution: ToolExecution,
@@ -1053,7 +1055,7 @@ impl Run {
             // result, and the run ends with `MaxTokens`. It is never repaired.
             if response.finish_reason == FinishReason::MaxTokens {
                 let partial = rejected_reply(message, &calls);
-                self.ctx.messages.push(partial.clone());
+                self.ctx.push_internal_history(partial.clone());
                 return Ok(Finish::new(FinishReason::MaxTokens, Some(partial)));
             }
 
@@ -1089,7 +1091,7 @@ impl Run {
                     message: problem,
                     reply: rejected.content().to_owned(),
                 };
-                self.ctx.messages.push(rejected);
+                self.ctx.push_internal_history(rejected);
                 self.emit(AgentEvent::Error(error.clone())).await?;
                 return Ok(Finish {
                     reason: FinishReason::Error,
@@ -1294,8 +1296,8 @@ impl Run {
     ) -> Result<Option<Finish>, Stop> {
         let calls: Vec<ToolCall> = message.tool_calls().to_vec();
         self.ctx.messages.push(message);
-        let (outputs, stop_requests) = match self.run_tools(&calls, states).await? {
-            Batch::Done(outputs, stops) => (outputs, stops),
+        let (outputs, stop_requests, backgrounded) = match self.run_tools(&calls, states).await? {
+            Batch::Done(outputs, stops, backgrounded) => (outputs, stops, backgrounded),
             Batch::Paused(states) => {
                 // The reply waits with its calls, so the history never holds a call without
                 // a result.
@@ -1335,6 +1337,8 @@ impl Run {
             }
         };
         let mut stop = None;
+        #[cfg(not(feature = "orchestration"))]
+        let _ = backgrounded;
         for (i, (call, output)) in calls.iter().zip(&outputs).enumerate() {
             let result = Message::Tool {
                 call_id: call.id.clone(),
@@ -1343,10 +1347,19 @@ impl Run {
                 is_error: output.is_error,
                 blocks: output.blocks.clone(),
             };
-            if stop.is_none() && !output.is_error && stop_requests[i] {
+            #[cfg(feature = "orchestration")]
+            let preferred = self.config.preferred_stop_tool.as_deref() == Some(call.name.as_str())
+                && !matches!(&stop, Some(Message::Tool { tool_name, .. }) if tool_name == &call.name);
+            #[cfg(not(feature = "orchestration"))]
+            let preferred = false;
+            if (stop.is_none() || preferred) && !output.is_error && stop_requests[i] {
                 stop = Some(result.clone());
             }
             self.ctx.messages.push(result);
+            #[cfg(feature = "orchestration")]
+            if backgrounded.contains(&i) {
+                self.ctx.mark_transfer_private(self.ctx.messages.len() - 1);
+            }
         }
         // A stop tool that already succeeded wins over a cancel that landed after it.
         if let Some(result) = stop {
@@ -1423,8 +1436,8 @@ impl Run {
         problem: &str,
     ) -> Result<(), Stop> {
         self.repairs += 1;
-        self.ctx.messages.push(rejected);
-        self.ctx.messages.push(Message::user(format!(
+        self.ctx.push_internal_history(rejected);
+        self.ctx.push_internal_history(Message::user(format!(
             "Your tool call was rejected and nothing was run: {problem}. \
              Reply again with a corrected tool call, or answer in plain text."
         )));
@@ -2189,6 +2202,11 @@ impl Run {
             }
         }
 
+        let mut backgrounded: HashSet<usize> = states
+            .iter()
+            .enumerate()
+            .filter_map(|(index, state)| state.background_started.then_some(index))
+            .collect();
         if self.cancel.is_cancelled() {
             for (i, call) in calls.iter().enumerate() {
                 if slots[i].is_none() {
@@ -2201,7 +2219,11 @@ impl Run {
             for (stop, plan) in stop_requests.iter_mut().zip(&plans) {
                 *stop |= self.config.stop_at_tools.contains(&plan.call.name);
             }
-            return Ok(Batch::Done(unwrap_slots(slots), stop_requests));
+            return Ok(Batch::Done(
+                unwrap_slots(slots),
+                stop_requests,
+                backgrounded,
+            ));
         }
 
         let immediate = self.config.cancel_policy == CancelPolicy::Immediate;
@@ -2210,7 +2232,7 @@ impl Run {
         } else {
             CancellationToken::new()
         };
-        let metadata = Arc::new(self.ctx.metadata.clone());
+        let metadata = Arc::new(self.ctx.tool_metadata());
         // Copied when the first call that delegates with history starts, and given only to
         // such calls.
         let mut history: Option<Arc<ParentHistory>> = None;
@@ -2222,8 +2244,6 @@ impl Run {
         let mut running: HashMap<usize, Instant> = HashMap::new();
         let mut slot_of: HashMap<Id, usize> = HashMap::new();
         let mut stop_flags = stop_flags;
-        // Calls answered with an acknowledgement: a retry would start the work twice.
-        let mut backgrounded: HashSet<usize> = HashSet::new();
         let mut retries: Vec<usize> = states.iter().map(|s| s.attempt).collect();
         // The result of a call waiting to run again, used if a cancel keeps it from starting.
         let mut superseded: HashMap<usize, ToolOutput> = HashMap::new();
@@ -2286,6 +2306,8 @@ impl Run {
                         let before = self.ctx.messages.len().saturating_sub(1);
                         Arc::new(ParentHistory {
                             messages: self.ctx.messages[..before].to_vec(),
+                            #[cfg(feature = "orchestration")]
+                            transfer_messages: self.ctx.transfer_messages(before),
                             task_index: (!self.direct).then_some(self.task_index),
                         })
                     });
@@ -2552,6 +2574,7 @@ impl Run {
             let history = self.ctx.messages.len();
             for (i, state) in states.iter_mut().enumerate() {
                 state.result = slots[i].take();
+                state.background_started = backgrounded.contains(&i);
                 state.stop = state.result.is_some()
                     && (stop_requests[i]
                         || self.config.stop_at_tools.contains(&plans[i].call.name));
@@ -2598,7 +2621,11 @@ impl Run {
                 }
             }
         }
-        Ok(Batch::Done(unwrap_slots(slots), stop_requests))
+        Ok(Batch::Done(
+            unwrap_slots(slots),
+            stop_requests,
+            backgrounded,
+        ))
     }
 
     /// Emit the reports already queued. Only that many are taken, so a task that keeps
@@ -2846,8 +2873,8 @@ impl Run {
 
 /// How a batch ended.
 enum Batch {
-    /// One result per call, and for each whether it ends the run.
-    Done(Vec<ToolOutput>, Vec<bool>),
+    /// One result per call, whether it ends the run, and background-start positions.
+    Done(Vec<ToolOutput>, Vec<bool>, HashSet<usize>),
     /// Some call waits for an answer.
     Paused(Vec<PausedCall>),
 }

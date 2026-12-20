@@ -11,6 +11,8 @@ mod history;
 mod plugin;
 #[cfg(feature = "tools")]
 mod subagent;
+#[cfg(feature = "orchestration")]
+pub(crate) mod transfer;
 
 use std::sync::Arc;
 
@@ -209,18 +211,34 @@ impl Agent {
     pub(crate) fn run_stream_metered(
         &self,
         task: String,
+        context: Context,
         cancel: CancellationToken,
         meter: crate::tool::UsageSink,
     ) -> AgentStream {
         runtime::spawn_child(
             self.config.clone(),
-            Context::new(),
+            context,
             runtime::Start::Task(task),
             cancel,
             None,
             Some(meter),
             None,
         )
+    }
+
+    #[cfg(feature = "orchestration")]
+    pub(crate) fn scoped_tools(
+        &self,
+        tools: crate::tool::ToolSet,
+        preferred_stop_tool: &str,
+    ) -> Self {
+        let mut config = (*self.config).clone();
+        config.tools = LiveTools::new(tools);
+        config.preferred_stop_tool = Some(preferred_stop_tool.to_owned());
+        Self {
+            name: self.name.clone(),
+            config: Arc::new(config),
+        }
     }
 
     /// Run the agent and stream its events. Must be called inside a tokio runtime. The

@@ -154,6 +154,9 @@ impl fmt::Debug for ToolError {
 pub(crate) struct ParentHistory {
     /// The history before the reply whose calls are running.
     pub messages: Vec<crate::message::Message>,
+    /// Conversation with internal repair and background-start records removed.
+    #[cfg(feature = "orchestration")]
+    pub transfer_messages: Vec<crate::message::Message>,
     /// Where the run's task is in `messages`. `None` for a direct call, which has none.
     pub task_index: Option<usize>,
 }

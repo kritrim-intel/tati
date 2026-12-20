@@ -792,6 +792,9 @@ behavior. Legacy checkpoints must continue to load.
   content-free event. Existing delegation tools can opt into the new transfer behavior. The default responder (`LastAgent`) returns the last agent's response
   verbatim with no additional model call. Named forwarding also returns byte-identical output with zero additional model calls.
   Explicit synthesis adds one model call.
+  The optional `orchestration` feature implements these as ordinary workflow nodes. The
+  registry and transfer policies are versioned by the caller through the workflow version.
+  Recovery checkpoints completed hops; tools within an interrupted hop are at-least-once.
 - **Review ([#35](https://github.com/kritrim-intel/tati/issues/35)).** Deterministic
   reviewers and human verdicts can accept, request revision, or reject. Reviewer errors fail closed. Use the existing
   pause and resume protocol. Bound rounds, detect stalls, honor configured exhaustion

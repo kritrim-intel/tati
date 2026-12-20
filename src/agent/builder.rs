@@ -488,6 +488,8 @@ impl AgentBuilder {
                 tools: LiveTools::new(tools),
                 max_iterations: self.max_iterations,
                 finalize_on_exhaustion: self.finalize_on_exhaustion,
+                #[cfg(feature = "orchestration")]
+                preferred_stop_tool: None,
                 stop_at_tools: self.stop_at_tools.into_iter().collect::<HashSet<_>>(),
                 response_format: self.response_format,
                 checked_output: self.checked_output,

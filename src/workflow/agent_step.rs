@@ -8,6 +8,7 @@ use serde_json::Value;
 use crate::agent::{Agent, AgentEvent, AgentResponse};
 use crate::model::FinishReason;
 use crate::output::OutputConstraint;
+use crate::runtime::Context;
 use crate::session::{Session, SessionId, SessionStore, ToolRecovery};
 
 use super::step::{Step, StepContext, StepError};
@@ -159,9 +160,12 @@ impl Step for AgentStep {
         if let Some((store, key)) = self.store.as_ref().zip(ctx.idempotency_key()) {
             return self.run_durable_step(store, task, ctx, key).await;
         }
-        let mut stream =
-            self.agent
-                .run_stream_metered(task, ctx.cancel().clone(), ctx.meter.clone());
+        let mut stream = self.agent.run_stream_metered(
+            task,
+            Context::new(),
+            ctx.cancel().clone(),
+            ctx.meter.clone(),
+        );
         let mut response = None;
         loop {
             // Cancellation wins over a run that cannot notice it (a hook that never

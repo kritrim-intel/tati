@@ -43,6 +43,9 @@ pub struct Interrupt {
 /// Where one call of the paused batch stands.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct PausedCall {
+    /// This result acknowledges background work rather than delivering its output.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) background_started: bool,
     /// Set when the call is finished; it is never run again.
     pub result: Option<ToolOutput>,
     /// A finished call that ends the run once the batch is complete.
@@ -148,30 +151,30 @@ impl Pause {
         Ok(())
     }
 
-    /// The reply and one result per call, giving up on the unfinished ones.
-    pub(crate) fn abandon(self) -> Vec<Message> {
-        self.close(ABANDONED)
+    /// Append the reply and results, giving up on the unfinished calls.
+    pub(crate) fn abandon(self, context: &mut super::Context) {
+        self.close(context, ABANDONED);
     }
 
-    /// The reply and one result per call, the unfinished ones failing with `why`.
-    pub(crate) fn close(self, why: &str) -> Vec<Message> {
-        let results: Vec<Message> = self
-            .message
-            .tool_calls()
-            .iter()
-            .zip(self.calls)
-            .map(|(call, paused)| {
-                let output = paused.result.unwrap_or_else(|| ToolOutput::error(why));
-                Message::Tool {
-                    call_id: call.id.clone(),
-                    tool_name: call.name.clone(),
-                    content: output.content,
-                    is_error: output.is_error,
-                    blocks: output.blocks,
-                }
-            })
-            .collect();
-        std::iter::once(self.message).chain(results).collect()
+    /// Append the reply and results, filling any unfinished slots with `why`.
+    pub(crate) fn close(self, context: &mut super::Context, why: &str) {
+        let calls = self.message.tool_calls().to_vec();
+        context.messages.push(self.message);
+        for (call, paused) in calls.into_iter().zip(self.calls) {
+            let output = paused.result.unwrap_or_else(|| ToolOutput::error(why));
+            let message = Message::Tool {
+                call_id: call.id,
+                tool_name: call.name,
+                content: output.content,
+                is_error: output.is_error,
+                blocks: output.blocks,
+            };
+            if paused.background_started {
+                context.push_internal_history(message);
+            } else {
+                context.messages.push(message);
+            }
+        }
     }
 }
 

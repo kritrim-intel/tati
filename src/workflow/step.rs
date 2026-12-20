@@ -38,6 +38,9 @@ pub enum WorkflowEventKind {
     StepStarted,
     /// An event from the agent an [`AgentStep`](super::AgentStep) is running.
     Agent(AgentEvent),
+    /// Sanitized metadata for a cross-agent history transfer.
+    #[cfg(feature = "orchestration")]
+    HistoryTransfer(crate::agent::transfer::HistoryTransferEvent),
     /// The step is over.
     StepFinished(StepStatus),
 }
@@ -150,6 +153,10 @@ impl StepContext {
 #[derive(Debug, Clone, PartialEq, Error)]
 #[non_exhaustive]
 pub enum StepError {
+    /// A specialist requested a transfer after the configured hop limit.
+    #[cfg(feature = "orchestration")]
+    #[error("handoff hop limit reached")]
+    HandoffLimit,
     /// The step's own logic failed.
     #[error("{0}")]
     Failed(String),

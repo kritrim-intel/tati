@@ -256,7 +256,7 @@ impl Session {
         let mut claimed = paused.clone();
         claimed.pause = None;
         if let Some(pause) = pause {
-            claimed.messages.extend(pause.close(INTERRUPTED));
+            pause.close(&mut claimed, INTERRUPTED);
         }
         self.revision = self.store.save(&self.id, &claimed, self.revision).await?;
         self.context = claimed;

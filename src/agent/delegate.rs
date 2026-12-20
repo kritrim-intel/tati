@@ -130,6 +130,24 @@ impl DelegateToolBuilder {
         self
     }
 
+    /// Add a specialist that opts into sanitized orchestration history transfer.
+    #[cfg(feature = "orchestration")]
+    #[must_use]
+    pub fn specialist_with_transfer(
+        mut self,
+        role: impl Into<String>,
+        description: impl Into<String>,
+        agent: &Agent,
+        policy: super::transfer::HistoryTransfer,
+    ) -> Self {
+        let role = role.into();
+        let tool = agent
+            .as_tool(role.clone(), String::new())
+            .history_transfer(policy);
+        self.specialists.push((role, description.into(), tool));
+        self
+    }
+
     /// Name of the tool (default `delegate`).
     #[must_use]
     pub fn name(mut self, name: impl Into<String>) -> Self {
@@ -164,6 +182,8 @@ impl DelegateToolBuilder {
             if roster.iter().any(|s| s.role == role) {
                 return Err(DelegateBuildError::DuplicateRole(role));
             }
+            #[cfg(feature = "orchestration")]
+            let tool = tool.with_transfer_exclusion(&self.name);
             roster.push(Specialist {
                 role,
                 description,

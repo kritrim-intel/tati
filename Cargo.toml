@@ -19,6 +19,7 @@ members = ["tati-macros"]
 
 [features]
 default = []
+orchestration = []
 eval = []
 eval-sqlite = ["eval", "dep:rusqlite"]
 # Spans and events through `tracing`. See docs/guide/6-quality/04-observability.md.
@@ -167,3 +168,7 @@ required-features = ["eval"]
 [[example]]
 name = "eval_benchmark"
 required-features = ["eval"]
+
+[[example]]
+name = "handoff"
+required-features = ["orchestration"]

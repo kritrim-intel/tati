@@ -114,6 +114,8 @@ pub struct AgentTool {
     description: String,
     max_result_chars: usize,
     history: HistoryInheritance,
+    #[cfg(feature = "orchestration")]
+    transfer: Option<(super::transfer::HistoryTransfer, String)>,
 }
 
 impl AgentTool {
@@ -124,6 +126,8 @@ impl AgentTool {
             description,
             max_result_chars: DEFAULT_MAX_RESULT_CHARS,
             history: HistoryInheritance::None,
+            #[cfg(feature = "orchestration")]
+            transfer: None,
         }
     }
 
@@ -142,6 +146,26 @@ impl AgentTool {
     #[must_use]
     pub fn history(mut self, history: HistoryInheritance) -> Self {
         self.history = history;
+        #[cfg(feature = "orchestration")]
+        {
+            self.transfer = None;
+        }
+        self
+    }
+
+    /// Share sanitized history using the orchestration transfer policy.
+    #[cfg(feature = "orchestration")]
+    #[must_use]
+    pub fn history_transfer(mut self, policy: super::transfer::HistoryTransfer) -> Self {
+        self.transfer = Some((policy, self.name.clone()));
+        self
+    }
+
+    #[cfg(feature = "orchestration")]
+    pub(super) fn with_transfer_exclusion(mut self, name: &str) -> Self {
+        if let Some((_, exclusion)) = &mut self.transfer {
+            name.clone_into(exclusion);
+        }
         self
     }
 
@@ -324,6 +348,25 @@ impl AgentTool {
                 ));
             }
         };
+        #[cfg(feature = "orchestration")]
+        let context = if let (Start::Task(_), Some((policy, name)), Some(parent)) =
+            (&start, &self.transfer, ctx.parent_history())
+        {
+            let mut downgrades = 0;
+            let messages = policy.transfer(
+                &parent.transfer_messages,
+                &self.config.tools.snapshot(),
+                &[name, super::transfer::HANDOFF_TOOL],
+                |_| downgrades += 1,
+            );
+            for _ in 0..downgrades {
+                ctx.report_progress(serde_json::json!({"event": "history_transfer_downgraded"}))
+                    .await;
+            }
+            Context::with_messages(messages)
+        } else {
+            context
+        };
         let parent = match (ctx.run_id(), ctx.turn(), ctx.position()) {
             (Some(run_id), Some(turn), Some(position)) => Some(ParentRef::new(
                 run_id,
@@ -389,13 +432,17 @@ impl Tool for AgentTool {
 
     fn parameters(&self) -> Value {
         let mut schema = schema_for::<TaskArgs>();
-        if !self.history.is_none() {
+        if self.wants_history() {
             schema["properties"]["task"]["description"] = TASK_WITH_HISTORY.into();
         }
         schema
     }
 
     fn wants_history(&self) -> bool {
+        #[cfg(feature = "orchestration")]
+        if self.transfer.is_some() {
+            return true;
+        }
         !self.history.is_none()
     }
 

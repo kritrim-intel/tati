@@ -112,6 +112,7 @@ The default build has no optional parts.
 | `eval` | [Import labeled records](examples/eval_import.rs), split and run evaluation datasets repeatedly, evaluate scripted conversations, store and compare snapshots, judge saved answers side by side, benchmark named variants, and re-evaluate saved trajectories; token checks account for calls through model middleware and report incomplete usage. |
 | `eval-ui` | Serve an embedded evaluation UI on localhost for browsing and comparing snapshots or running registered suites. |
 | `eval-sqlite` | Store datasets, named eval sets, and evaluation snapshots in SQLite. Also enables `eval`. |
+| `orchestration` | [Typed agent handoffs](docs/guide/5-multi-agent/04-handoff.md) with bounded routing, resumable hops, and verbatim forwarding. |
 | `tracing` | Runs, model calls, tool calls and recall are reported as [`tracing` spans and events](docs/guide/6-quality/04-observability.md), without content. |
 | `otel` | [Export traces to Jaeger or any OTLP backend](docs/guide/6-quality/04-observability.md#export-to-jaeger-or-another-otlp-backend): set `TATI_ENABLE_OTEL=true`, no telemetry code. Implies `tracing`; no content is exported. |
 | `jsonschema` | Tool arguments are checked against [every JSON Schema keyword](docs/guide/1-tools/01-tools.md#every-keyword), `pattern` and `format` included. |
