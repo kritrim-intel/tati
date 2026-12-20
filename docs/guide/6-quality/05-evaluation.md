@@ -228,3 +228,24 @@ A CSV checks cell uses `[]` for no checks, and a metadata cell uses `null`
 for explicit null metadata. Empty CSV lines between records are skipped. The
 imported row is the record's starting line, while CSV syntax errors report
 the line where parsing failed.
+
+## Save datasets and named eval sets
+
+Use `eval::datasets::DatasetBundle` to keep an imported dataset and named
+`EvalSet` selections together. Each selection lists case IDs in execution
+order and can retain the JSON configuration that produced those IDs.
+`bundle.eval_set("held-out")?` returns a `Dataset` ready for the runner.
+
+Both backends implement `EvalDatasetStore`. `JsonDatasetStore` writes
+`<name>.dataset.json` in a caller-owned directory. `SqliteDatasetStore`
+requires `eval-sqlite` and stores queryable JSONB in `tati_eval_datasets`.
+For example, `json_extract(bundle, '$.dataset.cases[0].metadata.country')`
+reads the first case's country label. Explicit JSON null and omitted metadata
+remain distinct in both backends. Saving replaces the bundle as a unit and
+rejects references to missing cases and duplicate case IDs before replacement.
+
+Run the offline [persistence example](../../../examples/eval_dataset_store.rs)
+with `cargo run --features eval --example eval_dataset_store -- ./datasets`.
+
+File-based JSON stores use atomic rename for concurrent readers. They do
+not sync the temporary file or its parent directory before replacement.

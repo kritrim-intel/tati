@@ -37,6 +37,7 @@ pub enum SnapshotStoreError {
 ///
 /// Names consist of 1–128 ASCII letters, digits, underscores or hyphens.
 /// Saving replaces an existing name atomically on filesystems supporting atomic rename.
+/// Files are not synced to disk before replacement; this provides atomic visibility.
 #[derive(Debug, Clone)]
 pub struct SnapshotStore {
     directory: PathBuf,
@@ -57,6 +58,67 @@ pub(super) fn valid_name(name: &str) -> bool {
         && name
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+}
+
+pub(super) fn write_file(path: &Path, name: String, data: &[u8]) -> Result<(), SnapshotStoreError> {
+    let dir = path
+        .parent()
+        .ok_or_else(|| std::io::Error::other("missing parent directory"))?;
+    std::fs::create_dir_all(dir)?;
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if !metadata.file_type().is_file() => {
+            return Err(SnapshotStoreError::NotRegular(name));
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    let (temp, mut file) = loop {
+        let temp = dir.join(format!(
+            ".tati-eval-{}-{}.tmp",
+            std::process::id(),
+            NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
+        ));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)
+        {
+            Ok(file) => break (temp, file),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.into()),
+        }
+    };
+    let result = (|| {
+        file.write_all(data)?;
+        drop(file);
+        std::fs::rename(&temp, path)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(temp);
+    }
+    result
+}
+
+pub(super) fn read_file(path: &Path, name: String) -> Result<Vec<u8>, SnapshotStoreError> {
+    let metadata = std::fs::symlink_metadata(path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            SnapshotStoreError::NotFound(name.clone())
+        } else {
+            SnapshotStoreError::Io(e)
+        }
+    })?;
+    if !metadata.file_type().is_file() {
+        return Err(SnapshotStoreError::NotRegular(name));
+    }
+    std::fs::read(path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            SnapshotStoreError::NotFound(name)
+        } else {
+            SnapshotStoreError::Io(e)
+        }
+    })
 }
 
 impl SnapshotStore {
@@ -85,44 +147,7 @@ impl SnapshotStore {
         let name = name.to_owned();
         tokio::task::spawn_blocking(move || {
             let data = encode_snapshot(&snapshot)?;
-            let dir = path
-                .parent()
-                .ok_or_else(|| std::io::Error::other("missing parent directory"))?;
-            std::fs::create_dir_all(dir)?;
-            match std::fs::symlink_metadata(&path) {
-                Ok(metadata) if !metadata.file_type().is_file() => {
-                    return Err(SnapshotStoreError::NotRegular(name));
-                }
-                Ok(_) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e.into()),
-            }
-            let (temp, mut file) = loop {
-                let temp = dir.join(format!(
-                    ".tati-eval-{}-{}.tmp",
-                    std::process::id(),
-                    NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
-                ));
-                match std::fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(&temp)
-                {
-                    Ok(file) => break (temp, file),
-                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                    Err(e) => return Err(e.into()),
-                }
-            };
-            let result = (|| {
-                file.write_all(&data)?;
-                drop(file);
-                std::fs::rename(&temp, &path)?;
-                Ok(())
-            })();
-            if result.is_err() {
-                let _ = std::fs::remove_file(temp);
-            }
-            result
+            write_file(&path, name, &data)
         })
         .await?
     }
@@ -132,23 +157,7 @@ impl SnapshotStore {
         let path = self.path(name)?;
         let name = name.to_owned();
         tokio::task::spawn_blocking(move || {
-            let metadata = std::fs::symlink_metadata(&path).map_err(|e| {
-                if e.kind() == std::io::ErrorKind::NotFound {
-                    SnapshotStoreError::NotFound(name.clone())
-                } else {
-                    SnapshotStoreError::Io(e)
-                }
-            })?;
-            if !metadata.file_type().is_file() {
-                return Err(SnapshotStoreError::NotRegular(name));
-            }
-            let bytes = std::fs::read(path).map_err(|e| {
-                if e.kind() == std::io::ErrorKind::NotFound {
-                    SnapshotStoreError::NotFound(name)
-                } else {
-                    SnapshotStoreError::Io(e)
-                }
-            })?;
+            let bytes = read_file(&path, name)?;
             serde_json::from_slice(&bytes).map_err(SnapshotStoreError::Corrupt)
         })
         .await?

@@ -8,6 +8,8 @@ Serialize `Dataset { name, cases }` with `serde_json` for reuse. `Dataset::run_r
 
 Use `eval::import::import_dataset` to map named JSON, JSON Lines, CSV or in-memory sources. Use `ImportedDataset::to_dataset` to run the cases and serialize the imported dataset separately to retain metadata and provenance.
 
+Persist an imported dataset and named ID selections as a `DatasetBundle` through `EvalDatasetStore`. Use `JsonDatasetStore` under `eval` or `SqliteDatasetStore` under `eval-sqlite`. Use `DatasetBundle::eval_set` to project a saved selection into the runner. SQLite stores queryable JSONB including nested metadata.
+
 Use `Dataset::run_snapshot` to retain the dataset definition alongside a report, then `baseline.compare(&candidate)` for overall and per-case pass counts, rates, fractional deltas and directions. Snapshots must have identical datasets and valid, nonempty reports, but may use different repeat counts. Old reports lack dataset definitions; do not assume their criteria match. Snapshots are not tamper-proof, and comparison does not verify model, judge, tool or environment settings. See the evaluation guide and example.
 
 `DetailedReport` is serializable and includes each trajectory, per-check outcomes and judge result. Captured events are a subset of runtime events. Treat reports as potentially sensitive.

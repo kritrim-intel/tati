@@ -63,7 +63,7 @@ pub struct ImportedCase {
 }
 
 // A present null value is metadata too; only an omitted field means no mapping.
-fn present_metadata<'de, D: serde::Deserializer<'de>>(
+pub(super) fn present_metadata<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<Value>, D::Error> {
     Value::deserialize(deserializer).map(Some)
