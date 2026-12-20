@@ -766,7 +766,64 @@ outcomes, observer panics are ignored, cancellation also races an agent run so a
 cannot block it. Migration: the draft synchronous `Step`/`Workflow::new/then/run(&str)` is
 replaced (crate unreleased, no shim). Guide: `docs/guide/5-multi-agent/03-workflow.md`.
 
-### Out of scope for the first version
+### Orchestration design (planned, #13)
+
+The [release spec](https://github.com/kritrim-intel/tati/issues/13) adds an opt-in layer
+over the existing workflow executor using the current dependency set. The first release
+covers typed agent-to-agent handoffs, deterministic and human review, and
+validated plans that can run sequential steps, fan out over items, and synthesize the
+joined results. Ordinary workflows and delegation retain their existing defaults and
+behavior. Legacy checkpoints must continue to load.
+
+- **Handoffs ([#34](https://github.com/kritrim-intel/tati/issues/34)).** Resolve typed
+  targets through a host registry and bound the number of hops. Use explicit `Keep`,
+  `AsNotes`, or `Drop` policies for complete tool exchanges. Strip private reasoning,
+  system messages, incomplete exchanges, and handoff mechanics from transferred history.
+  When a recipient lacks a referenced tool, downgrade that exchange to notes and emit a
+  content-free event. Existing delegation tools can opt into the new transfer behavior. The default responder (`LastAgent`) returns the last agent's response
+  verbatim with no additional model call. Named forwarding also returns byte-identical output with zero additional model calls.
+  Explicit synthesis adds one model call.
+- **Review ([#35](https://github.com/kritrim-intel/tati/issues/35)).** Deterministic
+  reviewers and human verdicts can accept, request revision, or reject. Reviewer errors fail closed. Use the existing
+  pause and resume protocol. Bound rounds, detect stalls, honor configured exhaustion
+  behavior and shared budgets, and preserve completed rounds and human answers on resume.
+- **Plans and fan-out ([#36](https://github.com/kritrim-intel/tati/issues/36),
+  [#37](https://github.com/kritrim-intel/tati/issues/37)).** Validate versioned plans
+  against a host registry before dispatch, including stage structure, item limits and
+  synthesis configuration. Persist the plan and registry identity, and reject changes to
+  input, registry bindings or item lists on resume. Persist repair and replan counts and
+  checkpoint completed steps and individual items so they are reused on resume. Bound
+  repairs and replans and reject replans that make no progress. Fan-out defaults to one active item for local inference. Require
+  an item bound and support item timeouts and per-item recovery. The default join is
+  `AllOrFail`, with explicit `Quorum` and `BestEffort` options. Synthesis receives
+  ordered outcomes with typed failures according to the join policy. Return a typed
+  context-overflow error before model dispatch if the envelope is too large, preserving
+  all evidence.
+- **Workflow foundation ([#33](https://github.com/kritrim-intel/tati/issues/33),
+  [#38](https://github.com/kritrim-intel/tati/issues/38)).** Add per-step and per-item timeouts and an optional absolute deadline. Parallel
+  limits are opt-in. Use existing budgets to share limits across steps and workers. Roll
+  up elapsed time and usage and mark partial accounting incomplete. Add checkpoint-store conformance tests. Verify legacy compatibility and publish a
+  runnable example and emit correlated, content-free orchestration events.
+
+**Recovery questions for [#32](https://github.com/kritrim-intel/tati/issues/32).**
+Test whether a workflow step can own a derived run with stable identity, carry a child's
+pause through the parent, and propagate cancellation. Test whether a non-agent step
+can persist and resume its own interrupt using the existing pause shape. Verify completed
+durable children are reused with zero new model calls and uncertain tools still require
+explicit recovery. After a real process kill, only the interrupted node reruns, with
+an incremented attempt and the same idempotency key. Verify derived IDs are valid and
+changed inputs are refused. The preferred persistence design reuses workflow checkpoints and
+durable-agent journals. Add backward-compatible checkpoint fields only if the spike
+shows they are needed. Execution remains at least once with cooperative cancellation.
+
+**Outside the first orchestration release.** A second executor, hosted scheduling,
+arbitrary model-written DAGs, live plan mutation, exactly-once side effects,
+deterministic replay, distributed cancellation, compensation, and orchestration eval
+trajectories. Model reviewers, summary condensation, batched reduction, and higher
+default GPU concurrency are deferred. Measure local planner and reviewer reliability,
+history compatibility, and fan-out cost before changing those defaults.
+
+### Out of scope for the original core milestone
 
 Context providers, multimodal messages, orchestration patterns
 (round-robin, plan-based), agent-to-agent protocol, pricing tables (a caller's own prices are supported),
