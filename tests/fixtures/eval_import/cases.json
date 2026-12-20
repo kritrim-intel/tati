@@ -1,0 +1,1 @@
+[{"id":"json","prompt":"First?","checks":[{"AnswerEquals":"one"}],"rubric":"Be exact","meta":{"group":"a"}}]

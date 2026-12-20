@@ -143,3 +143,7 @@ required-features = ["eval-ui"]
 [[example]]
 name = "eval_ui_run"
 required-features = ["eval-ui"]
+
+[[example]]
+name = "eval_import"
+required-features = ["eval"]

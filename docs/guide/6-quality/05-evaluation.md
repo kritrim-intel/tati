@@ -200,3 +200,31 @@ Custom tools must report model usage through `ToolContext::report_usage` and cal
 to `Some` only when both token counts are known. A streaming implementation can emit
 `StreamEvent::UsageIncomplete` when a `Usage` event omits a count. These checks do not
 estimate usage omitted by the provider or by custom tools.
+
+## Import labeled cases
+
+Use `eval::import::import_dataset` to combine named sources with per-source
+`FieldMapping` values. Inputs can be a JSON array, JSON Lines, header-based CSV,
+or a slice of JSON values from an application-owned store. Read files with the
+I/O API of your choice and pass their contents to the importer.
+
+Map a unique string ID and a task for every record. Optionally map checks,
+a rubric, and metadata. A mapped field must exist on every row. Use TaTi's
+serialized `Check` format for checks and encode checks and metadata as JSON
+inside CSV cells. An empty CSV rubric or a JSON null rubric means the case
+has no rubric. CSV cells containing quotes, commas or newlines must be quoted,
+and literal quotes inside a quoted cell are doubled.
+
+The ID becomes the case name in reports. Serialize the `ImportedDataset` to
+keep the metadata, source names and row coordinates for later use.
+`to_dataset()` projects the cases into the existing runner.
+A malformed record or duplicate ID rejects the import with the source name
+and row. JSON Lines and CSV diagnostics use physical line numbers.
+
+Run the offline [JSON Lines example](../../../examples/eval_import.rs) with
+`cargo run --features eval --example eval_import`.
+
+A CSV checks cell uses `[]` for no checks, and a metadata cell uses `null`
+for explicit null metadata. Empty CSV lines between records are skipped. The
+imported row is the record's starting line, while CSV syntax errors report
+the line where parsing failed.

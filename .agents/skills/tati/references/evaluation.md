@@ -6,6 +6,8 @@ Use `evaluate_trajectory` with named `Criterion` values to apply checks and mult
 
 Serialize `Dataset { name, cases }` with `serde_json` for reuse. `Dataset::run_repeated` takes the agent, an optional judge, and a `NonZeroUsize`, and returns a serializable `RepeatedReport` with each detailed attempt, `pass_rate()` across attempts, and zero-based `case_pass_rate(index)`. Contexts are fresh for each case, but the model, tools and judge can retain state. Dataset cases use the suite's checks and optional single rubric; named criteria can be applied afterward to each trajectory.
 
+Use `eval::import::import_dataset` to map named JSON, JSON Lines, CSV or in-memory sources. Use `ImportedDataset::to_dataset` to run the cases and serialize the imported dataset separately to retain metadata and provenance.
+
 Use `Dataset::run_snapshot` to retain the dataset definition alongside a report, then `baseline.compare(&candidate)` for overall and per-case pass counts, rates, fractional deltas and directions. Snapshots must have identical datasets and valid, nonempty reports, but may use different repeat counts. Old reports lack dataset definitions; do not assume their criteria match. Snapshots are not tamper-proof, and comparison does not verify model, judge, tool or environment settings. See the evaluation guide and example.
 
 `DetailedReport` is serializable and includes each trajectory, per-check outcomes and judge result. Captured events are a subset of runtime events. Treat reports as potentially sensitive.

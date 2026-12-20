@@ -109,7 +109,7 @@ The default build has no optional parts.
 
 | Feature | Adds |
 | --- | --- |
-| `eval` | Run evaluation datasets repeatedly, store and compare snapshots, and re-evaluate saved trajectories; token checks account for calls through model middleware and report incomplete usage. |
+| `eval` | [Import labeled records](examples/eval_import.rs), run evaluation datasets repeatedly, store and compare snapshots, and re-evaluate saved trajectories; token checks account for calls through model middleware and report incomplete usage. |
 | `eval-ui` | Serve an embedded evaluation UI on localhost for browsing and comparing snapshots or running registered suites. |
 | `eval-sqlite` | Store evaluation snapshots in SQLite; also enables `eval`. |
 | `tracing` | Runs, model calls, tool calls and recall are reported as [`tracing` spans and events](docs/guide/6-quality/04-observability.md), without content. |

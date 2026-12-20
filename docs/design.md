@@ -912,6 +912,8 @@ when evidence is insufficient; such cases have no failure entry and do not count
 Snapshot validation rejects reports containing unevaluable detailed checks, so older snapshots
 with those checks must be recaptured for comparison.
 
+The local importer maps JSON arrays, JSON Lines, CSV and application-owned records to a serializable imported dataset. Stable IDs become case names, while metadata and source coordinates live alongside cases in the imported representation. A projection feeds the existing evaluator without modifying its dataset or snapshot schema.
+
 Serializable named datasets hold suite cases. Repeated evaluation runs them sequentially with a fresh context per case and retains a detailed report per repeat. Reports expose overall attempt and positional per-case pass rates, while callers own state isolation of models and tools.
 
 Evaluation snapshots pair a repeated report with its full dataset definition. Comparison checks definitions and report consistency before computing overall and positional case pass counts and directions; callers remain responsible for model, judge, tool and environment provenance. Legacy repeated reports lack the definition and cannot independently establish comparability.

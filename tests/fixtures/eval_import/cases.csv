@@ -1,0 +1,3 @@
+id,prompt,checks,rubric,meta
+csv,"Third, ""quoted""
+line","[{""AnswerEquals"":""three""}]",,{}

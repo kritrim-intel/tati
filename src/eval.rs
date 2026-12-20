@@ -5,6 +5,7 @@
 //! Both can contain sensitive task data and tool output. Use a model you trust with that data.
 
 mod history;
+pub mod import;
 pub use history::{EvalSnapshotStore, SnapshotStore, SnapshotStoreError};
 #[cfg(feature = "eval-sqlite")]
 mod sqlite;

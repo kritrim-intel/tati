@@ -1,0 +1,6 @@
+{"name":"mixed","cases":[
+{"name":"json","task":"First?","checks":[{"AnswerEquals":"one"}],"rubric":"Be exact"},
+{"name":"jsonl","task":"Second?","checks":[{"AnswerEquals":"two"}],"rubric":null},
+{"name":"csv","task":"Third, \"quoted\"\nline","checks":[{"AnswerEquals":"three"}],"rubric":null},
+{"name":"stored","task":"Stored?","checks":[{"AnswerEquals":"four"}],"rubric":null}
+]}
