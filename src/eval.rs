@@ -7,6 +7,7 @@
 pub mod datasets;
 mod history;
 pub mod import;
+pub mod splits;
 pub use history::{EvalSnapshotStore, SnapshotStore, SnapshotStoreError};
 #[cfg(feature = "eval-sqlite")]
 mod sqlite;

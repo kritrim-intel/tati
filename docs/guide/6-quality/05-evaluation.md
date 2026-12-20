@@ -249,3 +249,21 @@ with `cargo run --features eval --example eval_dataset_store -- ./datasets`.
 
 File-based JSON stores use atomic rename for concurrent readers. They do
 not sync the temporary file or its parent directory before replacement.
+
+## Split a dataset
+
+Use `eval::splits::holdout_split` for train/test or train/validation/test
+partitions. Use `kfold` when every case should appear in exactly one outer
+test fold, with a train and validation split inside each fold. A fixed seed,
+case IDs, metadata, and configuration reproduce membership across source row
+orders. Persist the generated `EvalSet` values in a `DatasetBundle` to reuse
+the exact membership across runs.
+
+Use `group_by` to keep related records together and `stratify_by` to balance
+classes from one or more metadata fields. Ratios are targets when assigning
+whole groups. With `strict_metadata`, any missing key is an error. Otherwise,
+missing stratification values form a separate class and cases without a group
+are assigned individually.
+
+Run the [grouped holdout example](../../../examples/eval_splits.rs) with
+`cargo run --features eval --example eval_splits -- ./datasets`.
