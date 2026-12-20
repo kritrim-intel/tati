@@ -18,6 +18,8 @@ Use `Dataset::run_snapshot` to retain the dataset definition alongside a report,
 
 `DetailedReport` is serializable and includes each trajectory, per-check outcomes and judge result. Captured events are a subset of runtime events. Treat reports as potentially sensitive.
 
+Use `eval::pairwise::PairwisePlan::from_snapshots` to align two saved variants by case ID and repeat. `judge` compares blinded final answers with one rubric per case and preserves the stable variant mapping. Serialize `PairwiseComparison` to keep its compact replay plan. Pairwise errors and missing evidence are counted separately from ties.
+
 Use `SnapshotStore::new(directory)` with async `save`, `load` and `list` to manage named local JSON snapshots. Names allow ASCII letters, digits, underscores and hyphens, 1–128 characters. Files contain trajectory data; protect the directory. Loading parses JSON; `compare` checks report consistency.
 
 For interchangeable persistence, accept `&dyn EvalSnapshotStore`; implement its async save/load/list methods for custom backends. `SnapshotStore` implements it. Enable `eval-sqlite`, import the trait, and use `SqliteSnapshotStore::open(path).await` for file-backed SQLite. SQLite uses an optional bundled dependency and stores complete JSON snapshots; the database parent must exist. Protect stored trajectory data.

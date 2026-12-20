@@ -159,3 +159,7 @@ required-features = ["eval"]
 [[example]]
 name = "eval_conversation"
 required-features = ["eval"]
+
+[[example]]
+name = "eval_pairwise"
+required-features = ["eval"]

@@ -287,3 +287,30 @@ report after loading it. Only pass trusted judges the conversation data.
 
 Run the offline [city recall example](../../../examples/eval_conversation.rs)
 with `cargo run --features eval --example eval_conversation`.
+
+## Judge two saved variants side by side
+
+Load two `EvaluationSnapshot` values and pass them to
+`eval::pairwise::PairwisePlan::from_snapshots` with stable variant IDs.
+Cases align by ID and repeat, regardless of case order in the report.
+Intact snapshots use zero-based repeat positions. Supply original IDs via
+`SavedVariant::with_repeat_ids` if a snapshot omitted or reordered runs.
+Each pair uses a shared task and rubric. A nonblank case rubric takes
+precedence over the fallback rubric, and definitions must match.
+
+`PairwisePlan::judge` sends the task, rubric and two final text answers to
+an injected judge. Variant IDs and the rest of each trajectory stay out of
+that request. The answers may themselves contain identifying text. Scoreable
+pairs alternate the left and right labels within each case. Starting sides
+balance total exposure across the comparison. The report records each
+label's variant ID. Missing attempts and incomplete
+answers are unscored. Judge failures and malformed verdicts are also
+unscored, with their own reasons.
+
+Serialize the `PairwiseComparison` to save the answer evidence, judge
+configuration ID, model metadata, verdicts and rationales. Load it and call
+`comparison.plan.judge(...)` to use another judge without rerunning the agents.
+Use `comparison.counts(variant_id)` to get wins, losses, ties and unscored counts.
+
+Run the offline [pairwise example](../../../examples/eval_pairwise.rs) with
+`cargo run --features eval --example eval_pairwise`.
