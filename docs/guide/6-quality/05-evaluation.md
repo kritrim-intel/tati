@@ -267,3 +267,23 @@ are assigned individually.
 
 Run the [grouped holdout example](../../../examples/eval_splits.rs) with
 `cargo run --features eval --example eval_splits -- ./datasets`.
+
+## Evaluate a conversation
+
+Use `eval::conversation::ConversationSuite` for a script where later turns
+depend on earlier turns. Give each `ConversationCase` its ordered user turns,
+optional per-turn checks, and optional conversation rubric. The runner passes
+the context returned by one turn into the next and starts each case and repeat
+with an empty context. The caller still owns any state shared by model or tool
+implementations.
+
+Each attempted turn retains its answer, new messages, execution error,
+events and check outcomes. Checks that fail can still be followed by later
+turns. A paused or failed execution ends the script and marks later turns as
+skipped. A script needs at least one completed turn to pass. When all turns
+complete, the optional rubric is applied across the saved evidence, including
+earlier turns. Use `judge_conversation` to apply a new rubric to a serialized
+report after loading it. Only pass trusted judges the conversation data.
+
+Run the offline [city recall example](../../../examples/eval_conversation.rs)
+with `cargo run --features eval --example eval_conversation`.

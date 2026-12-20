@@ -4,6 +4,7 @@
 //! a rubric judge on a saved trajectory receives the saved trajectory, including its captured events.
 //! Both can contain sensitive task data and tool output. Use a model you trust with that data.
 
+pub mod conversation;
 pub mod datasets;
 mod history;
 pub mod import;
@@ -16,7 +17,7 @@ pub use sqlite::SqliteSnapshotStore;
 
 use std::{num::NonZeroUsize, sync::Arc};
 
-use crate::agent::{Agent, AgentEvent, Context};
+use crate::agent::{Agent, AgentEvent, AgentResponse, Context};
 use crate::message::Message;
 use crate::message::{ToolCall, Usage};
 use crate::model::{ChatModel, ChatRequest, FinishReason};
@@ -138,7 +139,7 @@ pub struct Trajectory {
     /// Whether all contributing model calls reported their token usage.
     #[serde(default)]
     pub usage_complete: bool,
-    /// Conversation history from the final response, if available.
+    /// Messages added by the captured run, if a final response was produced.
     pub messages: Option<Vec<Message>>,
     /// Recorded model replies and tool events in emission order.
     pub events: Vec<TrajectoryEvent>,
@@ -1674,6 +1675,10 @@ async fn judge_trajectory(
         ),
         Message::user(serde_json::json!({"rubric": rubric, "trajectory": trajectory}).to_string()),
     ]);
+    judge_request(judge, request).await
+}
+
+async fn judge_request(judge: &dyn ChatModel, request: ChatRequest) -> JudgeResult {
     match judge.chat(request).await {
         Err(error) => JudgeResult::Error(format!("judge error: {error}")),
         Ok(reply)
@@ -1702,6 +1707,191 @@ async fn judge_trajectory(
                 Err(error) => JudgeResult::Error(format!("invalid judge response: {error}")),
             }
         }
+    }
+}
+
+async fn capture_turn(
+    agent: &Agent,
+    task: &str,
+    context: Context,
+    cancel: tokio_util::sync::CancellationToken,
+) -> (Trajectory, Option<Result<AgentResponse, String>>) {
+    let mut trajectory = Trajectory {
+        task: task.to_owned(),
+        background_starts_recorded: true,
+        model_response_count: Some(0),
+        ..Trajectory::default()
+    };
+    let prior_messages = context.messages.len();
+    let mut stream = agent.run_stream_with_cancel(task, context, cancel);
+    let mut run_result = None;
+    while let Some(event) = stream.next().await {
+        match event {
+            AgentEvent::ModelResponse {
+                message,
+                finish_reason,
+                iteration,
+                usage,
+            } => {
+                if let Some(count) = &mut trajectory.model_response_count {
+                    *count += 1;
+                }
+                trajectory.events.push(TrajectoryEvent::ModelResponse {
+                    message,
+                    finish_reason,
+                    iteration,
+                    usage,
+                });
+            }
+            AgentEvent::ToolCall(call) => trajectory.events.push(TrajectoryEvent::ToolCall(call)),
+            AgentEvent::ToolSelected {
+                call_id,
+                tool_name,
+                executed_tool,
+            } => {
+                trajectory.tool_selections.push((
+                    trajectory.events.len(),
+                    call_id.clone(),
+                    tool_name.clone(),
+                    executed_tool.clone(),
+                ));
+                trajectory.events.push(TrajectoryEvent::ToolSelected {
+                    call_id,
+                    tool_name,
+                    executed_tool,
+                });
+            }
+            AgentEvent::BackgroundStarted {
+                call_id,
+                tool_name,
+                executed_tool,
+                task,
+            } => {
+                trajectory.background_tasks.push((
+                    task.clone(),
+                    trajectory.events.len(),
+                    call_id.clone(),
+                    tool_name.clone(),
+                    executed_tool.clone(),
+                ));
+                trajectory.events.push(TrajectoryEvent::BackgroundStarted {
+                    call_id,
+                    tool_name,
+                    executed_tool,
+                    task,
+                });
+            }
+            AgentEvent::ToolResult {
+                call_id,
+                tool_name,
+                output,
+            } => trajectory.events.push(TrajectoryEvent::ToolResult {
+                call_id,
+                tool_name,
+                output,
+            }),
+            AgentEvent::Error(crate::error::ModelError::InvalidToolCall { message, reply }) => {
+                trajectory.tool_calls_incomplete = true;
+                trajectory
+                    .events
+                    .push(TrajectoryEvent::InvalidToolCall { message, reply });
+            }
+            AgentEvent::Error(error) => trajectory
+                .events
+                .push(TrajectoryEvent::ModelError(error.to_string())),
+            AgentEvent::ToolRepair { iteration, problem } => {
+                trajectory.tool_calls_incomplete = true;
+                trajectory
+                    .events
+                    .push(TrajectoryEvent::ToolRepair { iteration, problem });
+            }
+            AgentEvent::Done(response) => run_result = Some(Ok(*response)),
+            AgentEvent::HookFailed(error) => run_result = Some(Err(error.to_string())),
+            _ => {}
+        }
+    }
+
+    match &run_result {
+        None => trajectory.execution_error = Some("agent ended without a final response".into()),
+        Some(Err(error)) => trajectory.execution_error = Some(format!("agent error: {error}")),
+        Some(Ok(response)) => {
+            trajectory.answer = response
+                .message
+                .as_ref()
+                .map(|message| message.content().to_owned());
+            trajectory.finish_reason = Some(response.finish_reason.clone());
+            trajectory.usage = Some(response.usage);
+            trajectory.usage_complete = !response.summary.usage_incomplete;
+            trajectory.messages = response
+                .context
+                .messages
+                .get(prior_messages..)
+                .map(<[Message]>::to_vec);
+            if response.finish_reason != FinishReason::EndTurn {
+                trajectory.execution_error = Some(format!(
+                    "agent did not finish: {}{}",
+                    response.finish_reason.as_str(),
+                    response
+                        .error
+                        .as_ref()
+                        .map(|error| format!(": {error}"))
+                        .unwrap_or_default()
+                ));
+            }
+        }
+    }
+    (trajectory, run_result)
+}
+
+// Preserve live assertion semantics while keeping replay conservative for older
+// and partial trajectories.
+fn check_live_turn(trajectory: &Trajectory, check: &Check) -> CheckResult {
+    let (passed, error) = match check {
+        Check::AnswerEquals(expected) if trajectory.messages.is_some() => (
+            trajectory.answer.as_deref().unwrap_or_default() == expected,
+            None,
+        ),
+        Check::AnswerContains(expected) if trajectory.messages.is_some() => (
+            trajectory
+                .answer
+                .as_deref()
+                .unwrap_or_default()
+                .contains(expected),
+            None,
+        ),
+        Check::ToolCalls(expected) if trajectory.messages.is_some() => {
+            let passed = !trajectory.tool_calls_incomplete
+                && trajectory
+                    .events
+                    .iter()
+                    .filter_map(|event| match event {
+                        TrajectoryEvent::ModelResponse { message, .. } => {
+                            Some(message.tool_calls())
+                        }
+                        _ => None,
+                    })
+                    .flatten()
+                    .map(|call| call.name.as_str())
+                    .eq(expected.iter().map(String::as_str));
+            (passed, None)
+        }
+        Check::NoToolErrors if trajectory.messages.is_some() => {
+            let passed = !trajectory
+                .messages
+                .iter()
+                .flatten()
+                .any(|message| matches!(message, Message::Tool { is_error: true, .. }));
+            (passed, None)
+        }
+        _ => match evaluate_check(trajectory, check) {
+            JudgeResult::Verdict { pass, .. } => (pass, None),
+            JudgeResult::Error(_) => (false, Some("insufficient or ambiguous evidence".into())),
+        },
+    };
+    CheckResult {
+        check: check.clone(),
+        passed,
+        error,
     }
 }
 
@@ -1746,145 +1936,24 @@ impl Suite {
         let mut results = Vec::with_capacity(self.cases.len());
         for case in &self.cases {
             let mut failures = Vec::new();
-            let mut trajectory = Trajectory {
-                task: case.task.clone(),
-                background_starts_recorded: true,
-                model_response_count: Some(0),
-                ..Trajectory::default()
-            };
+            let (trajectory, run_result) =
+                capture_turn(agent, &case.task, Context::new(), cancel.clone()).await;
             let mut checks = Vec::new();
             let mut judge_result = None;
-            let mut stream =
-                agent.run_stream_with_cancel(&case.task, Context::new(), cancel.clone());
-            let mut requested = Vec::new();
-            let mut model_replies = Vec::new();
-            let mut run_result = None;
-            while let Some(event) = stream.next().await {
-                match event {
-                    AgentEvent::ModelResponse {
-                        message,
-                        finish_reason,
-                        iteration,
-                        usage,
-                    } => {
-                        if let Some(count) = &mut trajectory.model_response_count {
-                            *count += 1;
-                        }
-                        trajectory.events.push(TrajectoryEvent::ModelResponse {
-                            message: message.clone(),
-                            finish_reason,
-                            iteration,
-                            usage,
-                        });
-                        requested.extend(message.tool_calls().iter().map(|call| call.name.clone()));
-                        model_replies.push(message);
-                    }
-                    AgentEvent::ToolCall(call) => {
-                        trajectory.events.push(TrajectoryEvent::ToolCall(call))
-                    }
-                    AgentEvent::ToolSelected {
-                        call_id,
-                        tool_name,
-                        executed_tool,
-                    } => {
-                        trajectory.tool_selections.push((
-                            trajectory.events.len(),
-                            call_id.clone(),
-                            tool_name.clone(),
-                            executed_tool.clone(),
-                        ));
-                        trajectory.events.push(TrajectoryEvent::ToolSelected {
-                            call_id,
-                            tool_name,
-                            executed_tool,
-                        });
-                    }
-                    AgentEvent::BackgroundStarted {
-                        call_id,
-                        tool_name,
-                        executed_tool,
-                        task,
-                    } => {
-                        trajectory.background_tasks.push((
-                            task.clone(),
-                            trajectory.events.len(),
-                            call_id.clone(),
-                            tool_name.clone(),
-                            executed_tool.clone(),
-                        ));
-                        trajectory.events.push(TrajectoryEvent::BackgroundStarted {
-                            call_id,
-                            tool_name,
-                            executed_tool,
-                            task,
-                        });
-                    }
-                    AgentEvent::ToolResult {
-                        call_id,
-                        tool_name,
-                        output,
-                    } => trajectory.events.push(TrajectoryEvent::ToolResult {
-                        call_id,
-                        tool_name,
-                        output,
-                    }),
-                    AgentEvent::Error(crate::error::ModelError::InvalidToolCall {
-                        message,
-                        reply,
-                    }) => {
-                        trajectory.tool_calls_incomplete = true;
-                        trajectory
-                            .events
-                            .push(TrajectoryEvent::InvalidToolCall { message, reply });
-                    }
-                    AgentEvent::Error(error) => trajectory
-                        .events
-                        .push(TrajectoryEvent::ModelError(error.to_string())),
-                    AgentEvent::ToolRepair { iteration, problem } => {
-                        trajectory.tool_calls_incomplete = true;
-                        trajectory
-                            .events
-                            .push(TrajectoryEvent::ToolRepair { iteration, problem });
-                    }
-                    AgentEvent::Done(response) => run_result = Some(Ok(*response)),
-                    AgentEvent::HookFailed(error) => run_result = Some(Err(error.to_string())),
-                    _ => {}
-                }
-            }
             if cancel.is_cancelled() {
                 return DetailedReport { cases: results };
             }
             match run_result {
                 None => {
                     let error = "agent ended without a final response".to_owned();
-                    trajectory.execution_error = Some(error.clone());
                     failures.push(error);
                 }
                 Some(Err(error)) => {
                     let error = format!("agent error: {error}");
-                    trajectory.execution_error = Some(error.clone());
                     failures.push(error);
                 }
                 Some(Ok(response)) => {
-                    trajectory.answer = response
-                        .message
-                        .as_ref()
-                        .map(|message| message.content().to_owned());
-                    trajectory.finish_reason = Some(response.finish_reason.clone());
-                    trajectory.usage = Some(response.usage);
-                    trajectory.usage_complete = !response.summary.usage_incomplete;
-                    trajectory.messages = Some(response.context.messages.clone());
                     if response.finish_reason != FinishReason::EndTurn {
-                        let error = format!(
-                            "agent did not finish: {}{}",
-                            response.finish_reason.as_str(),
-                            response
-                                .error
-                                .as_ref()
-                                .map(|error| format!(": {error}"))
-                                .unwrap_or_default()
-                        );
-                        trajectory.execution_error = Some(error.clone());
                         failures.push(format!(
                             "agent did not finish: {}",
                             response.finish_reason.as_str()
@@ -1892,47 +1961,11 @@ impl Suite {
                     }
                     let messages = &response.context.messages;
                     for check in &case.checks {
-                        let passed = match check {
-                            Check::AnswerEquals(expected) => response.text() == expected,
-                            Check::AnswerContains(expected) => response.text().contains(expected),
-                            Check::ToolCalls(expected) => {
-                                !trajectory.tool_calls_incomplete && requested == *expected
-                            }
-                            Check::ToolCallsWithArguments(_) | Check::ToolResultEquals { .. } => {
-                                new_tool_check(&trajectory, check).unwrap_or(false)
-                            }
-                            Check::MaxInputTokens(_)
-                            | Check::MaxOutputTokens(_)
-                            | Check::MaxTotalTokens(_) => {
-                                usage_check(&trajectory, check).unwrap_or(false)
-                            }
-                            Check::NoToolErrors => !messages.iter().any(|message| {
-                                matches!(message, Message::Tool { is_error: true, .. })
-                            }),
-                        };
-                        let error = if (matches!(
-                            check,
-                            Check::MaxInputTokens(_)
-                                | Check::MaxOutputTokens(_)
-                                | Check::MaxTotalTokens(_)
-                        ) && usage_check(&trajectory, check).is_none())
-                            || (matches!(
-                                check,
-                                Check::ToolCallsWithArguments(_) | Check::ToolResultEquals { .. }
-                            ) && new_tool_check(&trajectory, check).is_none())
-                        {
-                            Some("insufficient or ambiguous evidence".to_owned())
-                        } else {
-                            None
-                        };
-                        if error.is_none() && !passed {
+                        let outcome = check_live_turn(&trajectory, check);
+                        if outcome.error.is_none() && !outcome.passed {
                             failures.push(format!("check failed: {check:?}"));
                         }
-                        checks.push(CheckResult {
-                            check: check.clone(),
-                            passed,
-                            error,
-                        });
+                        checks.push(outcome);
                     }
                     if let Some(rubric) = &case.rubric {
                         match &self.judge {
@@ -1942,6 +1975,16 @@ impl Suite {
                                 failures.push(error);
                             }
                             Some(judge) => {
+                                let model_replies: Vec<&Message> = trajectory
+                                    .events
+                                    .iter()
+                                    .filter_map(|event| match event {
+                                        TrajectoryEvent::ModelResponse { message, .. } => {
+                                            Some(message)
+                                        }
+                                        _ => None,
+                                    })
+                                    .collect();
                                 let trajectory = match serde_json::to_string(messages) {
                                     Ok(value) => value,
                                     Err(error) => {
@@ -1963,58 +2006,20 @@ impl Suite {
                                     Message::user(serde_json::json!({"task":case.task,"rubric":rubric,"trajectory":trajectory,"model_replies":model_replies}).to_string()),
                                 ]);
                                 let judged = tokio::select! {
-                                    result = judge.chat(request) => result,
+                                    result = judge_request(judge.as_ref(), request) => result,
                                     () = cancel.cancelled() => return DetailedReport { cases: results },
                                 };
-                                match judged {
-                                    Err(error) => {
-                                        let message = format!("judge error: {error}");
-                                        judge_result = Some(JudgeResult::Error(message.clone()));
-                                        failures.push(message);
+                                match &judged {
+                                    JudgeResult::Error(error) => failures.push(error.clone()),
+                                    JudgeResult::Verdict {
+                                        pass: false,
+                                        reason,
+                                    } => {
+                                        failures.push(format!("judge: {reason}"));
                                     }
-                                    Ok(reply)
-                                        if reply.finish_reason != FinishReason::EndTurn
-                                            || !reply.message.tool_calls().is_empty() =>
-                                    {
-                                        let message = format!(
-                                            "judge did not finish: {}",
-                                            reply.finish_reason.as_str()
-                                        );
-                                        judge_result = Some(JudgeResult::Error(message.clone()));
-                                        failures.push(message)
-                                    }
-                                    Ok(reply) => match serde_json::from_str::<serde_json::Value>(
-                                        reply.message.content(),
-                                    )
-                                    .and_then(|value| {
-                                        if value.is_object() {
-                                            serde_json::from_str::<Verdict>(reply.message.content())
-                                        } else {
-                                            serde_json::from_str::<Verdict>("{}")
-                                        }
-                                    }) {
-                                        Ok(verdict) if verdict.pass => {
-                                            judge_result = Some(JudgeResult::Verdict {
-                                                pass: true,
-                                                reason: verdict.reason,
-                                            });
-                                        }
-                                        Ok(verdict) => {
-                                            failures.push(format!("judge: {}", verdict.reason));
-                                            judge_result = Some(JudgeResult::Verdict {
-                                                pass: false,
-                                                reason: verdict.reason,
-                                            });
-                                        }
-                                        Err(error) => {
-                                            let message =
-                                                format!("invalid judge response: {error}");
-                                            judge_result =
-                                                Some(JudgeResult::Error(message.clone()));
-                                            failures.push(message);
-                                        }
-                                    },
+                                    JudgeResult::Verdict { pass: true, .. } => {}
                                 }
+                                judge_result = Some(judged);
                             }
                         }
                     }

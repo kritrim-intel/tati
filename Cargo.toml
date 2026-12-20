@@ -155,3 +155,7 @@ required-features = ["eval"]
 [[example]]
 name = "eval_splits"
 required-features = ["eval"]
+
+[[example]]
+name = "eval_conversation"
+required-features = ["eval"]
