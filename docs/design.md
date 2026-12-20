@@ -805,16 +805,32 @@ behavior. Legacy checkpoints must continue to load.
   up elapsed time and usage and mark partial accounting incomplete. Add checkpoint-store conformance tests. Verify legacy compatibility and publish a
   runnable example and emit correlated, content-free orchestration events.
 
-**Recovery questions for [#32](https://github.com/kritrim-intel/tati/issues/32).**
-Test whether a workflow step can own a derived run with stable identity, carry a child's
-pause through the parent, and propagate cancellation. Test whether a non-agent step
-can persist and resume its own interrupt using the existing pause shape. Verify completed
-durable children are reused with zero new model calls and uncertain tools still require
-explicit recovery. After a real process kill, only the interrupted node reruns, with
-an incremented attempt and the same idempotency key. Verify derived IDs are valid and
-changed inputs are refused. The preferred persistence design reuses workflow checkpoints and
-durable-agent journals. Add backward-compatible checkpoint fields only if the spike
-shows they are needed. Execution remains at least once with cooperative cancellation.
+**Recovery spike ([#32](https://github.com/kritrim-intel/tati/issues/32)).** Real
+subprocess kills with file-backed stores verified that a step can derive and reopen a
+child workflow. Completed nodes are reused, the interrupted node's attempt increments
+with the same idempotency key, and changed inputs are refused. A nested durable
+`AgentStep` can surface its pause and consume the host's answers on resume. A
+completed durable session supplies its saved result even when a fresh workflow
+checkpoint forces the agent step to run again, with zero new model calls. An
+uncertain tool returns its original operation ID and requires an explicit recovery
+decision after process loss. Retrying preserves the operation ID and dispatches the
+tool again. Recording a failure lets execution proceed without a second dispatch.
+
+The spike required no checkpoint schema change. Its sample child name uses a short
+validated `RunId`. Production derivation needs a length and collision policy for
+arbitrary parent IDs and node paths. The parent's biased cancellation race drops an
+inline child future before it can settle. A caller-owned and joined child task can
+receive cancellation and save its own status. The production integration must
+explicitly own child tasks and their cancellation and cleanup, including when a
+parent future is dropped. Execution remains at least once with cooperative
+cancellation. A returned pause has no live child task to signal. Cancelling an
+active nested run does not establish a cancellation protocol for stored paused runs.
+
+A workflow checkpoint saves a paused status, while a durable agent session stores the
+questions and answer state. A non-agent review step can carry an existing interrupt
+via `StepError::Paused`, but needs a supported way to create questions and persist
+their identity and answers. The review slice should verify that seam and use an
+additive checkpoint change only if its chosen storage design requires one.
 
 **Outside the first orchestration release.** A second executor, hosted scheduling,
 arbitrary model-written DAGs, live plan mutation, exactly-once side effects,
