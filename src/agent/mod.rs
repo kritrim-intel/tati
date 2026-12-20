@@ -201,8 +201,26 @@ impl Agent {
         start: runtime::Start,
         cancel: CancellationToken,
         journal: crate::session::durable::Handle,
+        meter: Option<crate::tool::UsageSink>,
     ) -> AgentStream {
-        runtime::spawn_durable(self.config.clone(), context, start, cancel, journal)
+        runtime::spawn_durable(self.config.clone(), context, start, cancel, journal, meter)
+    }
+
+    pub(crate) fn run_stream_metered(
+        &self,
+        task: String,
+        cancel: CancellationToken,
+        meter: crate::tool::UsageSink,
+    ) -> AgentStream {
+        runtime::spawn_child(
+            self.config.clone(),
+            Context::new(),
+            runtime::Start::Task(task),
+            cancel,
+            None,
+            Some(meter),
+            None,
+        )
     }
 
     /// Run the agent and stream its events. Must be called inside a tokio runtime. The

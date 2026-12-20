@@ -766,6 +766,15 @@ outcomes, observer panics are ignored, cancellation also races an agent run so a
 cannot block it. Migration: the draft synchronous `Step`/`Workflow::new/then/run(&str)` is
 replaced (crate unreleased, no shim). Guide: `docs/guide/5-multi-agent/03-workflow.md`.
 
+Workflow execution can opt into per-step timeouts, an absolute deadline and a maximum
+number of active children per parallel group. Agent steps and their delegates share an
+invocation-level `RunLimits` meter. The measured entry points report usage, elapsed
+wall time and incomplete accounting independently of the existing workflow outcome.
+Resumption can skip earlier work, so checkpoint history is excluded from metered
+totals and previous progress marks the result incomplete. Timeouts fail the step and
+keep the checkpoint eligible for retry. `check_checkpoint_store` verifies claims,
+revision fencing, round trips and inspection for custom stores.
+
 ### Orchestration design (planned, #13)
 
 The [release spec](https://github.com/kritrim-intel/tati/issues/13) adds an opt-in layer
@@ -799,11 +808,12 @@ behavior. Legacy checkpoints must continue to load.
   ordered outcomes with typed failures according to the join policy. Return a typed
   context-overflow error before model dispatch if the envelope is too large, preserving
   all evidence.
-- **Workflow foundation ([#33](https://github.com/kritrim-intel/tati/issues/33),
-  [#38](https://github.com/kritrim-intel/tati/issues/38)).** Add per-step and per-item timeouts and an optional absolute deadline. Parallel
-  limits are opt-in. Use existing budgets to share limits across steps and workers. Roll
-  up elapsed time and usage and mark partial accounting incomplete. Add checkpoint-store conformance tests. Verify legacy compatibility and publish a
-  runnable example and emit correlated, content-free orchestration events.
+- **Workflow foundation ([#33](https://github.com/kritrim-intel/tati/issues/33)).**
+  Use per-step timeouts, an optional absolute deadline, and opt-in parallel limits.
+  Use the workflow's shared token budget and report elapsed time, usage, and accounting
+  completeness. Run the checkpoint-store conformance checks against custom stores.
+  [#38](https://github.com/kritrim-intel/tati/issues/38) covers the runnable orchestration
+  example and correlated, content-free orchestration events.
 
 **Recovery spike ([#32](https://github.com/kritrim-intel/tati/issues/32)).** Real
 subprocess kills with file-backed stores verified that a step can derive and reopen a

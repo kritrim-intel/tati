@@ -2,16 +2,21 @@
 
 use std::collections::HashSet;
 use std::future::Future;
+use std::num::NonZeroUsize;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
+use std::time::{Duration, SystemTime};
+use tokio::time::Instant;
 
 use serde_json::{Map, Value};
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 
-use crate::tool::validate_args;
+use crate::message::Usage;
+use crate::runtime::RunLimits;
+use crate::tool::{UsageSink, validate_args};
 
 use super::checkpoint::{
     Checkpoint, CheckpointEntry, CheckpointError, CheckpointStatus, CheckpointStore, RunId,
@@ -82,6 +87,77 @@ pub struct WorkflowOutcome {
     /// Every node, in order, including those that did not run. A parallel group's value maps
     /// each child's name to its output; a branch's value is the chosen arm's output.
     pub steps: Vec<StepRecord>,
+}
+
+/// A workflow outcome and accounting for this invocation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MeasuredWorkflowOutcome {
+    /// The ordinary workflow result, including each node outcome.
+    pub outcome: WorkflowOutcome,
+    /// Tokens accounted for by the steps and their delegated agents.
+    pub usage: Usage,
+    /// Wall time of this invocation, including checkpoint I/O.
+    pub elapsed: Duration,
+    /// Some usage may be missing, for example after cancellation or checkpoint recovery.
+    pub usage_incomplete: bool,
+}
+
+#[derive(Default)]
+struct ExecutionLimits {
+    step_timeout: Option<Duration>,
+    deadline: Option<SystemTime>,
+    parallel: Option<NonZeroUsize>,
+    tokens: RunLimits,
+}
+
+impl ExecutionLimits {
+    fn until_deadline(&self) -> Option<Duration> {
+        self.deadline.map(|deadline| {
+            deadline
+                .duration_since(SystemTime::now())
+                .unwrap_or_default()
+        })
+    }
+
+    fn remaining(&self) -> Option<Duration> {
+        self.step_timeout
+            .into_iter()
+            .chain(self.until_deadline())
+            .min()
+    }
+}
+
+struct Accounting {
+    started: Instant,
+    meter: UsageSink,
+}
+
+impl Accounting {
+    fn new(limits: RunLimits) -> Self {
+        Self {
+            started: Instant::now(),
+            meter: UsageSink::run(None, limits, Usage::default()),
+        }
+    }
+
+    fn finish(self, outcome: WorkflowOutcome) -> MeasuredWorkflowOutcome {
+        MeasuredWorkflowOutcome {
+            outcome,
+            usage: self.meter.close(),
+            elapsed: self.started.elapsed(),
+            usage_incomplete: self.meter.incomplete(),
+        }
+    }
+}
+
+/// A dropped step may have used tokens that never reached the meter.
+struct StepAccounting(UsageSink);
+
+impl Drop for StepAccounting {
+    fn drop(&mut self) {
+        self.0.mark_incomplete();
+        self.0.close();
+    }
 }
 
 impl WorkflowOutcome {
@@ -232,6 +308,7 @@ pub struct WorkflowBuilder {
     version: String,
     nodes: Vec<Node>,
     observer: Option<Observer>,
+    limits: ExecutionLimits,
 }
 
 impl WorkflowBuilder {
@@ -239,6 +316,35 @@ impl WorkflowBuilder {
     #[must_use]
     pub fn version(mut self, version: impl Into<String>) -> Self {
         self.version = version.into();
+        self
+    }
+
+    /// Bound each step or selected branch arm. Parallel children each get their own timer.
+    #[must_use]
+    pub fn step_timeout(mut self, timeout: Duration) -> Self {
+        self.limits.step_timeout = Some(timeout);
+        self
+    }
+
+    /// Stop dispatching steps at this absolute deadline and time out in-flight steps.
+    #[must_use]
+    pub fn deadline(mut self, deadline: SystemTime) -> Self {
+        self.limits.deadline = Some(deadline);
+        self
+    }
+
+    /// Limit concurrently active children in each parallel group. The default is unbounded.
+    #[must_use]
+    pub fn parallel_limit(mut self, limit: NonZeroUsize) -> Self {
+        self.limits.parallel = Some(limit);
+        self
+    }
+
+    /// Share a token budget among agent steps and their delegated agents for each invocation.
+    /// In-flight calls can overshoot. Calls without usage metadata cannot be fully budgeted.
+    #[must_use]
+    pub fn token_limits(mut self, limits: RunLimits) -> Self {
+        self.limits.tokens = limits;
         self
     }
 
@@ -353,6 +459,7 @@ impl WorkflowBuilder {
             version: self.version,
             nodes: self.nodes,
             observer: self.observer,
+            limits: self.limits,
         })
     }
 }
@@ -364,6 +471,7 @@ pub struct Workflow {
     version: String,
     nodes: Vec<Node>,
     observer: Option<Observer>,
+    limits: ExecutionLimits,
 }
 
 impl Workflow {
@@ -374,6 +482,7 @@ impl Workflow {
             version: String::new(),
             nodes: Vec::new(),
             observer: None,
+            limits: ExecutionLimits::default(),
         }
     }
 
@@ -390,13 +499,26 @@ impl Workflow {
     /// it fires, the next node is not started and is reported as cancelled. Nothing is
     /// persisted: use [`run_resumable`](Self::run_resumable) to keep progress.
     pub async fn run(&self, input: Value, cancel: CancellationToken) -> WorkflowOutcome {
+        self.run_measured(input, cancel).await.outcome
+    }
+
+    /// Run with token usage, completeness, and elapsed time in the result.
+    pub async fn run_measured(
+        &self,
+        input: Value,
+        cancel: CancellationToken,
+    ) -> MeasuredWorkflowOutcome {
+        let accounting = Accounting::new(self.limits.tokens);
         let mut records = Vec::with_capacity(self.nodes.len());
         let mut current = Some(input);
         for node in &self.nodes {
             let outcome = match current.take() {
                 None => StepOutcome::NotRun,
                 Some(_) if cancel.is_cancelled() => StepOutcome::Cancelled,
-                Some(input) => match self.run_node(node, input, &cancel, None).await {
+                Some(input) => match self
+                    .run_node(node, input, &cancel, None, &accounting.meter)
+                    .await
+                {
                     StepOutcome::Completed(value) => {
                         current = Some(value.clone());
                         StepOutcome::Completed(value)
@@ -409,10 +531,10 @@ impl Workflow {
                 outcome,
             });
         }
-        WorkflowOutcome {
+        accounting.finish(WorkflowOutcome {
             workflow: self.name.clone(),
             steps: records,
-        }
+        })
     }
 
     /// Build the initial record for this workflow and input without running it.
@@ -450,12 +572,32 @@ impl Workflow {
         input: Value,
         cancel: CancellationToken,
     ) -> Result<WorkflowOutcome, CheckpointError> {
+        Ok(self
+            .run_resumable_measured(run, store, input, cancel)
+            .await?
+            .outcome)
+    }
+
+    /// Resume with accounting for this invocation. Usage from earlier workflow attempts is not
+    /// restored. Agent replies replayed from an interrupted journal still count toward the
+    /// configured budget. When earlier workflow work exists, usage is marked incomplete.
+    pub async fn run_resumable_measured(
+        &self,
+        run: &RunId,
+        store: &dyn CheckpointStore,
+        input: Value,
+        cancel: CancellationToken,
+    ) -> Result<MeasuredWorkflowOutcome, CheckpointError> {
+        let accounting = Accounting::new(self.limits.tokens);
         let _claim = store.claim(run).await?;
         let names: Vec<&str> = self.nodes.iter().map(Node::name).collect();
         let structure: Vec<Vec<String>> = self.nodes.iter().map(Node::structure).collect();
         let mut checkpoint = match store.load(run).await? {
             Some(mut saved) => {
                 saved.verify(&self.name, &self.version, &input, &names, &structure)?;
+                if !saved.completed.is_empty() || saved.attempts.iter().any(|&count| count != 0) {
+                    accounting.meter.mark_incomplete();
+                }
                 if saved.status == CheckpointStatus::Cancelled {
                     return Err(CheckpointError::Cancelled);
                 }
@@ -521,7 +663,7 @@ impl Workflow {
                     let result = tokio::select! {
                         biased;
                         _ = cancel.cancelled() => StepOutcome::Cancelled,
-                        result = self.run_node(node, input, &cancel, durable) => result,
+                        result = self.run_node(node, input, &cancel, durable, &accounting.meter) => result,
                     };
                     match result {
                         StepOutcome::Completed(value) => {
@@ -564,10 +706,10 @@ impl Workflow {
                 outcome,
             });
         }
-        Ok(WorkflowOutcome {
+        Ok(accounting.finish(WorkflowOutcome {
             workflow: self.name.clone(),
             steps: records,
-        })
+        }))
     }
 
     async fn run_node(
@@ -576,22 +718,36 @@ impl Workflow {
         input: Value,
         cancel: &CancellationToken,
         durable: Option<(RunId, u64, String)>,
+        meter: &UsageSink,
     ) -> StepOutcome {
         match node {
-            Node::Step(slot) => {
-                to_outcome(self.run_slot(slot, input, cancel, cancel, durable).await)
+            Node::Step(slot) => to_outcome(
+                self.run_slot(slot, input, cancel, cancel, durable, meter)
+                    .await,
+            ),
+            Node::Parallel { steps, .. } => {
+                self.run_parallel(steps, input, cancel, durable, meter)
+                    .await
             }
-            Node::Parallel { steps, .. } => self.run_parallel(steps, input, cancel, durable).await,
             Node::Branch { name, select, arms } => {
+                if self
+                    .limits
+                    .until_deadline()
+                    .is_some_and(|remaining| remaining.is_zero())
+                {
+                    meter.mark_incomplete();
+                    return StepOutcome::Failed(StepError::TimedOut);
+                }
                 let Some(arm_name) = select(&input) else {
                     return StepOutcome::Failed(StepError::Failed(format!(
                         "branch `{name}` chose no arm"
                     )));
                 };
                 match arms.iter().find(|arm| arm.name == arm_name) {
-                    Some(arm) => {
-                        to_outcome(self.run_slot(arm, input, cancel, cancel, durable).await)
-                    }
+                    Some(arm) => to_outcome(
+                        self.run_slot(arm, input, cancel, cancel, durable, meter)
+                            .await,
+                    ),
                     None => StepOutcome::Failed(StepError::Failed(format!(
                         "branch `{name}` has no arm `{arm_name}`"
                     ))),
@@ -606,6 +762,7 @@ impl Workflow {
         input: Value,
         cancel: &CancellationToken,
         durable: Option<(RunId, u64, String)>,
+        meter: &UsageSink,
     ) -> StepOutcome {
         // Cancelling the group stops the siblings; the run's own token is left alone. Steps in a
         // group stop cooperatively, like any step: a sibling that ignores the token delays the
@@ -622,7 +779,12 @@ impl Workflow {
                 });
                 let first_failure = &first_failure;
                 Box::pin(async move {
-                    let result = self.run_slot(slot, input, &group, cancel, durable).await;
+                    if self.limits.parallel.is_some() && group.is_cancelled() {
+                        return Err(StepError::Cancelled);
+                    }
+                    let result = self
+                        .run_slot(slot, input, &group, cancel, durable, meter)
+                        .await;
                     if let Err(error) = &result {
                         // Any child ending its group's run stops the siblings. Only a real
                         // failure is recorded, and only if the run itself was still live.
@@ -639,7 +801,7 @@ impl Workflow {
                     as Pin<Box<dyn Future<Output = Result<Value, StepError>> + Send + '_>>
             })
             .collect();
-        let results = JoinAll::new(futures).await;
+        let results = JoinAll::new(futures, self.limits.parallel).await;
 
         let failure = first_failure
             .into_inner()
@@ -668,21 +830,75 @@ impl Workflow {
         cancel: &CancellationToken,
         run_cancel: &CancellationToken,
         durable: Option<(RunId, u64, String)>,
+        meter: &UsageSink,
     ) -> Result<Value, StepError> {
+        let timeout = self.limits.remaining();
+        let scoped_cancel = if timeout.is_some() {
+            cancel.child_token()
+        } else {
+            cancel.clone()
+        };
+        let meter = StepAccounting(UsageSink::new(Some(meter.clone())));
         let ctx = StepContext::new(
             &self.name,
             &slot.name,
-            cancel.clone(),
+            scoped_cancel.clone(),
             self.observer.clone(),
+            meter.0.clone(),
         )
         .with_durable(durable);
         let mut finish = FinishOnDrop(Some(ctx.clone()));
-        let mut result = self.checked_run(slot, input, &ctx).await;
+        let mut result = match timeout {
+            Some(timeout) if timeout.is_zero() => Err(StepError::TimedOut),
+            Some(timeout) => {
+                let started = Instant::now();
+                match started.checked_add(timeout) {
+                    Some(expires) => {
+                        let step = self.checked_run(slot, input, &ctx);
+                        tokio::pin!(step);
+                        let before_deadline = std::future::poll_fn(|cx| {
+                            // A woken step can reach the executor before its timer is driven.
+                            if Instant::now() >= expires {
+                                return Poll::Ready(Err(StepError::TimedOut));
+                            }
+                            match step.as_mut().poll(cx) {
+                                Poll::Ready(_) if Instant::now() >= expires => {
+                                    Poll::Ready(Err(StepError::TimedOut))
+                                }
+                                result => result,
+                            }
+                        });
+                        let outcome = tokio::select! {
+                            biased;
+                            _ = tokio::time::sleep_until(expires) => Err(StepError::TimedOut),
+                            result = before_deadline => result,
+                        };
+                        if matches!(outcome, Err(StepError::TimedOut)) {
+                            scoped_cancel.cancel();
+                        }
+                        outcome
+                    }
+                    None => self.checked_run(slot, input, &ctx).await,
+                }
+            }
+            None => self.checked_run(slot, input, &ctx).await,
+        };
         if ctx.run_id().is_some()
             && (run_cancel.is_cancelled() || (cancel.is_cancelled() && result.is_ok()))
         {
             result = Err(StepError::Cancelled);
         }
+        if matches!(
+            result,
+            Err(StepError::Cancelled
+                | StepError::TimedOut
+                | StepError::Paused(_)
+                | StepError::Panicked(_)
+                | StepError::Hook(_))
+        ) {
+            meter.0.mark_incomplete();
+        }
+        meter.0.close();
         finish.0 = None;
         ctx.emit(WorkflowEventKind::StepFinished(match &result {
             Ok(_) => StepStatus::Completed,
@@ -729,14 +945,22 @@ fn to_outcome(result: Result<Value, StepError>) -> StepOutcome {
 struct JoinAll<'a, T> {
     futures: Vec<Pin<Box<dyn Future<Output = T> + Send + 'a>>>,
     outputs: Vec<Option<T>>,
+    limit: usize,
 }
 
 impl<'a, T> JoinAll<'a, T> {
-    fn new(futures: Vec<Pin<Box<dyn Future<Output = T> + Send + 'a>>>) -> Self {
+    fn new(
+        futures: Vec<Pin<Box<dyn Future<Output = T> + Send + 'a>>>,
+        limit: Option<NonZeroUsize>,
+    ) -> Self {
         let outputs = std::iter::repeat_with(|| None)
             .take(futures.len())
             .collect();
-        Self { futures, outputs }
+        Self {
+            futures,
+            outputs,
+            limit: limit.map_or(usize::MAX, NonZeroUsize::get),
+        }
     }
 }
 
@@ -745,16 +969,19 @@ impl<T: Unpin> Future for JoinAll<'_, T> {
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
-        let mut pending = false;
+        let mut pending = 0;
         for (future, output) in this.futures.iter_mut().zip(this.outputs.iter_mut()) {
             if output.is_none() {
                 match future.as_mut().poll(cx) {
                     Poll::Ready(value) => *output = Some(value),
-                    Poll::Pending => pending = true,
+                    Poll::Pending => pending += 1,
                 }
             }
+            if pending == this.limit {
+                break;
+            }
         }
-        if pending {
+        if pending != 0 {
             return Poll::Pending;
         }
         Poll::Ready(this.outputs.drain(..).flatten().collect())

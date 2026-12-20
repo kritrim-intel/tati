@@ -204,6 +204,35 @@ when a hook never returns. Precedence:
   failure: the group is `Cancelled`.
 - A step that returns `StepError::Cancelled` is `Cancelled`.
 
+## Time limits and usage
+
+Use `WorkflowBuilder::step_timeout(Duration)` for a fresh timer per step, selected
+branch arm, or dispatched parallel child. The workflow can also use an absolute
+`deadline(SystemTime)`. Supply the same deadline when rebuilding a workflow after
+restart. A step that times out yields `Failed(StepError::TimedOut)` and the checkpoint
+keeps it pending for retry. The timer drops the step future and signals its cancellation
+token. External effects may already have occurred. These limits apply to step execution,
+including a durable agent step, while workflow checkpoint I/O can finish separately.
+
+Parallel groups dispatch all children by default. Use
+`.parallel_limit(NonZeroUsize::new(1).unwrap())` to run a group's children one at a time
+when they share a local model. Children waiting for capacity are skipped if their group
+fails. A queued child starts its own step timer at dispatch.
+
+`WorkflowBuilder::token_limits(RunLimits)` shares one token budget across the workflow's
+agent steps and their delegates. Each agent can still apply its own limits. In-flight model
+calls may overshoot, and enforcement depends on provider usage reporting. Use
+`run_measured` or `run_resumable_measured` for the regular outcome plus reported
+tokens, elapsed wall time, and `usage_incomplete`. Timeouts, interrupted steps, and
+missing usage telemetry can make totals partial. The budget and report cover one invocation.
+Workflow checkpoint history is excluded; journal replies replayed by a retried agent can
+contribute tokens to the budget. A resumed invocation with prior workflow work reports
+incomplete usage.
+
+For a custom `CheckpointStore`, run `check_checkpoint_store` in a disposable namespace
+with a fresh `RunId`. It checks exclusive claims, revision fencing, saved records, and
+inspection. It leaves one completed test record.
+
 ## Panics
 
 A step that panics while running becomes `Failed(StepError::Panicked(message))`; earlier
@@ -225,7 +254,6 @@ error rather than a pass-through.
   schema validation applies. Wrap typed code in a step with `serde_json`.
 - Why `run` returns no `Result`: a failure is data you inspect next to the outputs that
   came before it.
-- Usage is not aggregated by the workflow: read it from `AgentEvent::Done` in the observer.
 
 
 ### Pause and resume an agent step

@@ -91,6 +91,19 @@ cancelled runs fail or cancel the step.
   hook cannot block cancellation. Resumable runs race cancellation against every node and drop it.
 - Step panics become `Failed(Panicked)`; observer panics are ignored; observers must not block.
 
+## Time limits and accounting
+
+- `step_timeout(Duration)` bounds each dispatched step, parallel child or selected branch arm.
+  Supply the same absolute `deadline(SystemTime)` on resume. A timeout returns
+  `Failed(StepError::TimedOut)` and leaves the node retryable.
+- Use `parallel_limit(NonZeroUsize)` to cap active children per group. Existing groups
+  default to unrestricted concurrency.
+- `token_limits(RunLimits)` shares one invocation budget among agent steps and delegates.
+  `run_measured` and `run_resumable_measured` return the outcome, usage, elapsed time,
+  and an incomplete flag. A resumed invocation with prior work marks usage incomplete.
+- Run `check_checkpoint_store(store, &run_id)` on a disposable store with a fresh ID.
+  The check leaves a completed record.
+
 ## Rules
 
 - No loops or graphs: nodes run once, top to bottom.

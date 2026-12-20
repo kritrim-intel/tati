@@ -225,8 +225,18 @@ pub(crate) fn spawn_durable(
     start: Start,
     cancel: CancellationToken,
     durable: crate::session::durable::Handle,
+    ancestor: Option<UsageSink>,
 ) -> AgentStream {
-    spawn_run(config, ctx, start, cancel, None, None, None, Some(durable))
+    spawn_run(
+        config,
+        ctx,
+        start,
+        cancel,
+        None,
+        ancestor,
+        None,
+        Some(durable),
+    )
 }
 
 #[expect(

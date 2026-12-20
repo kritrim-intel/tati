@@ -1318,3 +1318,254 @@ async fn checkpoint_validation_preserves_a_valid_precreated_record() {
     ));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn timed_out_step_is_not_checkpointed_and_legacy_work_remains_complete() {
+    use std::time::Duration;
+    use tati::workflow::CheckpointStatus;
+
+    let dir = temp_dir("timed-legacy");
+    let store = FileCheckpointStore::new(&dir);
+    let run = run_id("timed");
+    std::fs::create_dir_all(&dir).unwrap();
+    // A version-one file predating revisions, attempts and structure metadata.
+    let legacy = json!({
+        "version": 1, "workflow": "timed", "input": 1, "nodes": ["first", "slow"],
+        "completed": [{"name": "first", "output": 2}]
+    });
+    std::fs::write(dir.join("timed.json"), legacy.to_string()).unwrap();
+
+    let workflow = Workflow::builder("timed")
+        .step(function_step("first", |_, _| async {
+            panic!("saved step reran")
+        }))
+        .step(function_step("slow", |_, _| std::future::pending()))
+        .step_timeout(Duration::from_millis(20))
+        .build()
+        .unwrap();
+    let result = workflow
+        .run_resumable_measured(&run, &store, json!(1), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(
+        result.outcome.step("first"),
+        Some(&StepOutcome::Completed(json!(2)))
+    );
+    assert_eq!(
+        result.outcome.step("slow"),
+        Some(&StepOutcome::Failed(StepError::TimedOut))
+    );
+    assert!(result.usage_incomplete);
+    assert!(result.elapsed >= Duration::from_millis(20));
+    let checkpoint = store.load(&run).await.unwrap().unwrap();
+    assert_eq!(checkpoint.status, CheckpointStatus::Failed);
+    assert_eq!(checkpoint.completed.len(), 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn expired_deadline_refuses_to_dispatch() {
+    let workflow = Workflow::builder("expired")
+        .deadline(std::time::UNIX_EPOCH)
+        .step(function_step("work", |_, _| async {
+            panic!("past deadline")
+        }))
+        .build()
+        .unwrap();
+    let result = workflow
+        .run_measured(json!(null), CancellationToken::new())
+        .await;
+    assert_eq!(
+        result.outcome.step("work"),
+        Some(&StepOutcome::Failed(StepError::TimedOut))
+    );
+    assert!(result.usage_incomplete);
+}
+
+#[tokio::test]
+async fn expired_deadline_refuses_to_call_branch_selector() {
+    let workflow = Workflow::builder("expired")
+        .deadline(std::time::UNIX_EPOCH)
+        .branch(
+            "choose",
+            |_| panic!("selector ran after the deadline"),
+            vec![boxed(function_step("work", |input, _| async { Ok(input) }))],
+        )
+        .build()
+        .unwrap();
+    let result = workflow.run(json!(null), CancellationToken::new()).await;
+    assert_eq!(
+        result.step("choose"),
+        Some(&StepOutcome::Failed(StepError::TimedOut))
+    );
+}
+
+#[tokio::test]
+async fn expired_timer_wins_over_a_step_that_becomes_ready_late() {
+    use std::{task::Poll, time::Duration};
+
+    let polled_again = Arc::new(AtomicBool::new(false));
+    let workflow = Workflow::builder("timer-first")
+        .step_timeout(Duration::from_millis(20))
+        .step(function_step("late", {
+            let polled_again = polled_again.clone();
+            move |_, _| {
+                let polled_again = polled_again.clone();
+                let mut first_poll = true;
+                std::future::poll_fn(move |cx| {
+                    if std::mem::take(&mut first_poll) {
+                        // Model an executor stall: the next poll sees both futures ready.
+                        std::thread::sleep(Duration::from_millis(30));
+                        cx.waker().wake_by_ref();
+                        Poll::Pending
+                    } else {
+                        polled_again.store(true, Ordering::SeqCst);
+                        Poll::Ready(Ok(json!(1)))
+                    }
+                })
+            }
+        }))
+        .build()
+        .unwrap();
+    let result = workflow.run(json!(null), CancellationToken::new()).await;
+    assert_eq!(
+        result.step("late"),
+        Some(&StepOutcome::Failed(StepError::TimedOut))
+    );
+    assert!(!polled_again.load(Ordering::SeqCst));
+}
+
+#[tokio::test]
+async fn bounded_group_runs_up_to_two_steps_and_preserves_every_result() {
+    use std::num::NonZeroUsize;
+
+    let active = Arc::new(AtomicUsize::new(0));
+    let maximum = Arc::new(AtomicUsize::new(0));
+    let pairs = Arc::new(tokio::sync::Barrier::new(2));
+    let steps = ["a", "b", "c", "d"].map(|name| {
+        let active = active.clone();
+        let maximum = maximum.clone();
+        let pairs = pairs.clone();
+        boxed(function_step(name, move |_, _| {
+            let active = active.clone();
+            let maximum = maximum.clone();
+            let pairs = pairs.clone();
+            async move {
+                let count = active.fetch_add(1, Ordering::SeqCst) + 1;
+                maximum.fetch_max(count, Ordering::SeqCst);
+                pairs.wait().await;
+                active.fetch_sub(1, Ordering::SeqCst);
+                Ok(json!(name))
+            }
+        }))
+    });
+    let workflow = Workflow::builder("bounded")
+        .parallel("group", steps.into())
+        .parallel_limit(NonZeroUsize::new(2).unwrap())
+        .build()
+        .unwrap();
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        workflow.run(json!(null), CancellationToken::new()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(maximum.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        result.value(),
+        Some(&json!({"a":"a", "b":"b", "c":"c", "d":"d"}))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn checkpoint_conformance_checks_file_store_and_rejects_nonexclusive_claims() {
+    use tati::workflow::{
+        Checkpoint, CheckpointClaim, CheckpointConformanceError, check_checkpoint_store,
+    };
+
+    struct Broken(FileCheckpointStore);
+    struct Unlocked;
+    impl CheckpointClaim for Unlocked {}
+    #[async_trait::async_trait]
+    impl CheckpointStore for Broken {
+        async fn claim(&self, _: &RunId) -> Result<Box<dyn CheckpointClaim>, CheckpointError> {
+            Ok(Box::new(Unlocked))
+        }
+        async fn load(&self, run: &RunId) -> Result<Option<Checkpoint>, CheckpointError> {
+            self.0.load(run).await
+        }
+        async fn save(&self, run: &RunId, checkpoint: &Checkpoint) -> Result<(), CheckpointError> {
+            self.0.save(run, checkpoint).await
+        }
+    }
+
+    let dir = temp_dir("conformance");
+    let store = FileCheckpointStore::new(&dir);
+    check_checkpoint_store(Arc::new(store.clone()), &run_id("correct"))
+        .await
+        .unwrap();
+    let error = check_checkpoint_store(Arc::new(Broken(store)), &run_id("broken"))
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        CheckpointConformanceError::Contract("a second claim must return Busy")
+    ));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn durable_agents_report_usage_to_the_workflow_budget() {
+    use tati::{
+        agent::Agent,
+        message::Usage,
+        model::FinishReason,
+        runtime::RunLimits,
+        session::FileSessionStore,
+        testing::{MockModel, Turn},
+        workflow::AgentStep,
+    };
+
+    let dir = temp_dir("durable-budget");
+    let store = FileCheckpointStore::new(dir.join("workflows"));
+    let sessions = Arc::new(FileSessionStore::new(dir.join("sessions")));
+    let spend = Usage {
+        input_tokens: 4,
+        output_tokens: 3,
+        cached_tokens: 1,
+    };
+    let first = Arc::new(MockModel::new([Turn::text("spent").with_usage(spend)]));
+    let blocked = Arc::new(MockModel::new([Turn::text("unexpected")]));
+    let build = |model: Arc<MockModel>, name| {
+        let agent = Agent::builder(name, model)
+            .instructions("Answer briefly.")
+            .build()
+            .unwrap();
+        AgentStep::new(name, Arc::new(agent)).durable(sessions.clone())
+    };
+    let workflow = Workflow::builder("budget")
+        .step(build(first.clone(), "spend"))
+        .step(build(blocked.clone(), "blocked"))
+        .token_limits(RunLimits::default().output_tokens(3))
+        .build()
+        .unwrap();
+    let result = workflow
+        .run_resumable_measured(
+            &run_id("budget"),
+            &store,
+            json!("same input"),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.usage, spend);
+    assert!(!result.usage_incomplete);
+    assert_eq!(
+        result.outcome.step("blocked"),
+        Some(&StepOutcome::Failed(StepError::Incomplete(
+            FinishReason::TokenLimit
+        )))
+    );
+    assert_eq!((first.call_count(), blocked.call_count()), (1, 0));
+    let _ = std::fs::remove_dir_all(dir);
+}

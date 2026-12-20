@@ -5,14 +5,16 @@
 //! Ollama (`TATI_BACKEND=llama-server` or `TATI_BASE_URL` change the endpoint); without it a
 //! scripted `MockModel` plays the agent.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use serde_json::{Value, json};
 use tati::{
     agent::Agent,
+    message::Usage,
     model::{ChatModel, OpenAiCompatClient},
     output::OutputConstraint,
-    testing::MockModel,
+    runtime::RunLimits,
+    testing::{MockModel, Turn},
     workflow::{
         AgentStep, StepOutcome, StepSchemas, Workflow, WorkflowEvent, WorkflowEventKind,
         function_step,
@@ -41,9 +43,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(model) => model,
         None => {
             eprintln!("(no TATI_MODEL set: using a scripted MockModel)");
-            Arc::new(MockModel::from_texts([
+            Arc::new(MockModel::new([Turn::text(
                 r#"{"title": "Weekend in Lisbon", "days": 2}"#,
-            ]))
+            )
+            .with_usage(Usage {
+                input_tokens: 32,
+                output_tokens: 14,
+                cached_tokens: 0,
+            })]))
         }
     };
 
@@ -63,6 +70,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .build()?;
 
     let workflow = Workflow::builder("trip")
+        .step_timeout(Duration::from_secs(60))
+        .token_limits(RunLimits::default().output_tokens(512))
         // 1. Plain function: turn the destination into a request.
         .step(function_step("brief", |input: Value, _ctx| async move {
             Ok(json!(format!(
@@ -87,9 +96,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
         .build()?;
 
-    let outcome = workflow
-        .run(json!("Lisbon"), CancellationToken::new())
+    let measured = workflow
+        .run_measured(json!("Lisbon"), CancellationToken::new())
         .await;
+    let outcome = &measured.outcome;
     for record in &outcome.steps {
         match &record.outcome {
             StepOutcome::Completed(value) => println!("{}: {value}", record.name),
@@ -97,5 +107,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     println!("final: {:?}", outcome.value());
+    println!(
+        "reported tokens: {} (incomplete: {}), elapsed: {:?}",
+        measured.usage.total_tokens(),
+        measured.usage_incomplete,
+        measured.elapsed,
+    );
     Ok(())
 }

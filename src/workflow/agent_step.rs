@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use async_trait::async_trait;
 use serde_json::Value;
 
-use crate::agent::{Agent, AgentEvent, AgentResponse, Context};
+use crate::agent::{Agent, AgentEvent, AgentResponse};
 use crate::model::FinishReason;
 use crate::output::OutputConstraint;
 use crate::session::{Session, SessionId, SessionStore, ToolRecovery};
@@ -123,6 +123,7 @@ impl AgentStep {
                 false,
                 self.answers.clone(),
                 ctx.cancel().clone(),
+                Some(ctx.meter.clone()),
                 |event| ctx.emit_agent(event),
             )
             .await
@@ -160,7 +161,7 @@ impl Step for AgentStep {
         }
         let mut stream =
             self.agent
-                .run_stream_with_cancel(task, Context::new(), ctx.cancel().clone());
+                .run_stream_metered(task, ctx.cancel().clone(), ctx.meter.clone());
         let mut response = None;
         loop {
             // Cancellation wins over a run that cannot notice it (a hook that never
@@ -223,7 +224,7 @@ mod tests {
     fn response(finish_reason: FinishReason, error: Option<ModelError>) -> AgentResponse {
         AgentResponse {
             summary: crate::runtime::RunSummary::default(),
-            context: Context::new(),
+            context: crate::runtime::Context::new(),
             message: None,
             finish_reason,
             usage: Usage::default(),

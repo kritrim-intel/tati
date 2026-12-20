@@ -354,3 +354,60 @@ async fn events_carry_workflow_and_step_names() {
     assert!(!kinds.contains(&("prep".to_owned(), "agent")));
     assert_eq!(kinds.last(), Some(&("ask".to_owned(), "finished")));
 }
+
+#[tokio::test]
+async fn agent_steps_share_the_workflow_token_budget() {
+    use std::num::NonZeroUsize;
+    use tati::runtime::RunLimits;
+
+    let first = Arc::new(MockModel::new([Turn::text("first").with_usage(Usage {
+        input_tokens: 4,
+        output_tokens: 2,
+        cached_tokens: 1,
+    })]));
+    let second = Arc::new(MockModel::new([Turn::text("second").with_usage(Usage {
+        input_tokens: 5,
+        output_tokens: 3,
+        cached_tokens: 2,
+    })]));
+    let blocked = Arc::new(MockModel::new([Turn::text("unexpected")]));
+    let workflow = Workflow::builder("budget")
+        .step(AgentStep::new("first", agent("first", first.clone())))
+        .parallel(
+            "group",
+            vec![
+                Box::new(AgentStep::new("second", agent("second", second.clone()))),
+                Box::new(AgentStep::new("blocked", agent("blocked", blocked.clone()))),
+            ],
+        )
+        .parallel_limit(NonZeroUsize::new(1).unwrap())
+        .token_limits(RunLimits::default().output_tokens(5))
+        .build()
+        .unwrap();
+    let result = workflow
+        .run_measured(json!("work"), CancellationToken::new())
+        .await;
+    assert_eq!(
+        result.outcome.step("group"),
+        Some(&StepOutcome::Failed(StepError::Incomplete(
+            FinishReason::TokenLimit
+        )))
+    );
+    assert_eq!(
+        result.usage,
+        Usage {
+            input_tokens: 9,
+            output_tokens: 5,
+            cached_tokens: 3
+        }
+    );
+    assert!(!result.usage_incomplete);
+    assert_eq!(
+        (
+            first.call_count(),
+            second.call_count(),
+            blocked.call_count()
+        ),
+        (1, 1, 0)
+    );
+}

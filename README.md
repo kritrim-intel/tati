@@ -91,7 +91,7 @@ is limited to that origin. See the [model client guide](docs/guide/2-models/02-m
 
 TaTi is available on crates.io as [`tati`](https://crates.io/crates/tati). The repository includes core types, the OpenAI-compatible client for Ollama and
 llama.cpp, tools, the agent loop, retry, constrained output, context management, hooks,
-approval and resume, sessions, memory (in RAM or in a file), agents as tools, delegation, workflows, and optional
+approval and resume, sessions, memory (in RAM or in a file), agents as tools, delegation, workflows with optional time and token limits, and optional
 sandboxed tools and an MCP client. An agent can also be described by a [JSON document](docs/guide/4-agents/11-declarative-config.md), with tools and secrets supplied by code and environment. The guides cover each topic.
 
 ## Documentation

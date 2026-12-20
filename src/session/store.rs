@@ -324,6 +324,7 @@ impl Session {
             keep_journal,
             None,
             tokio_util::sync::CancellationToken::new(),
+            None,
             |_| {},
         )
         .await
@@ -347,6 +348,7 @@ impl Session {
             keep_journal,
             Some(answers),
             tokio_util::sync::CancellationToken::new(),
+            None,
             |_| {},
         )
         .await
@@ -365,6 +367,7 @@ impl Session {
         keep_journal: bool,
         answers: Option<Vec<(String, Value)>>,
         cancel: tokio_util::sync::CancellationToken,
+        meter: Option<crate::tool::UsageSink>,
         mut on_event: impl FnMut(AgentEvent) + Send,
     ) -> Result<AgentResponse> {
         use super::{
@@ -450,7 +453,7 @@ impl Session {
             }
         };
 
-        let mut stream = agent.durable_stream(context, start, cancel, handle.clone());
+        let mut stream = agent.durable_stream(context, start, cancel, handle.clone(), meter);
         while let Some(event) = stream.next().await {
             match event {
                 AgentEvent::HookFailed(error) => {

@@ -13,7 +13,7 @@ use crate::agent::{AgentEvent, HookError};
 use crate::error::ModelError;
 use crate::model::FinishReason;
 use crate::output::OutputError;
-use crate::tool::ValidationError;
+use crate::tool::{UsageSink, ValidationError};
 
 /// Receives [`WorkflowEvent`]s. Set with `WorkflowBuilder::observer`.
 pub(crate) type Observer = Arc<dyn Fn(&WorkflowEvent) + Send + Sync>;
@@ -64,6 +64,7 @@ pub struct StepContext {
     cancel: CancellationToken,
     observer: Option<Observer>,
     durable: Option<(super::RunId, u64, String)>,
+    pub(crate) meter: UsageSink,
 }
 
 impl std::fmt::Debug for StepContext {
@@ -81,6 +82,7 @@ impl StepContext {
         step: &str,
         cancel: CancellationToken,
         observer: Option<Observer>,
+        meter: UsageSink,
     ) -> Self {
         Self {
             workflow: workflow.to_owned(),
@@ -88,6 +90,7 @@ impl StepContext {
             cancel,
             observer,
             durable: None,
+            meter,
         }
     }
 
@@ -180,6 +183,9 @@ pub enum StepError {
     /// The step's code panicked; the message is the panic payload when it was text.
     #[error("step panicked: {0}")]
     Panicked(String),
+    /// The step exceeded its configured timeout or the workflow deadline.
+    #[error("step timed out")]
+    TimedOut,
     /// The step stopped because the run was cancelled.
     #[error("cancelled")]
     Cancelled,
