@@ -314,3 +314,29 @@ Use `comparison.counts(variant_id)` to get wins, losses, ties and unscored count
 
 Run the offline [pairwise example](../../../examples/eval_pairwise.rs) with
 `cargo run --features eval --example eval_pairwise`.
+
+## Benchmark named variants
+
+Use `eval::benchmark::BenchmarkSelection::from_eval_set` to freeze the
+ordered cases in a held-out set. Supply conversation scripts under matching
+case IDs to include multi-turn cases in the same benchmark. Build a
+`BenchmarkPlan` with that frozen selection, named variants, repeat count
+and optional judges. The plan references factories by name. Configure model
+endpoints, credentials and tools in the registered factories.
+
+Register factories with `BenchmarkRegistry` and give each agent configuration
+a stable ID, such as a versioned configuration name. Every variant receives
+the same case order and repeat indices. If a serialized plan omits
+`max_concurrent`, variants run one at a time. Raising that limit allows
+variants to overlap, while each variant still executes its own cases
+sequentially.
+
+Serialize `BenchmarkResult` to retain the plan, effective configuration IDs,
+reports and per-variant failures. Use `counts` and `case_counts` across both
+single- and multi-turn cases. `compare` reuses saved single-turn snapshot
+comparison. Optional pairwise settings judge saved single-turn answers
+against the first variant in the plan. Each pairwise comparison gets a fresh
+judge from the registered factory. These operations need no agent rerun.
+
+Run the offline [held-out benchmark example](../../../examples/eval_benchmark.rs)
+with `cargo run --features eval --example eval_benchmark`.

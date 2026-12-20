@@ -110,11 +110,7 @@ impl ConversationSuite {
         for _ in 0..repeats.get() {
             let mut cases = Vec::with_capacity(self.cases.len());
             for case in &self.cases {
-                let mut result = run_case(agent, case).await;
-                if let Some(rubric) = &case.rubric {
-                    result.judge = judge_conversation(&result, rubric, self.judge.as_deref()).await;
-                }
-                cases.push(result);
+                cases.push(run_case(agent, case, self.judge.as_deref()).await);
             }
             runs.push(cases);
         }
@@ -169,7 +165,11 @@ struct ConversationEvidence<'a> {
     turns: Vec<&'a Trajectory>,
 }
 
-async fn run_case(agent: &Agent, case: &ConversationCase) -> ConversationResult {
+pub(super) async fn run_case(
+    agent: &Agent,
+    case: &ConversationCase,
+    judge: Option<&dyn ChatModel>,
+) -> ConversationResult {
     let mut result = ConversationResult {
         name: case.name.clone(),
         turns: Vec::with_capacity(case.turns.len()),
@@ -207,6 +207,9 @@ async fn run_case(agent: &Agent, case: &ConversationCase) -> ConversationResult 
                 break;
             }
         }
+    }
+    if let Some(rubric) = &case.rubric {
+        result.judge = judge_conversation(&result, rubric, judge).await;
     }
     result
 }

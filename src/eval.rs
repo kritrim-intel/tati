@@ -4,6 +4,7 @@
 //! a rubric judge on a saved trajectory receives the saved trajectory, including its captured events.
 //! Both can contain sensitive task data and tool output. Use a model you trust with that data.
 
+pub mod benchmark;
 pub mod conversation;
 pub mod datasets;
 mod history;
