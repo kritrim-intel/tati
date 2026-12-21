@@ -875,7 +875,7 @@ impl Run {
             let call = match replayed {
                 Some((response, context)) => {
                     self.summary.model_calls += 1;
-                    self.meter.add(response.usage);
+                    self.meter.add_replayed(response.usage);
                     self.record(response.usage);
                     if let Some(context) = context {
                         self.ctx = context;
@@ -3029,7 +3029,7 @@ fn join_block(instructions: String, block: Option<String>) -> String {
 }
 
 /// Estimated tokens of a whole request: messages, tool schemas and response format.
-fn request_tokens(
+pub(crate) fn request_tokens(
     estimator: &dyn super::TokenEstimator,
     request: &ChatRequest,
     reasoning: bool,

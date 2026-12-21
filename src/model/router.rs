@@ -351,6 +351,27 @@ impl ChatModel for Router {
         }
     }
 
+    #[cfg(feature = "orchestration")]
+    fn max_wire_request_cost(
+        &self,
+        request: &ChatRequest,
+        cost: &dyn Fn(&ChatRequest, bool) -> usize,
+    ) -> Result<usize, ModelError> {
+        let mut largest = None;
+        let mut first_error = None;
+        for candidate in self.plan(request) {
+            match candidate.model.max_wire_request_cost(request, cost) {
+                Ok(value) => {
+                    largest = Some(largest.map_or(value, |current: usize| current.max(value)))
+                }
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                }
+            }
+        }
+        largest.ok_or_else(|| first_error.unwrap_or_else(Self::nobody))
+    }
+
     /// Whether any candidate sends reasoning back: counting too much is safe.
     fn sends_reasoning(&self) -> bool {
         self.candidates.iter().any(|c| c.model.sends_reasoning())

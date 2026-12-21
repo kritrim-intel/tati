@@ -388,6 +388,7 @@ impl Session {
                 base: self.revision,
                 initial: self.context.clone(),
                 journal: Journal::new(&self.id, run),
+                accounting_id: None,
                 paused: None,
                 completed: None,
                 cancelled: false,
@@ -396,6 +397,33 @@ impl Session {
             decisions,
         )
         .await?;
+
+        #[cfg(feature = "orchestration")]
+        let meter = if let Some(meter) = meter
+            .as_ref()
+            .filter(|meter| meter.in_checkpointed_attempt())
+        {
+            let mut durable = handle.lock().await;
+            let source = if let Some(id) = &durable.record.accounting_id {
+                id.clone()
+            } else {
+                let timestamp = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_nanos();
+                let id = format!(
+                    "{}-{timestamp}-{}",
+                    std::process::id(),
+                    crate::runtime::next_run_id()
+                );
+                durable.record.accounting_id = Some(id.clone());
+                durable.save().await?;
+                id
+            };
+            Some(meter.journal_source(source))
+        } else {
+            meter
+        };
 
         let (context, start) = {
             let mut durable = handle.lock().await;

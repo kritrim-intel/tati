@@ -47,6 +47,15 @@ impl ChatModel for Logged {
         self.inner.wire_request(request)
     }
 
+    #[cfg(feature = "orchestration")]
+    fn max_wire_request_cost(
+        &self,
+        request: &ChatRequest,
+        cost: &dyn Fn(&ChatRequest, bool) -> usize,
+    ) -> Result<usize, ModelError> {
+        self.inner.max_wire_request_cost(request, cost)
+    }
+
     fn sends_reasoning(&self) -> bool {
         self.inner.sends_reasoning()
     }

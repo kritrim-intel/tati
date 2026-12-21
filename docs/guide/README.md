@@ -84,6 +84,7 @@ More than one agent, or a fixed sequence of steps.
 | [Typed agents](5-multi-agent/06-typed-agent.md) | Submit Rust values through tools and call an agent as a typed workflow step |
 | [Human answers and bounded review](5-multi-agent/07-human-review.md) | Pause a step, resume with typed answers, and review within round and token limits |
 | [Resumable sequential plans](5-multi-agent/08-sequential-plans.md) | Validate plans, checkpoint ordered work, and bound repair and replanning |
+| [Resumable fan-out and synthesis](5-multi-agent/09-fan-out.md) | Checkpoint item evidence, apply bounded join policies, and check synthesis context |
 
 ## 6. Quality
 

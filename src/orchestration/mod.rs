@@ -17,3 +17,12 @@ pub use plan::{
     PlanFailure, PlanReport, PlanResult, PlanStage, PlanSynthesis, PlanWorkerInput, PlannerInput,
     SequentialPlan, SequentialPlanner,
 };
+
+mod fan_out;
+mod synthesis;
+
+pub use fan_out::{
+    FanOut, FanOutEvent, FanOutItem, FanOutReport, ItemEvidence, ItemFailure, ItemOutcome,
+    JoinPolicy,
+};
+pub use synthesis::{SynthesisConfigError, Synthesize};

@@ -861,11 +861,13 @@ behavior. Legacy checkpoints must continue to load.
   on resume. A worker explicitly asks for a replacement with
   `StepError::RequestReplan`. A `PlanReport` retains completed work on policy failures.
   Guide: `docs/guide/5-multi-agent/08-sequential-plans.md`.
-  Fan-out adds bounded per-item dispatch, timeouts, and recovery. It defaults
-  to one active item for local inference. The default join is `AllOrFail`, with explicit `Quorum` and `BestEffort` options. Synthesis receives
-  ordered outcomes with typed failures according to the join policy. Return a typed
-  context-overflow error before model dispatch if the envelope is too large, preserving
-  all evidence.
+  Registered fan-out stages validate item identities and quotas with the rest of the
+  plan. A dedicated checkpoint store holds an ordered manifest and separate item
+  results. The default is one active item for local inference. `AllOrFail` cancels
+  siblings on failure, while `Quorum` and `BestEffort` settle the batch and preserve
+  typed outcomes in proposal order. `Synthesize` checks the complete wire-request
+  estimate and sends one model request when it fits. Overflow retains the evidence
+  in `PlanReport`. Guide: `docs/guide/5-multi-agent/09-fan-out.md`.
 - **Workflow foundation ([#33](https://github.com/kritrim-intel/tati/issues/33)).**
   Use per-step timeouts, an optional absolute deadline, and opt-in parallel limits.
   Use the workflow's shared token budget and report elapsed time, usage, and accounting

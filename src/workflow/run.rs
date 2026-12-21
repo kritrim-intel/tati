@@ -763,10 +763,20 @@ impl Workflow {
                         workflow_version: Arc::from(self.version.as_str()),
                         answers: Arc::new(checkpoint.answers.clone()),
                     });
-                    let result = tokio::select! {
-                        biased;
-                        _ = cancel.cancelled() => StepOutcome::Cancelled,
-                        result = self.run_node(node, input, &cancel, durable, &accounting.meter) => result,
+                    #[cfg(feature = "orchestration")]
+                    let drains =
+                        matches!(node, Node::Step(slot) if slot.step.drains_on_cancel(&input));
+                    #[cfg(not(feature = "orchestration"))]
+                    let drains = false;
+                    let result = self.run_node(node, input, &cancel, durable, &accounting.meter);
+                    let result = if drains {
+                        result.await
+                    } else {
+                        tokio::select! {
+                            biased;
+                            _ = cancel.cancelled() => StepOutcome::Cancelled,
+                            result = result => result,
+                        }
                     };
                     match result {
                         StepOutcome::Completed(value) => {
@@ -1120,7 +1130,7 @@ impl<T: Unpin> Future for JoinAll<'_, T> {
 }
 
 /// Turns a panic while polling a step into [`StepError::Panicked`].
-struct CatchUnwind<F>(F);
+pub(crate) struct CatchUnwind<F>(pub(crate) F);
 
 impl<F: Future<Output = Result<Value, StepError>> + Unpin> Future for CatchUnwind<F> {
     type Output = Result<Value, StepError>;

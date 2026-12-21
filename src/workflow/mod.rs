@@ -22,10 +22,14 @@ pub use checkpoint::{
     RunId,
 };
 pub use conformance::{CheckpointConformanceError, check_checkpoint_store};
+#[cfg(feature = "orchestration")]
+pub(crate) use run::CatchUnwind;
 pub use run::{
     MeasuredWorkflowOutcome, StepOutcome, StepRecord, StepSchemas, Workflow, WorkflowBuildError,
     WorkflowBuilder, WorkflowOutcome,
 };
+#[cfg(feature = "orchestration")]
+pub(crate) use step::Observer;
 pub use step::{
     FnStep, Step, StepContext, StepError, StepStatus, WorkflowEvent, WorkflowEventKind,
     function_step,

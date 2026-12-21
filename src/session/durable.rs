@@ -76,6 +76,8 @@ pub(crate) struct Record {
     pub base: u64,
     pub initial: Context,
     pub journal: Journal,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accounting_id: Option<String>,
     pub paused: Option<Paused>,
     pub completed: Option<Completed>,
     #[serde(default)]

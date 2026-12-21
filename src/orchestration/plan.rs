@@ -6,6 +6,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
+use super::{FanOut, FanOutReport, ItemFailure, ItemOutcome};
+
 use crate::{
     message::Usage,
     model::FinishReason,
@@ -48,7 +50,7 @@ pub struct PlanResult {
 /// Result of a sequential planning run, including partial work.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlanReport {
-    /// Completed work in execution order.
+    /// Settled stages in execution order, including fan-out evidence on a failed join.
     pub completed: Vec<PlanResult>,
     /// Optional synthesizer output.
     pub synthesis: Option<PlanSynthesis>,
@@ -74,6 +76,15 @@ pub enum PlanFailure {
     NoProgress,
     /// A worker requested a replacement after the cap was reached.
     ReplanLimit(String),
+    /// A fan-out stage did not reach its required number of successes.
+    FanOutJoin,
+    /// Synthesis evidence exceeds the configured request budget.
+    SynthesisTooLarge {
+        /// Estimated request tokens.
+        required: usize,
+        /// Available request tokens.
+        available: usize,
+    },
     /// The token budget ran out.
     BudgetExhausted,
 }
@@ -105,11 +116,13 @@ pub struct SequentialPlanner {
     planner: Arc<dyn Step>,
     version: String,
     workers: BTreeMap<String, Arc<dyn Step>>,
+    maps: BTreeMap<String, Arc<FanOut>>,
     synthesis: BTreeMap<String, Arc<dyn Step>>,
     stages: NonZeroU8,
     repairs: u8,
     replans: u8,
     limits: RunLimits,
+    observer: Option<crate::workflow::Observer>,
 }
 
 impl SequentialPlanner {
@@ -120,19 +133,41 @@ impl SequentialPlanner {
             planner: Arc::new(planner),
             version: registry_version.into(),
             workers: BTreeMap::new(),
+            maps: BTreeMap::new(),
             synthesis: BTreeMap::new(),
             stages: NonZeroU8::new(8).unwrap_or(NonZeroU8::MIN),
             repairs: 1,
             replans: 1,
             limits: RunLimits::default(),
+            observer: None,
         }
     }
 
     /// Register a worker under its step name, replacing any existing binding.
     #[must_use]
     pub fn worker(mut self, worker: impl Step + 'static) -> Self {
+        self.maps.remove(worker.name());
         self.workers
             .insert(worker.name().to_owned(), Arc::new(worker));
+        self
+    }
+
+    /// Register a bounded fan-out stage. Its plan item must be an array of fan-out items.
+    #[must_use]
+    pub fn fan_out(mut self, fan_out: FanOut) -> Self {
+        let map = Arc::new(fan_out);
+        self.workers.insert(map.name().to_owned(), map.clone());
+        self.maps.insert(map.name().to_owned(), map);
+        self
+    }
+
+    /// Observe workflow and fan-out item events.
+    #[must_use]
+    pub fn observer(
+        mut self,
+        observer: impl Fn(&crate::workflow::WorkflowEvent) + Send + Sync + 'static,
+    ) -> Self {
+        self.observer = Some(Arc::new(observer));
         self
     }
 
@@ -165,7 +200,7 @@ impl SequentialPlanner {
         self,
         name: impl Into<String>,
     ) -> Result<TypedWorkflow<Value, PlanReport>, WorkflowBuildError> {
-        let version = json!([
+        let mut version = json!([
             "sequential-plan-v1",
             self.version,
             self.planner.name(),
@@ -177,8 +212,20 @@ impl SequentialPlanner {
             self.limits.total_tokens,
             self.limits.output_tokens,
         ]);
+        if !self.maps.is_empty() {
+            version = json!([
+                version,
+                self.maps
+                    .iter()
+                    .map(|(name, map)| (name, map.identity()))
+                    .collect::<BTreeMap<_, _>>()
+            ]);
+        }
         let policy = Arc::new(self);
         let mut builder = Workflow::builder(name).version(version.to_string());
+        if let Some(observer) = policy.observer.clone() {
+            builder = builder.observer(move |event| observer(event));
+        }
         builder = builder.step(function_step("plan.begin", |input, _| async move {
             encode(State {
                 input,
@@ -204,18 +251,26 @@ impl SequentialPlanner {
                 ));
             }
             for index in 0..usize::from(policy.stages.get()) {
-                let policy = Arc::clone(&policy);
-                builder = builder.step(function_step(
-                    format!("plan.{round}.stage.{index}"),
-                    move |state, ctx| {
-                        let policy = Arc::clone(&policy);
+                let dispatch = Arc::clone(&policy);
+                let maps = Arc::clone(&policy);
+                let stage =
+                    function_step(format!("plan.{round}.stage.{index}"), move |state, ctx| {
+                        let dispatch = Arc::clone(&dispatch);
                         async move {
                             let mut state: State = decode(state)?;
-                            policy.dispatch(&mut state, ctx, round, index).await?;
+                            dispatch.dispatch(&mut state, ctx, round, index).await?;
                             encode(state)
                         }
-                    },
-                ));
+                    })
+                    .drain_on_cancel_when(move |state| {
+                        state["phase"] == "Execute"
+                            && state["accepted"]
+                                .as_array()
+                                .and_then(|plans| plans.last())
+                                .and_then(|plan| plan["stages"][index]["worker"].as_str())
+                                .is_some_and(|worker| maps.maps.contains_key(worker))
+                    });
+                builder = builder.step(stage);
             }
             builder = builder.step(function_step(
                 format!("plan.{round}.advance"),
@@ -315,6 +370,10 @@ impl SequentialPlanner {
             if !self.workers.contains_key(&stage.worker) {
                 return Err(format!("stage {index} names an unknown worker"));
             }
+            if let Some(map) = self.maps.get(&stage.worker) {
+                map.items(&stage.input)
+                    .map_err(|error| format!("stage {index}: {error}"))?;
+            }
             if plan.stages[..index].contains(stage) {
                 return Err(format!("stage {index} repeats earlier work"));
             }
@@ -351,7 +410,24 @@ impl SequentialPlanner {
             .ok_or_else(|| StepError::Failed("worker registry mismatch".into()))?;
         let input = state.worker_input(stage.input.clone())?;
         match state.call(&**worker, input, ctx, self.limits).await {
-            Some(Ok(output)) => state.completed.push(PlanResult { stage, output }),
+            Some(Ok(output)) => {
+                if self.maps.contains_key(&stage.worker) {
+                    let report: FanOutReport = decode(output.clone())?;
+                    if report.items.iter().any(|item| {
+                        matches!(
+                            item.outcome,
+                            ItemOutcome::Failed {
+                                kind: ItemFailure::BudgetExhausted
+                            }
+                        )
+                    }) {
+                        state.phase = Phase::Failed(PlanFailure::BudgetExhausted);
+                    } else if !report.joined() {
+                        state.phase = Phase::Failed(PlanFailure::FanOutJoin);
+                    }
+                }
+                state.completed.push(PlanResult { stage, output });
+            }
             Some(Err(StepError::RequestReplan { reason })) => {
                 state.phase = if round < self.replans {
                     Phase::Replan(reason)
@@ -385,10 +461,19 @@ impl SequentialPlanner {
             .get(name)
             .ok_or_else(|| StepError::Failed("synthesizer registry mismatch".into()))?;
         let input = state.worker_input(Value::Null)?;
-        state
-            .call(&**synthesis, input, ctx, self.limits)
-            .await
-            .transpose()
+        match state.call(&**synthesis, input, ctx, self.limits).await {
+            Some(Err(StepError::SynthesisTooLarge {
+                required,
+                available,
+            })) => {
+                state.phase = Phase::Failed(PlanFailure::SynthesisTooLarge {
+                    required,
+                    available,
+                });
+                Ok(None)
+            }
+            result => result.transpose(),
+        }
     }
 }
 
@@ -448,10 +533,10 @@ impl State {
     }
 }
 
-fn encode(value: impl Serialize) -> Result<Value, StepError> {
+pub(super) fn encode(value: impl Serialize) -> Result<Value, StepError> {
     serde_json::to_value(value).map_err(|error| StepError::Encode(error.to_string()))
 }
 
-fn decode<T: DeserializeOwned>(value: Value) -> Result<T, StepError> {
+pub(super) fn decode<T: DeserializeOwned>(value: Value) -> Result<T, StepError> {
     serde_json::from_value(value).map_err(|error| StepError::Decode(error.to_string()))
 }

@@ -79,6 +79,7 @@ impl AgentStep {
     }
 
     /// Supply answers when rebuilding a paused workflow for its next invocation.
+    /// For fan-out, pass the item-scoped interruption IDs returned by the workflow.
     #[must_use]
     pub fn with_answers(mut self, answers: Vec<(String, Value)>) -> Self {
         self.answers = Some(answers);
@@ -99,19 +100,23 @@ impl AgentStep {
         ctx: &StepContext,
         key: &str,
     ) -> Result<AgentResponse, StepError> {
-        use std::fmt::Write as _;
-        let mut id = String::from("wf-");
-        for byte in key.bytes() {
-            if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.') {
-                id.push(char::from(byte));
-            } else {
-                write!(&mut id, "_{byte:02x}")
-                    .map_err(|error| StepError::Failed(error.to_string()))?;
-            }
-        }
-        let session_id =
-            SessionId::new(id).map_err(|error| StepError::Failed(error.to_string()))?;
-        let run = SessionId::new("step").map_err(|error| StepError::Failed(error.to_string()))?;
+        let (session_id, run) = session_ids(key)?;
+        let answers = self.answers.clone();
+        #[cfg(feature = "orchestration")]
+        let answers = if ctx.fan_out {
+            answers.and_then(|answers| {
+                let prefix = format!("{key}/");
+                let matching: Vec<_> = answers
+                    .into_iter()
+                    .filter_map(|(id, value)| {
+                        id.strip_prefix(&prefix).map(|id| (id.to_owned(), value))
+                    })
+                    .collect();
+                (!matching.is_empty()).then_some(matching)
+            })
+        } else {
+            answers
+        };
         let mut session = Session::open(store.clone(), session_id)
             .await
             .map_err(|error| StepError::Failed(error.to_string()))?;
@@ -122,7 +127,7 @@ impl AgentStep {
                 task,
                 self.decisions.clone(),
                 false,
-                self.answers.clone(),
+                answers,
                 ctx.cancel().clone(),
                 Some(ctx.meter.clone()),
                 |event| ctx.emit_agent(event),
@@ -135,7 +140,15 @@ impl AgentStep {
                 other => StepError::Failed(other.to_string()),
             })?;
         if response.finish_reason == FinishReason::Interrupt {
-            return Err(StepError::Paused(response.interrupts().cloned().collect()));
+            let interrupts = response.interrupts().cloned();
+            #[cfg(feature = "orchestration")]
+            let interrupts = interrupts.map(|mut interrupt| {
+                if ctx.fan_out {
+                    interrupt.id = format!("{key}/{}", interrupt.id);
+                }
+                interrupt
+            });
+            return Err(StepError::Paused(interrupts.collect()));
         }
         Ok(response)
     }
@@ -195,6 +208,67 @@ impl Step for AgentStep {
         &self.name
     }
 
+    #[cfg(feature = "orchestration")]
+    async fn settle_interrupted(&self, ctx: &StepContext) -> Result<(), StepError> {
+        use crate::session::{SessionError, durable::Record, journal::RecoveryAction};
+
+        let Some((store, key)) = self.store.as_ref().zip(ctx.idempotency_key()) else {
+            return Ok(());
+        };
+        let (session, run) = session_ids(key)?;
+        let failure = |error: SessionError| StepError::Failed(error.to_string());
+        // The dropped agent future can still be releasing its session claim.
+        let mut retries = 0;
+        let _claim = loop {
+            match store.claim_run(&session, &run).await {
+                Err(SessionError::Busy { .. }) if retries < 20 => {
+                    retries += 1;
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+                result => break result.map_err(failure)?,
+            }
+        };
+        let snapshot = match store.load_run(&session, &run).await {
+            Ok(snapshot) => snapshot,
+            Err(SessionError::NotFound(_)) => return Ok(()),
+            Err(error) => return Err(failure(error)),
+        };
+        let mut record: Record = serde_json::from_value(snapshot.data)
+            .map_err(|error| StepError::Decode(error.to_string()))?;
+        record.journal.validate(&session, &run).map_err(|error| {
+            StepError::Failed(format!("invalid interrupted journal: {error:?}"))
+        })?;
+        let pending: Vec<_> = record.journal.uncertain_tools().collect();
+        let mut unresolved = None;
+        let mut changed = false;
+        for sequence in pending {
+            let operation = record.journal.operation_id(sequence);
+            let Some(ToolRecovery::Fail(reason)) = self.decisions.get(&operation) else {
+                unresolved.get_or_insert(operation);
+                continue;
+            };
+            record
+                .journal
+                .recover_tool(sequence, RecoveryAction::Fail(reason.clone()))
+                .map_err(|error| {
+                    StepError::Failed(format!("invalid recovery decision: {error:?}"))
+                })?;
+            changed = true;
+        }
+        if changed {
+            let data = serde_json::to_value(record)
+                .map_err(|error| StepError::Encode(error.to_string()))?;
+            store
+                .save_run(&session, &run, &data, snapshot.revision)
+                .await
+                .map_err(failure)?;
+        }
+        if let Some(operation) = unresolved {
+            return Err(StepError::RecoveryRequired { operation });
+        }
+        Ok(())
+    }
+
     async fn run(&self, input: Value, ctx: &StepContext) -> Result<Value, StepError> {
         let response = self.run_response(self.task_for(&input), ctx).await?;
         finish(response, self.output.as_ref())
@@ -213,6 +287,21 @@ pub(super) fn ensure_finished(response: &AgentResponse) -> Result<(), StepError>
         }),
         other => Err(StepError::Incomplete(other.clone())),
     }
+}
+
+fn session_ids(key: &str) -> Result<(SessionId, SessionId), StepError> {
+    use std::fmt::Write as _;
+    let mut id = String::from("wf-");
+    for byte in key.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.') {
+            id.push(char::from(byte));
+        } else {
+            write!(&mut id, "_{byte:02x}").map_err(|error| StepError::Failed(error.to_string()))?;
+        }
+    }
+    let session_id = SessionId::new(id).map_err(|error| StepError::Failed(error.to_string()))?;
+    let run = SessionId::new("step").map_err(|error| StepError::Failed(error.to_string()))?;
+    Ok((session_id, run))
 }
 
 /// Turn a finished run into the step's result.

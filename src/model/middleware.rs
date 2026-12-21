@@ -236,6 +236,15 @@ impl ChatModel for Wrapped {
         self.model.wire_request(request)
     }
 
+    #[cfg(feature = "orchestration")]
+    fn max_wire_request_cost(
+        &self,
+        request: &ChatRequest,
+        cost: &dyn Fn(&ChatRequest, bool) -> usize,
+    ) -> Result<usize, ModelError> {
+        self.model.max_wire_request_cost(request, cost)
+    }
+
     fn sends_reasoning(&self) -> bool {
         self.model.sends_reasoning()
     }

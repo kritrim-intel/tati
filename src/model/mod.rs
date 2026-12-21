@@ -71,6 +71,18 @@ pub trait ChatModel: Send + Sync {
         Ok(request.clone())
     }
 
+    /// Compute the largest projected request cost according to the supplied estimator.
+    /// Wrappers with fallback routes must include each route they may dispatch.
+    #[cfg(feature = "orchestration")]
+    fn max_wire_request_cost(
+        &self,
+        request: &ChatRequest,
+        cost: &dyn Fn(&ChatRequest, bool) -> usize,
+    ) -> Result<usize, ModelError> {
+        self.wire_request(request)
+            .map(|wire| cost(&wire, self.sends_reasoning()))
+    }
+
     /// Whether the reasoning of earlier assistant turns goes back to the server, which makes
     /// it count against the context budget. The default says yes, which can only count too
     /// much; a wrapper forwards to the model it wraps.

@@ -201,6 +201,16 @@ impl Journal {
         }
     }
 
+    #[cfg(feature = "orchestration")]
+    pub(crate) fn uncertain_tools(&self) -> impl Iterator<Item = usize> + '_ {
+        self.operations
+            .iter()
+            .enumerate()
+            .filter_map(|(index, operation)| {
+                matches!(operation, Operation::ToolStarted { waiting: false, .. }).then_some(index)
+            })
+    }
+
     #[cfg(test)]
     pub(crate) fn recovery_required(&self) -> Option<usize> {
         self.operations

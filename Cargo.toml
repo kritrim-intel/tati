@@ -180,3 +180,7 @@ required-features = ["orchestration"]
 [[example]]
 name = "sequential_plan"
 required-features = ["orchestration"]
+
+[[example]]
+name = "plan_fan_out"
+required-features = ["orchestration"]

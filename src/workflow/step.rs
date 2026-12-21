@@ -55,6 +55,9 @@ pub enum WorkflowEventKind {
     /// Sanitized metadata for a cross-agent history transfer.
     #[cfg(feature = "orchestration")]
     HistoryTransfer(crate::agent::transfer::HistoryTransferEvent),
+    /// Content-free fan-out lifecycle event.
+    #[cfg(feature = "orchestration")]
+    FanOut(crate::orchestration::FanOutEvent),
     /// The step is over.
     StepFinished(StepStatus),
 }
@@ -82,6 +85,8 @@ pub struct StepContext {
     observer: Option<Observer>,
     durable: Option<DurableStep>,
     pub(crate) meter: UsageSink,
+    #[cfg(feature = "orchestration")]
+    pub(crate) fan_out: bool,
 }
 
 impl std::fmt::Debug for StepContext {
@@ -108,12 +113,33 @@ impl StepContext {
             observer,
             durable: None,
             meter,
+            #[cfg(feature = "orchestration")]
+            fan_out: false,
         }
     }
 
     pub(crate) fn with_durable(mut self, durable: Option<DurableStep>) -> Self {
         self.durable = durable;
         self
+    }
+
+    #[cfg(feature = "orchestration")]
+    pub(crate) fn fan_out_item(
+        &self,
+        id: &super::RunId,
+        index: usize,
+        attempt: u64,
+        cancel: CancellationToken,
+    ) -> Self {
+        let mut child = self.clone();
+        child.step = format!("{}/item-{index}", self.step);
+        child.cancel = cancel;
+        child.fan_out = true;
+        if let Some(durable) = &mut child.durable {
+            durable.key = format!("{id}/item");
+            durable.attempt = attempt;
+        }
+        child
     }
 
     /// Durable run identity, if this is a resumable run.
@@ -231,6 +257,15 @@ impl StepContext {
 #[derive(Debug, Clone, PartialEq, Error)]
 #[non_exhaustive]
 pub enum StepError {
+    /// The full synthesis request exceeds its context budget.
+    #[cfg(feature = "orchestration")]
+    #[error("synthesis needs {required} estimated tokens but only {available} are available")]
+    SynthesisTooLarge {
+        /// Estimated tokens in the request.
+        required: usize,
+        /// Available request tokens.
+        available: usize,
+    },
     /// A sequential worker requests a replacement plan for its remaining work.
     #[cfg(feature = "orchestration")]
     #[error("worker requested a replacement plan: {reason}")]
@@ -332,14 +367,33 @@ pub trait Step: Send + Sync {
 
     /// Turn `input` into this step's output.
     async fn run(&self, input: Value, ctx: &StepContext) -> Result<Value, StepError>;
+
+    /// Whether a resumable node must finish cancellation cleanup before the parent settles.
+    /// This step must heed its cancellation token and return promptly when it is set.
+    #[cfg(feature = "orchestration")]
+    fn drains_on_cancel(&self, _input: &Value) -> bool {
+        false
+    }
+
+    /// Settle durable effects when a fan-out item was interrupted by a timeout or sibling.
+    /// A step that journals effects must surface unresolved operations here.
+    #[cfg(feature = "orchestration")]
+    async fn settle_interrupted(&self, _ctx: &StepContext) -> Result<(), StepError> {
+        Ok(())
+    }
 }
 
 type BoxFuture = Pin<Box<dyn Future<Output = Result<Value, StepError>> + Send>>;
+
+#[cfg(feature = "orchestration")]
+type CancellationPredicate = Box<dyn Fn(&Value) -> bool + Send + Sync>;
 
 /// A step made from an async closure. Create it with [`function_step`].
 pub struct FnStep {
     name: String,
     f: Box<dyn Fn(Value, StepContext) -> BoxFuture + Send + Sync>,
+    #[cfg(feature = "orchestration")]
+    drains_on_cancel: Option<CancellationPredicate>,
 }
 
 /// Build a step from an async closure taking the input and a [`StepContext`].
@@ -351,6 +405,19 @@ where
     FnStep {
         name: name.into(),
         f: Box::new(move |input, ctx| Box::pin(f(input, ctx))),
+        #[cfg(feature = "orchestration")]
+        drains_on_cancel: None,
+    }
+}
+
+#[cfg(feature = "orchestration")]
+impl FnStep {
+    pub(crate) fn drain_on_cancel_when(
+        mut self,
+        predicate: impl Fn(&Value) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.drains_on_cancel = Some(Box::new(predicate));
+        self
     }
 }
 
@@ -358,6 +425,13 @@ where
 impl Step for FnStep {
     fn name(&self) -> &str {
         &self.name
+    }
+
+    #[cfg(feature = "orchestration")]
+    fn drains_on_cancel(&self, input: &Value) -> bool {
+        self.drains_on_cancel
+            .as_ref()
+            .is_some_and(|predicate| predicate(input))
     }
 
     async fn run(&self, input: Value, ctx: &StepContext) -> Result<Value, StepError> {
