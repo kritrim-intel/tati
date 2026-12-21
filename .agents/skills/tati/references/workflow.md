@@ -117,11 +117,14 @@ cancelled runs fail or cancel the step.
   output only when every node completed; `step(name)`, `is_completed()`.
 - `StepOutcome`: `Completed(Value)`, `Failed(StepError)`, `Cancelled`, `NotRun`. The first
   non-completed node stops the run; earlier outcomes stay.
-- Observer events: `StepStarted`, `Agent(AgentEvent)`, `StepFinished(StepStatus)`, each tagged
-  with workflow and step name.
+- Observer events carry workflow and step names, plus optional `run_id` and `attempt`
+  for resumable execution. `StepStarted` and `StepFinished(StepStatus)` describe
+  lifecycle. `Agent(AgentEvent)` may contain model or tool content. See
+  [plan](plan.md) for orchestration lifecycle logging.
 - In ordinary runs the token is cooperative; the workflow refuses to start a step once it has fired (rechecked after
   `StepStarted`); a value a step returns stays `Completed`. Agent steps race the token, so a hung
-  hook cannot block cancellation. Resumable runs race cancellation against every node and drop it.
+  hook cannot block cancellation. Resumable runs race cancellation against nodes by default.
+  Fan-out steps drain active item checkpoint writes before settling parent cancellation.
 - Step panics become `Failed(Panicked)`; observer panics are ignored; observers must not block.
 
 ## Time limits and accounting

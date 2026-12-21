@@ -815,7 +815,7 @@ under the same constraint as its agent. The checked-output correction template s
 `{problem}` and defaults to the existing correction message.
 Guide: `docs/guide/5-multi-agent/06-typed-agent.md`.
 
-### Orchestration design (planned, #13)
+### Orchestration design (#13)
 
 The [release spec](https://github.com/kritrim-intel/tati/issues/13) adds an opt-in layer
 over the existing workflow executor using the current dependency set. The first release
@@ -872,8 +872,13 @@ behavior. Legacy checkpoints must continue to load.
   Use per-step timeouts, an optional absolute deadline, and opt-in parallel limits.
   Use the workflow's shared token budget and report elapsed time, usage, and accounting
   completeness. Run the checkpoint-store conformance checks against custom stores.
-  [#38](https://github.com/kritrim-intel/tati/issues/38) covers the runnable orchestration
-  example and correlated, content-free orchestration events.
+- **Release verification ([#38](https://github.com/kritrim-intel/tati/issues/38)).**
+  The offline example plans, pauses after a completed item, and reopens its
+  stores in a second process to finish fan-out and synthesis. Workflow events
+  correlate resumable runs and attempts. Lifecycle kinds carry metadata only,
+  including dedicated recovery and synthesis overflow signals. Consumers
+  allowlist these kinds separately from agent events, which may contain model
+  and tool payloads. Guide: `docs/guide/5-multi-agent/10-orchestration.md`.
 
 **Recovery spike ([#32](https://github.com/kritrim-intel/tati/issues/32)).** Real
 subprocess kills with file-backed stores verified that a step can derive and reopen a

@@ -25,3 +25,8 @@ returns a `FanOutReport` through its `PlanResult::output`.
 Use `Synthesize` for one model request with a `ContextBudget` and an
 optional `TokenEstimator`. On `PlanFailure::SynthesisTooLarge`, inspect the
 retained stage evidence. See `examples/plan_fan_out.rs`.
+
+For release verification, run `cargo run --features orchestration --example
+plan_fan_out`. The [orchestration quickstart](../../../../docs/guide/5-multi-agent/10-orchestration.md)
+shows how to reopen both stores and correlate run ID, step, and attempt. Allowlist
+lifecycle kinds when logging. Raw agent events can include model and tool data.

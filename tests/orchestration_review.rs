@@ -37,13 +37,46 @@ async fn revision_feedback_reaches_the_generator_and_only_an_accepted_candidate_
             })
         },
     );
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let observed = events.clone();
     let workflow = review
-        .append_to(Workflow::builder("extract"))
+        .max_revisions(1)
+        .append_to(Workflow::builder("extract").observer(move |event| {
+            if matches!(
+                event.kind,
+                tati::workflow::WorkflowEventKind::StepFinished(_)
+            ) {
+                observed.lock().unwrap().push(event.clone());
+            }
+        }))
         .build()
         .unwrap();
+    let dir = std::env::temp_dir().join(format!("tati-review-trace-{}", std::process::id()));
+    let store = tati::workflow::FileCheckpointStore::new(&dir);
+    let run = tati::workflow::RunId::new("review-trace").unwrap();
     let result = workflow
-        .run(json!("context"), CancellationToken::new())
-        .await;
+        .run_resumable(&run, &store, json!("context"), CancellationToken::new())
+        .await
+        .unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    {
+        let events = events.lock().unwrap();
+        let reviewed: Vec<_> = events
+            .iter()
+            .filter(|event| event.step.starts_with("draft.review."))
+            .collect();
+        assert_eq!(
+            reviewed
+                .iter()
+                .map(|event| event.step.as_str())
+                .collect::<Vec<_>>(),
+            ["draft.review.1", "draft.review.2"]
+        );
+        assert!(reviewed.iter().all(|event| event.workflow == "extract"
+            && event.run_id.as_ref() == Some(&run)
+            && event.attempt == Some(1)));
+        assert!(!format!("{reviewed:?}").contains("source quote"));
+    }
     let result: ReviewResult = serde_json::from_value(result.value().unwrap().clone()).unwrap();
     assert_eq!(
         result,

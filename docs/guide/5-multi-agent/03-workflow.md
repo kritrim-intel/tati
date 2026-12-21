@@ -180,10 +180,12 @@ behavior changes without a schema change.
 
 ## Events
 
-`WorkflowBuilder::observer(|event| ...)` receives `WorkflowEvent { workflow, step, kind }`:
-`StepStarted`, `Agent(AgentEvent)` for every event of an agent step's run, and
-`StepFinished(StepStatus)`. The workflow and step name tag every event, so one observer can
-follow a whole pipeline.
+`WorkflowBuilder::observer(|event| ...)` receives `WorkflowEvent` records tagged with
+the workflow and step names. Resumable runs also supply `run_id` and `attempt`.
+`StepStarted` and `StepFinished(StepStatus)` describe the step lifecycle.
+`Agent(AgentEvent)` forwards agent events, which may contain model and tool data.
+The [orchestration quickstart](10-orchestration.md#correlate-lifecycle-events)
+shows the additional lifecycle events and a content-free observer.
 
 - The observer runs inline on the workflow's task: it **must not block**; hand work to a
   channel instead. A slow observer slows the run and delays cancellation.

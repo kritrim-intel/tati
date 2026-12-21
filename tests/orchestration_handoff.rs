@@ -132,12 +132,50 @@ async fn last_and_named_forward_preserve_exact_bytes_and_no_relay() {
         ]));
         let answer = "  record ✓\r\n";
         let second = Arc::new(MockModel::from_texts([answer]));
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let observed = events.clone();
         let workflow = team(first.clone(), second.clone(), 2)
             .history(HistoryTransfer::Keep)
             .final_responder(responder)
-            .build(Workflow::builder("handoffs"))
+            .build(Workflow::builder("handoffs").observer(move |event| {
+                use tati::workflow::WorkflowEventKind;
+                if matches!(
+                    event.kind,
+                    WorkflowEventKind::StepStarted | WorkflowEventKind::HistoryTransfer(_)
+                ) {
+                    observed.lock().unwrap().push(event.clone());
+                }
+            }))
             .unwrap();
-        let outcome = workflow.run(json!("start"), CancellationToken::new()).await;
+        let dir = std::env::temp_dir().join(format!("tati-handoff-trace-{}", std::process::id()));
+        let store = tati::workflow::FileCheckpointStore::new(&dir);
+        let run = tati::workflow::RunId::new("handoff-trace").unwrap();
+        let outcome = workflow
+            .run_resumable(&run, &store, json!("start"), CancellationToken::new())
+            .await
+            .unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        {
+            use tati::workflow::WorkflowEventKind;
+            let events = events.lock().unwrap();
+            assert!(events.iter().any(|event| event.step == "handoff-0"
+                && matches!(event.kind, WorkflowEventKind::StepStarted)));
+            let downgrade = events
+                .iter()
+                .find(|event| {
+                    matches!(
+                        event.kind,
+                        WorkflowEventKind::HistoryTransfer(HistoryTransferEvent::Downgraded)
+                    )
+                })
+                .unwrap();
+            assert_eq!(downgrade.workflow, "handoffs");
+            assert_eq!(downgrade.step, "handoff-0");
+            assert_eq!(downgrade.run_id.as_ref(), Some(&run));
+            assert_eq!(downgrade.attempt, Some(1));
+            assert!(!format!("{downgrade:?}").contains("secret"));
+            assert!(!format!("{downgrade:?}").contains("finish the task"));
+        }
         assert_eq!(outcome.value(), Some(&json!(answer)), "{outcome:?}");
         assert_eq!(first.call_count(), 2);
         assert_eq!(second.call_count(), 1);

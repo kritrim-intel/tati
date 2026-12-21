@@ -271,6 +271,8 @@ async fn synthesis_sends_one_complete_envelope_or_returns_overflow_without_a_cal
     let dir = TestDir::new();
     for (suffix, window) in [("fits", 4096), ("overflows", 32)] {
         let model = Arc::new(MockModel::new([Turn::text("summary")]));
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let observed = events.clone();
         let worker = function_step("map", |input, _| async move {
             if input["item"] == 0 {
                 Ok(json!("first item evidence"))
@@ -289,6 +291,11 @@ async fn synthesis_sends_one_complete_envelope_or_returns_overflow_without_a_cal
                 )
                 .unwrap(),
             )
+            .observer(move |event| {
+                if matches!(event.kind, WorkflowEventKind::SynthesisOverflow { .. }) {
+                    observed.lock().unwrap().push(event.clone());
+                }
+            })
             .build("synthesis")
             .unwrap();
         let result = report(
@@ -324,6 +331,13 @@ async fn synthesis_sends_one_complete_envelope_or_returns_overflow_without_a_cal
                 Some(PlanFailure::SynthesisTooLarge { .. })
             ));
             assert!(requests.is_empty());
+            let events = events.lock().unwrap();
+            assert_eq!(events.len(), 1);
+            let event = &events[0];
+            assert_eq!(event.run_id.as_ref().map(RunId::as_str), Some(suffix));
+            assert_eq!(event.step, "plan.result");
+            assert_eq!(event.attempt, Some(1));
+            assert!(!format!("{event:?}").contains("first item evidence"));
         }
     }
 }
@@ -713,12 +727,19 @@ async fn a_timed_out_durable_tool_requires_recovery_before_the_item_can_settle()
             .build()
             .unwrap(),
     );
+    let events = Arc::new(Mutex::new(Vec::new()));
     let build = |decisions| {
+        let observed = events.clone();
         let step = AgentStep::new("map", agent.clone())
             .durable(Arc::new(FileSessionStore::new(dir.0.join("sessions"))))
             .with_recovery(decisions);
         SequentialPlanner::new(planner(1, false), "v1")
             .fan_out(FanOut::new(step, dir.item_store()).item_timeout(Duration::from_millis(150)))
+            .observer(move |event| {
+                if matches!(event.kind, WorkflowEventKind::RecoveryRequired) {
+                    observed.lock().unwrap().push(event.clone());
+                }
+            })
             .build("timeout-recovery")
             .unwrap()
     };
@@ -735,6 +756,14 @@ async fn a_timed_out_durable_tool_requires_recovery_before_the_item_can_settle()
     else {
         panic!("expected explicit recovery for the timed-out tool, got {outcome:?}");
     };
+    {
+        let events = events.lock().unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].run_id.as_ref(), Some(&run));
+        assert_eq!(events[0].step, "plan.0.stage.0/item-0");
+        assert_eq!(events[0].attempt, Some(1));
+        assert!(!format!("{:?}", events[0]).contains(&operation));
+    }
     let decisions = [(
         operation,
         ToolRecovery::Fail("Stop this interrupted item.".into()),
@@ -925,8 +954,15 @@ async fn fail_fast_drains_every_interrupted_durable_worker_before_reporting_reco
         entered,
         settled: settled.clone(),
     };
+    let recoveries = Arc::new(Mutex::new(Vec::new()));
+    let observed = recoveries.clone();
     let workflow = SequentialPlanner::new(planner(3, false), "v1")
         .fan_out(FanOut::new(worker, dir.item_store()).concurrency(width(3)))
+        .observer(move |event| {
+            if matches!(event.kind, WorkflowEventKind::RecoveryRequired) {
+                observed.lock().unwrap().push(event.clone());
+            }
+        })
         .build("drain")
         .unwrap();
     let store = dir.parent_store();
@@ -945,6 +981,15 @@ async fn fail_fast_drains_every_interrupted_durable_worker_before_reporting_reco
             ..
         }
     ));
+    let recoveries = recoveries.lock().unwrap();
+    let mut steps: Vec<_> = recoveries.iter().map(|event| event.step.as_str()).collect();
+    steps.sort_unstable();
+    assert_eq!(steps, ["plan.0.stage.0/item-1", "plan.0.stage.0/item-2"]);
+    assert!(
+        recoveries
+            .iter()
+            .all(|event| event.run_id.as_ref() == Some(&run) && event.attempt == Some(1))
+    );
     assert_eq!(settled.load(Ordering::SeqCst), 2);
     assert_eq!(model.requests().len(), 2);
 }
@@ -1053,8 +1098,22 @@ async fn parent_cancellation_waits_for_the_item_checkpoint_to_settle() {
         signal.notify_one();
         async { std::future::pending().await }
     });
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let observed = events.clone();
     let workflow = SequentialPlanner::new(planner(1, false), "v1")
         .fan_out(FanOut::new(worker, item_store))
+        .observer(move |event| {
+            if matches!(
+                event.kind,
+                WorkflowEventKind::StepFinished(tati::workflow::StepStatus::Cancelled)
+                    | WorkflowEventKind::FanOut(FanOutEvent::Finished {
+                        status: tati::workflow::StepStatus::Cancelled,
+                        ..
+                    })
+            ) {
+                observed.lock().unwrap().push(event.clone());
+            }
+        })
         .build("cancel-drain")
         .unwrap();
     let store = dir.parent_store();
@@ -1076,6 +1135,17 @@ async fn parent_cancellation_waits_for_the_item_checkpoint_to_settle() {
     .await
     .unwrap();
     assert!(matches!(result.unwrap(), TypedOutcome::Cancelled));
+    {
+        let events = events.lock().unwrap();
+        assert_eq!(events.len(), 2);
+        assert!(
+            events
+                .iter()
+                .all(|event| event.run_id.as_ref() == Some(&run))
+        );
+        assert_eq!(events[0].step, "plan.0.stage.0/item-0");
+        assert_eq!(events[1].step, "plan.0.stage.0");
+    }
     assert_eq!(
         store.inspect(&run).await.unwrap().unwrap().status,
         CheckpointStatus::Cancelled

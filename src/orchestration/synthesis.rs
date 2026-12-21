@@ -9,7 +9,7 @@ use crate::{
     message::Message,
     model::{ChatModel, ChatRequest, FinishReason, GenerationOptions},
     runtime::{CharTokenEstimator, ContextBudget, TokenEstimator},
-    workflow::{Step, StepContext, StepError},
+    workflow::{Step, StepContext, StepError, WorkflowEventKind},
 };
 
 /// Invalid synthesis context configuration.
@@ -90,6 +90,10 @@ impl Step for Synthesize {
             .map_err(StepError::Model)?;
         let available = self.budget.available();
         if required > available {
+            ctx.emit(WorkflowEventKind::SynthesisOverflow {
+                required,
+                available,
+            });
             return Err(StepError::SynthesisTooLarge {
                 required,
                 available,

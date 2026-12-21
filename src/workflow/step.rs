@@ -40,6 +40,10 @@ pub struct WorkflowEvent {
     pub workflow: String,
     /// Name of the step the event belongs to.
     pub step: String,
+    /// Run ID for resumable execution. Use an opaque application ID for correlation.
+    pub run_id: Option<super::RunId>,
+    /// Current attempt in a resumable execution.
+    pub attempt: Option<u64>,
     /// What happened.
     pub kind: WorkflowEventKind,
 }
@@ -58,6 +62,17 @@ pub enum WorkflowEventKind {
     /// Content-free fan-out lifecycle event.
     #[cfg(feature = "orchestration")]
     FanOut(crate::orchestration::FanOutEvent),
+    /// A durable operation needs a recovery decision. The error carries its ID.
+    #[cfg(feature = "orchestration")]
+    RecoveryRequired,
+    /// The projected synthesis request exceeded its token budget.
+    #[cfg(feature = "orchestration")]
+    SynthesisOverflow {
+        /// Estimated request tokens.
+        required: usize,
+        /// Available request tokens.
+        available: usize,
+    },
     /// The step is over.
     StepFinished(StepStatus),
 }
@@ -76,6 +91,9 @@ pub enum StepStatus {
     Cancelled,
 }
 
+#[cfg(feature = "orchestration")]
+type RecoveryEvents = Arc<std::sync::Mutex<std::collections::HashSet<String>>>;
+
 /// What a step is told about the run it is part of.
 #[derive(Clone)]
 pub struct StepContext {
@@ -87,6 +105,8 @@ pub struct StepContext {
     pub(crate) meter: UsageSink,
     #[cfg(feature = "orchestration")]
     pub(crate) fan_out: bool,
+    #[cfg(feature = "orchestration")]
+    recovery_events: Option<RecoveryEvents>,
 }
 
 impl std::fmt::Debug for StepContext {
@@ -110,6 +130,8 @@ impl StepContext {
             workflow: workflow.to_owned(),
             step: step.to_owned(),
             cancel,
+            #[cfg(feature = "orchestration")]
+            recovery_events: observer.as_ref().map(|_| Arc::default()),
             observer,
             durable: None,
             meter,
@@ -224,10 +246,26 @@ impl StepContext {
             let event = WorkflowEvent {
                 workflow: self.workflow.clone(),
                 step: self.step.clone(),
+                run_id: self.run_id().cloned(),
+                attempt: self.attempt(),
                 kind,
             };
             // An observer is not allowed to break a run: its panic is caught and ignored.
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| observer(&event)));
+        }
+    }
+
+    #[cfg(feature = "orchestration")]
+    pub(crate) fn emit_recovery_required(&self, operation: &str) {
+        let Some(events) = &self.recovery_events else {
+            return;
+        };
+        let first = events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(operation.to_owned());
+        if first {
+            self.emit(WorkflowEventKind::RecoveryRequired);
         }
     }
 

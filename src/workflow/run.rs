@@ -1036,6 +1036,10 @@ impl Workflow {
         }
         meter.0.close();
         finish.0 = None;
+        #[cfg(feature = "orchestration")]
+        if let Err(StepError::RecoveryRequired { operation }) = &result {
+            ctx.emit_recovery_required(operation);
+        }
         ctx.emit(WorkflowEventKind::StepFinished(match &result {
             Ok(_) => StepStatus::Completed,
             Err(StepError::Cancelled) => StepStatus::Cancelled,

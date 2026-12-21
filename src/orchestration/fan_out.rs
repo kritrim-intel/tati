@@ -571,10 +571,11 @@ async fn run_item(
             event.emit(StepStatus::Paused, None);
             Err(error)
         }
-        Err(error @ StepError::RecoveryRequired { .. }) => {
+        Err(StepError::RecoveryRequired { operation }) => {
             save_ledger(store, id, &mut saved, &ledger).await?;
+            ctx.emit_recovery_required(&operation);
             event.emit(StepStatus::Failed, None);
-            Err(error)
+            Err(StepError::RecoveryRequired { operation })
         }
         Err(StepError::Cancelled)
             if ctx.cancel().is_cancelled() && !terminal.load(Ordering::SeqCst) =>
@@ -653,7 +654,11 @@ async fn settle(
     worker: &dyn Step,
     ctx: &StepContext,
 ) -> Result<ItemOutcome, StepError> {
-    worker.settle_interrupted(ctx).await?;
+    let settlement = worker.settle_interrupted(ctx).await;
+    if let Err(StepError::RecoveryRequired { operation }) = &settlement {
+        ctx.emit_recovery_required(operation);
+    }
+    settlement?;
     let kind = ledger
         .interrupted
         .ok_or_else(|| StepError::Failed("missing interrupted item status".into()))?;
