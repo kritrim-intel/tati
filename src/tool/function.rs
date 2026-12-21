@@ -103,6 +103,18 @@ impl FunctionTool {
         }
     }
 
+    pub(crate) fn with_object_parameters(mut self) -> Self {
+        if self.parameters.get("type").is_none() {
+            self.parameters["type"] = Value::String("object".into());
+            if self.parameters.get("additionalProperties").is_none() {
+                // A combinator's arms own the field constraints. Closing the root would
+                // instead reject fields defined by the arms.
+                self.parameters["additionalProperties"] = Value::Object(Default::default());
+            }
+        }
+        self
+    }
+
     /// Set whether a call needs approval first (default [`Approval::Never`]).
     #[must_use]
     pub fn with_approval(mut self, approval: Approval) -> Self {

@@ -36,6 +36,8 @@ pub(crate) enum Operation {
         call: ToolCall,
         output: ToolOutput,
         stop: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        submitted: bool,
     },
 }
 
@@ -166,6 +168,7 @@ impl Journal {
         sequence: usize,
         output: ToolOutput,
         stop: bool,
+        submitted: bool,
     ) -> Result<(), JournalError> {
         let Some(Operation::ToolStarted { call, .. }) = self.operations.get(sequence) else {
             return Err(JournalError::Transition);
@@ -174,6 +177,7 @@ impl Journal {
             call: call.clone(),
             output,
             stop,
+            submitted,
         };
         Ok(())
     }
@@ -191,7 +195,7 @@ impl Journal {
         match action {
             RecoveryAction::Retry => Ok(Some(call.clone())),
             RecoveryAction::Fail(message) => {
-                self.tool_completed(sequence, ToolOutput::error(message), false)?;
+                self.tool_completed(sequence, ToolOutput::error(message), false, false)?;
                 Ok(None)
             }
         }
@@ -324,7 +328,7 @@ mod tests {
             .unwrap();
         journal.tool_started(1, call).unwrap();
         journal
-            .tool_completed(1, ToolOutput::new("found"), false)
+            .tool_completed(1, ToolOutput::new("found"), false, false)
             .unwrap();
         let restored: Journal =
             serde_json::from_str(&serde_json::to_string(&journal).unwrap()).unwrap();
@@ -348,7 +352,7 @@ mod tests {
         assert_eq!(restored.recovery_required(), Some(1));
 
         assert_eq!(
-            restored.tool_completed(1, ToolOutput::new("ok"), false),
+            restored.tool_completed(1, ToolOutput::new("ok"), false, false),
             Ok(())
         );
         assert_eq!(restored.recovery_required(), None);
@@ -386,7 +390,7 @@ mod tests {
     fn rejects_illegal_transitions_and_invalid_replies() {
         let mut journal = Journal::new(&id("session"), &id("run"));
         assert_eq!(
-            journal.tool_completed(0, ToolOutput::new("ok"), false),
+            journal.tool_completed(0, ToolOutput::new("ok"), false, false),
             Err(JournalError::Transition)
         );
         assert_eq!(
@@ -403,10 +407,10 @@ mod tests {
             .unwrap();
         journal.tool_started(1, call).unwrap();
         journal
-            .tool_completed(1, ToolOutput::error("failed"), true)
+            .tool_completed(1, ToolOutput::error("failed"), true, false)
             .unwrap();
         assert_eq!(
-            journal.tool_completed(1, ToolOutput::new("again"), false),
+            journal.tool_completed(1, ToolOutput::new("again"), false, false),
             Err(JournalError::Transition)
         );
     }
@@ -422,14 +426,14 @@ mod tests {
         journal.tool_started(1, first).unwrap();
         journal.tool_started(2, second).unwrap();
         journal
-            .tool_completed(2, ToolOutput::new("done"), false)
+            .tool_completed(2, ToolOutput::new("done"), false, false)
             .unwrap();
         let restored: Journal =
             serde_json::from_str(&serde_json::to_string(&journal).unwrap()).unwrap();
         assert_eq!(restored.pending_tools().collect::<Vec<_>>(), vec![1]);
         assert_eq!(restored.validate(&id("session"), &id("run")), Ok(()));
         journal
-            .tool_completed(1, ToolOutput::new("done"), false)
+            .tool_completed(1, ToolOutput::new("done"), false, false)
             .unwrap();
         assert_eq!(journal.pending_tools().count(), 0);
     }
@@ -457,7 +461,9 @@ mod tests {
         journal.tool_started(1, lookup).unwrap();
         journal.tool_started(2, notify).unwrap();
         let output = ToolOutput::new("shipped");
-        journal.tool_completed(1, output.clone(), true).unwrap();
+        journal
+            .tool_completed(1, output.clone(), true, false)
+            .unwrap();
         store
             .save_run(&session, &run, &serde_json::to_value(journal).unwrap(), 0)
             .await
@@ -522,6 +528,7 @@ mod tests {
             call: altered,
             output: ToolOutput::new("wrong order"),
             stop: false,
+            submitted: false,
         });
         assert_eq!(journal.validate(&session, &run), Err(JournalError::Record));
     }
@@ -543,7 +550,7 @@ mod tests {
         );
         journal.tool_started(1, first).unwrap();
         journal
-            .tool_completed(1, ToolOutput::new("shipped"), false)
+            .tool_completed(1, ToolOutput::new("shipped"), false, false)
             .unwrap();
         assert_eq!(
             journal.model_completed(2, reply.clone()),

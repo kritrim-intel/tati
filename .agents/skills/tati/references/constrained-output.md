@@ -68,3 +68,16 @@ A bad reply stays in history with a corrective user message and the model is ask
 retries: `FinishReason::Error` with `ModelError::InvalidOutput { message, reply }`. Tool turns,
 `MaxTokens`, limits, cancellation, pauses and `stop_at_tools` results are not checked, so still
 use `decode_output`.
+
+
+Set `AgentBuilder::output_correction(template)` to reproduce a particular corrective user
+message. Each literal `{problem}` expands to the validation error. The default retains the
+original wording.
+
+## Terminal submission
+
+Register `AgentBuilder::submit::<T>(name)` to accept a final Rust value alongside ordinary
+tools. Derive `JsonSchema`, `Deserialize`, and `Serialize` for an object-shaped type. Tell the
+model when to call the submit tool. Invalid arguments produce tool errors and may consume
+another iteration. Read an actual successful submission with `AgentResponse::submitted::<T>()`.
+For a checkpointed caller or typed workflow step, see [workflow](workflow.md#typed-agents).

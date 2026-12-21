@@ -177,6 +177,10 @@ pub struct RunSummary {
     pub model_time: Duration,
     /// By tool name. Only calls that ran are counted, so not a denied or unknown one.
     pub tools: BTreeMap<String, ToolStats>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) submission_call_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) rejected_submission_at: Option<usize>,
 }
 
 impl PartialEq for RunSummary {
@@ -184,6 +188,8 @@ impl PartialEq for RunSummary {
         self.model_calls == other.model_calls
             && self.usage_incomplete == other.usage_incomplete
             && self.tools == other.tools
+            && self.submission_call_id == other.submission_call_id
+            && self.rejected_submission_at == other.rejected_submission_at
     }
 }
 
@@ -249,6 +255,37 @@ impl AgentResponse {
     /// has none: see [`output_text`](AgentResponse::output_text).
     pub fn text(&self) -> &str {
         self.message.as_ref().map_or("", Message::content)
+    }
+
+    /// Decode the result of the terminal tool registered with
+    /// [`AgentBuilder::submit`](crate::agent::AgentBuilder::submit).
+    ///
+    /// An ordinary stop tool or a text response cannot be decoded as a submission.
+    pub fn submitted<T: serde::de::DeserializeOwned>(
+        &self,
+    ) -> Result<T, crate::output::OutputError> {
+        use crate::output::OutputError;
+
+        if let Some(error) = &self.error {
+            return Err(OutputError::Model(error.clone()));
+        }
+        match &self.finish_reason {
+            FinishReason::EndTurn => {}
+            FinishReason::MaxTokens => return Err(OutputError::Truncated),
+            other => return Err(OutputError::Incomplete(other.clone())),
+        }
+        match &self.message {
+            Some(Message::Tool {
+                call_id,
+                content,
+                is_error: false,
+                ..
+            }) if self.summary.submission_call_id.as_ref() == Some(call_id) => {
+                serde_json::from_str(content)
+                    .map_err(|error| OutputError::Decode(error.to_string()))
+            }
+            _ => Err(OutputError::MissingSubmission),
+        }
     }
 
     /// Validate and decode the final message into `T` under `constraint`.

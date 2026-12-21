@@ -98,7 +98,7 @@ impl AgentStep {
         task: String,
         ctx: &StepContext,
         key: &str,
-    ) -> Result<Value, StepError> {
+    ) -> Result<AgentResponse, StepError> {
         use std::fmt::Write as _;
         let mut id = String::from("wf-");
         for byte in key.bytes() {
@@ -137,7 +137,7 @@ impl AgentStep {
         if response.finish_reason == FinishReason::Interrupt {
             return Err(StepError::Paused(response.interrupts().cloned().collect()));
         }
-        finish(response, self.output.as_ref())
+        Ok(response)
     }
 
     fn task_for(&self, input: &Value) -> String {
@@ -147,16 +147,12 @@ impl AgentStep {
             (None, other) => other.to_string(),
         }
     }
-}
 
-#[async_trait]
-impl Step for AgentStep {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    async fn run(&self, input: Value, ctx: &StepContext) -> Result<Value, StepError> {
-        let task = self.task_for(&input);
+    pub(super) async fn run_response(
+        &self,
+        task: String,
+        ctx: &StepContext,
+    ) -> Result<AgentResponse, StepError> {
         if let Some((store, key)) = self.store.as_ref().zip(ctx.idempotency_key()) {
             return self.run_durable_step(store, task, ctx, key).await;
         }
@@ -188,28 +184,40 @@ impl Step for AgentStep {
                 other => ctx.emit_agent(other),
             }
         }
-        let response = response.ok_or_else(|| {
-            StepError::Failed("the agent run ended without a final response".into())
-        })?;
+        response
+            .ok_or_else(|| StepError::Failed("the agent run ended without a final response".into()))
+    }
+}
+
+#[async_trait]
+impl Step for AgentStep {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    async fn run(&self, input: Value, ctx: &StepContext) -> Result<Value, StepError> {
+        let response = self.run_response(self.task_for(&input), ctx).await?;
         finish(response, self.output.as_ref())
+    }
+}
+
+pub(super) fn ensure_finished(response: &AgentResponse) -> Result<(), StepError> {
+    match &response.finish_reason {
+        FinishReason::EndTurn => Ok(()),
+        FinishReason::Cancelled => Err(StepError::Cancelled),
+        // Only a failed model call is a model error; other endings that carry an error
+        // (the context window) stay "did not finish".
+        FinishReason::Error => Err(match &response.error {
+            Some(error) => StepError::Model(error.clone()),
+            None => StepError::Failed("the model call failed".into()),
+        }),
+        other => Err(StepError::Incomplete(other.clone())),
     }
 }
 
 /// Turn a finished run into the step's result.
 fn finish(response: AgentResponse, output: Option<&OutputConstraint>) -> Result<Value, StepError> {
-    match response.finish_reason {
-        FinishReason::EndTurn => {}
-        FinishReason::Cancelled => return Err(StepError::Cancelled),
-        // Only a failed model call is a model error; other endings that carry an error
-        // (the context window) stay "did not finish".
-        FinishReason::Error => {
-            return Err(match response.error {
-                Some(error) => StepError::Model(error),
-                None => StepError::Failed("the model call failed".into()),
-            });
-        }
-        other => return Err(StepError::Incomplete(other)),
-    }
+    ensure_finished(&response)?;
     match output {
         Some(constraint) => constraint
             .decode::<Value>(&response.output_text())

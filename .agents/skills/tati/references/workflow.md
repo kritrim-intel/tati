@@ -7,6 +7,7 @@ branches, and runs that resume from checkpoints.
 
 - Build and run
 - Typed workflows
+- Typed agents
 - Steps
 - Parallel groups and branches
 - Validated handoffs
@@ -46,6 +47,16 @@ All of it is in `tati::workflow`. Nodes run once each, top to bottom: no loops o
   failures. Checkpoint failures are returned separately as `Err(CheckpointError)`.
 - Reach the lower-level JSON workflow through `as_workflow()`. See
   `examples/typed_workflow.rs` for a typed policy and a resumed result.
+
+## Typed agents
+
+- Build `TypedAgentStep::new(name, Arc<Agent>, task, merge)`. The task formatter takes `&I`
+  and returns a prompt. The merge takes `(I, M)` and returns the next typed value `O`.
+- Configure the agent with `submit::<M>(tool_name)` for the default step mode. For checked text,
+  configure the agent and step with the same `OutputConstraint`. See
+  [constrained output](constrained-output.md).
+- Pass the step to `TypedAgent::new(step)` for a standalone `Runnable<I, O>` or append it
+  with `TypedWorkflow::builder(name).then(step)`. See `examples/support_harness.rs` for both.
 
 ## Steps
 

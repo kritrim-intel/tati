@@ -81,6 +81,7 @@ More than one agent, or a fixed sequence of steps.
 | [Workflow](5-multi-agent/03-workflow.md) | Steps with validated hand-offs, parallel groups, branches and resumable runs |
 | [Handoffs](5-multi-agent/04-handoff.md) | Transfer control between registered specialists and resume between hops |
 | [Typed workflows](5-multi-agent/05-typed-workflow.md) | Connect Rust types, classify outcomes and detect checkpoint schema changes |
+| [Typed agents](5-multi-agent/06-typed-agent.md) | Submit Rust values through tools and call an agent as a typed workflow step |
 
 ## 6. Quality
 

@@ -32,3 +32,7 @@ pub use step::{
 pub use typed::{
     FailureKind, Runnable, TypedOutcome, TypedStep, TypedWorkflow, TypedWorkflowBuilder,
 };
+
+mod typed_agent;
+
+pub use typed_agent::{TypedAgent, TypedAgentStep};

@@ -796,6 +796,25 @@ for future invocations. Application versions still track behavior changes that k
 schema.
 Guide: `docs/guide/5-multi-agent/05-typed-workflow.md`.
 
+### Typed agents (#40)
+
+`AgentBuilder::submit::<T>` registers one terminal tool with a normalized object parameter
+schema. The existing tool path validates and deserializes arguments, and the handler serializes
+the Rust value to its tool result. Invalid calls get tool errors and may retry within the
+iteration budget. In a mixed batch the first successful submission supplies the final answer.
+The runtime checks the successful result against the validated handler payload. Pause data and
+the durable tool journal carry its provenance until a result is selected. The response summary
+then records the selected call ID for `AgentResponse::submitted::<T>` across session reloads.
+
+`TypedAgentStep<I, M, O>` maps input `I` into an agent task and merges submission `M` with the
+input to get `O`. It shares the agent stream, workflow events and cancellation handling of
+`AgentStep`. `TypedAgent<I, O>` runs the same step as a one-step `TypedWorkflow`. Both surfaces
+use the usual checkpoint store and outcome mapping, including distinguishing missing or invalid
+model output from a valid business rejection. The step can also decode checked response text
+under the same constraint as its agent. The checked-output correction template substitutes
+`{problem}` and defaults to the existing correction message.
+Guide: `docs/guide/5-multi-agent/06-typed-agent.md`.
+
 ### Orchestration design (planned, #13)
 
 The [release spec](https://github.com/kritrim-intel/tati/issues/13) adds an opt-in layer

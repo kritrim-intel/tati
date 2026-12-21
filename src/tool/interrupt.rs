@@ -29,6 +29,8 @@ pub(crate) struct CallState {
     pub raised: Vec<Raised>,
     /// What to hand back as `saved` on resume.
     pub keep: Option<Value>,
+    /// The serialized value produced by the actual submit handler after validation.
+    pub submission: Option<String>,
 }
 
 /// `saved` and `keep` can hold a child's whole conversation, inherited history included, and

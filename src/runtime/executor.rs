@@ -38,7 +38,7 @@ use crate::model::{
 use crate::output::OutputConstraint;
 use crate::tool::LiveTools;
 use crate::tool::{
-    Approval, CallLink, Claim, Limits, ParentHistory, Raised, Reservation, ToolContext,
+    Approval, CallLink, Claim, Limits, ParentHistory, Raised, Reservation, Tool, ToolContext,
     ToolMiddleware, ToolOutput, ToolSet, ToolState, TreeLink, UsageSink, deferred_listing,
     loaded_tools, run_chain,
 };
@@ -96,6 +96,8 @@ pub(crate) struct LoopConfig {
     pub max_iterations: usize,
     pub finalize_on_exhaustion: bool,
     pub stop_at_tools: HashSet<String>,
+    pub submit_tool: Option<Arc<dyn Tool>>,
+    pub output_correction: String,
     #[cfg(feature = "orchestration")]
     pub preferred_stop_tool: Option<String>,
     pub response_format: Option<ResponseFormat>,
@@ -356,6 +358,22 @@ fn spawn_run(
             return run.abandon(stop).await;
         }
         run.summary.usage_incomplete = run.meter.incomplete();
+        if finish.reason == FinishReason::IterationLimit
+            && let Some(submit) = &run.config.submit_tool
+        {
+            run.summary.rejected_submission_at = run
+                .ctx
+                .messages
+                .iter()
+                .enumerate()
+                .skip(run.task_index)
+                .rev()
+                .find_map(|(index, message)| {
+                    matches!(message, Message::Tool { tool_name, is_error: true, .. }
+                        if tool_name == submit.name())
+                    .then_some(index)
+                });
+        }
         let response = AgentResponse {
             context: run.ctx,
             message: finish.message,
@@ -1296,8 +1314,8 @@ impl Run {
     ) -> Result<Option<Finish>, Stop> {
         let calls: Vec<ToolCall> = message.tool_calls().to_vec();
         self.ctx.messages.push(message);
-        let (outputs, stop_requests, backgrounded) = match self.run_tools(&calls, states).await? {
-            Batch::Done(outputs, stops, backgrounded) => (outputs, stops, backgrounded),
+        let batch = match self.run_tools(&calls, states).await? {
+            Batch::Done(batch) => batch,
             Batch::Paused(states) => {
                 // The reply waits with its calls, so the history never holds a call without
                 // a result.
@@ -1337,9 +1355,10 @@ impl Run {
             }
         };
         let mut stop = None;
+        let mut submitted = None;
         #[cfg(not(feature = "orchestration"))]
-        let _ = backgrounded;
-        for (i, (call, output)) in calls.iter().zip(&outputs).enumerate() {
+        let _ = batch.backgrounded;
+        for (i, (call, output)) in calls.iter().zip(&batch.outputs).enumerate() {
             let result = Message::Tool {
                 call_id: call.id.clone(),
                 tool_name: call.name.clone(),
@@ -1352,17 +1371,20 @@ impl Run {
                 && !matches!(&stop, Some(Message::Tool { tool_name, .. }) if tool_name == &call.name);
             #[cfg(not(feature = "orchestration"))]
             let preferred = false;
-            if (stop.is_none() || preferred) && !output.is_error && stop_requests[i] {
+            if batch.submission == Some(i) {
+                self.summary.submission_call_id = Some(call.id.clone());
+                submitted = Some(result.clone());
+            } else if (stop.is_none() || preferred) && !output.is_error && batch.stops[i] {
                 stop = Some(result.clone());
             }
             self.ctx.messages.push(result);
             #[cfg(feature = "orchestration")]
-            if backgrounded.contains(&i) {
+            if batch.backgrounded.contains(&i) {
                 self.ctx.mark_transfer_private(self.ctx.messages.len() - 1);
             }
         }
         // A stop tool that already succeeded wins over a cancel that landed after it.
-        if let Some(result) = stop {
+        if let Some(result) = submitted.or(stop) {
             return Ok(Some(Finish::new(FinishReason::EndTurn, Some(result))));
         }
         Ok(self.cancel.is_cancelled().then(|| self.cancelled()))
@@ -1411,10 +1433,9 @@ impl Run {
     /// next loop turn is the corrective model call.
     async fn repair_output(&mut self, iteration: usize, problem: String) -> Result<(), Stop> {
         self.output_repairs += 1;
-        self.ctx.messages.push(Message::user(format!(
-            "Your answer was rejected: {problem}. \
-             Reply again with only JSON in the required format."
-        )));
+        self.ctx.messages.push(Message::user(
+            self.config.output_correction.replace("{problem}", &problem),
+        ));
         self.emit(AgentEvent::OutputRepair {
             iteration,
             problem: problem.clone(),
@@ -2128,7 +2149,12 @@ impl Run {
                     crate::session::durable::ToolRecord::Retry(sequence) => {
                         durable_sequences[i] = Some(sequence)
                     }
-                    crate::session::durable::ToolRecord::Complete(output, stop) => {
+                    crate::session::durable::ToolRecord::Complete {
+                        output,
+                        stop,
+                        submitted,
+                    } => {
+                        states[i].submitted = submitted;
                         states[i].result = Some(output);
                         states[i].stop = stop;
                     }
@@ -2219,11 +2245,13 @@ impl Run {
             for (stop, plan) in stop_requests.iter_mut().zip(&plans) {
                 *stop |= self.config.stop_at_tools.contains(&plan.call.name);
             }
-            return Ok(Batch::Done(
-                unwrap_slots(slots),
-                stop_requests,
+            let submission = Self::submission(&slots, &states);
+            return Ok(Batch::Done(FinishedBatch {
+                outputs: unwrap_slots(slots),
+                stops: stop_requests,
                 backgrounded,
-            ));
+                submission,
+            }));
         }
 
         let immediate = self.config.cancel_policy == CancelPolicy::Immediate;
@@ -2246,7 +2274,7 @@ impl Run {
         let mut stop_flags = stop_flags;
         let mut retries: Vec<usize> = states.iter().map(|s| s.attempt).collect();
         // The result of a call waiting to run again, used if a cancel keeps it from starting.
-        let mut superseded: HashMap<usize, ToolOutput> = HashMap::new();
+        let mut superseded: HashMap<usize, (ToolOutput, bool)> = HashMap::new();
         let mut links: Vec<CallLink> = vec![CallLink::default(); calls.len()];
         // Finished calls have their result; paused ones wait. One at a time also means
         // nothing runs after a call that is waiting.
@@ -2431,6 +2459,7 @@ impl Run {
                 && !backgrounded.contains(&i)
                 && !self.cancel.is_cancelled()
                 && self.tool_retries < self.config.max_tool_retries;
+            let submitted = self.is_submission(&plans[i], &links[i], &output);
             // `None` while the call is queued to run again.
             let mut done = Some((output, None));
             if again {
@@ -2471,13 +2500,14 @@ impl Run {
                     }
                     Gate::Run => {
                         if let Some((previous, _)) = done.take() {
-                            superseded.insert(i, previous);
+                            superseded.insert(i, (previous, submitted));
                             pending.push_front(i);
                         }
                     }
                 }
             }
             if let Some((output, refused)) = done {
+                let submitted = submitted && refused.is_none();
                 let announce = async {
                     // A refused retry is a new result, so the hooks see it first.
                     let output = match refused {
@@ -2489,12 +2519,13 @@ impl Run {
                         None => output,
                     };
                     if let (Some(durable), Some(sequence)) = (&self.durable, durable_sequences[i]) {
-                        let stop = stop_requests[i]
+                        let stop = submitted
+                            || stop_requests[i]
                             || self.config.stop_at_tools.contains(&plans[i].call.name);
                         let mut durable = durable.lock().await;
                         durable.record_state(state.snapshot());
                         durable
-                            .complete_tool(sequence, output.clone(), stop)
+                            .complete_tool(sequence, output.clone(), stop, submitted)
                             .await
                             .map_err(Stop::Durable)?;
                         durable_sequences[i] = None;
@@ -2514,6 +2545,7 @@ impl Run {
                     )
                     .await?;
                 cancelled |= cancelled_again;
+                states[i].submitted = submitted;
                 slots[i] = Some(output);
             }
             if cancelled {
@@ -2569,6 +2601,9 @@ impl Run {
             let ran = &plans[i].call;
             self.finish_slot(&mut slots, i, retries[i], &calls[i], ran, output, None)
                 .await?;
+            if let Some(output) = &slots[i] {
+                states[i].submitted = self.is_submission(&plans[i], &links[i], output);
+            }
         }
         if !self.cancel.is_cancelled() && waiting.iter().any(|w| !w.is_empty()) {
             let history = self.ctx.messages.len();
@@ -2576,7 +2611,8 @@ impl Run {
                 state.result = slots[i].take();
                 state.background_started = backgrounded.contains(&i);
                 state.stop = state.result.is_some()
-                    && (stop_requests[i]
+                    && (state.submitted
+                        || stop_requests[i]
                         || self.config.stop_at_tools.contains(&plans[i].call.name));
                 state.attempt = retries[i];
                 state.asked += usize::from(!waiting[i].is_empty());
@@ -2591,8 +2627,9 @@ impl Run {
         for (i, call) in calls.iter().enumerate() {
             if slots[i].is_none() {
                 // A call that was waiting to be retried did run: report that, not a cancel.
-                if let Some(previous) = superseded.remove(&i) {
+                if let Some((previous, submitted)) = superseded.remove(&i) {
                     self.emit_result(call, &previous).await?;
+                    states[i].submitted = submitted;
                     slots[i] = Some(previous);
                 } else {
                     let ran = &plans[i].call;
@@ -2621,11 +2658,30 @@ impl Run {
                 }
             }
         }
-        Ok(Batch::Done(
-            unwrap_slots(slots),
-            stop_requests,
+        let submission = Self::submission(&slots, &states);
+        Ok(Batch::Done(FinishedBatch {
+            outputs: unwrap_slots(slots),
+            stops: stop_requests,
             backgrounded,
-        ))
+            submission,
+        }))
+    }
+
+    /// Locate the first successful result from the actual submit tool.
+    fn submission(slots: &[Option<ToolOutput>], states: &[PausedCall]) -> Option<usize> {
+        slots.iter().zip(states).position(|(output, state)| {
+            state.submitted && output.as_ref().is_some_and(|output| !output.is_error)
+        })
+    }
+
+    fn is_submission(&self, plan: &Planned, link: &CallLink, output: &ToolOutput) -> bool {
+        !output.is_error
+            && self.config.submit_tool.as_ref().is_some_and(|submit| {
+                plan.tools
+                    .get(&plan.call.name)
+                    .is_some_and(|tool| Arc::ptr_eq(tool, submit))
+            })
+            && link.lock().submission.as_ref() == Some(&output.content)
     }
 
     /// Emit the reports already queued. Only that many are taken, so a task that keeps
@@ -2873,10 +2929,17 @@ impl Run {
 
 /// How a batch ended.
 enum Batch {
-    /// One result per call, whether it ends the run, and background-start positions.
-    Done(Vec<ToolOutput>, Vec<bool>, HashSet<usize>),
+    Done(FinishedBatch),
     /// Some call waits for an answer.
     Paused(Vec<PausedCall>),
+}
+
+struct FinishedBatch {
+    outputs: Vec<ToolOutput>,
+    stops: Vec<bool>,
+    backgrounded: HashSet<usize>,
+    /// The first successful submit position.
+    submission: Option<usize>,
 }
 
 /// What happens to a planned call.
