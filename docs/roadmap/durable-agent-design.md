@@ -1,6 +1,9 @@
 # Durable agent execution: design note
 
-Status: proposed, not implemented. Tracks [#19](https://github.com/kritrim-intel/tati/issues/19).
+Status: historical design proposal. Durable agent and workflow recovery were implemented in
+[#21](https://github.com/kritrim-intel/tati/issues/21) and [#22](https://github.com/kritrim-intel/tati/issues/22).
+The baseline, future tense and proposed interfaces below describe the design at the time, not
+the current API. For current behavior and limitations, see the [workflow recovery guide](../guide/5-multi-agent/03-workflow.md#pause-and-resume-an-agent-step) and [roadmap status](status.md).
 Scope: local-first, opt-in durability for agent runs and resumable workflows. No new crates,
 no external service, backend-agnostic (Ollama, llama-server, or any `ChatModel`).
 
