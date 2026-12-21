@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.3.0
+
+- Build typed agent and workflow harnesses with shared `Runnable` outcomes and checkpoint schema identity.
+- Pause and resume workflows with typed human answers. Use the optional `orchestration` feature for resumable handoffs, bounded review, validated plans, bounded fan-out and synthesis. The offline example demonstrates restart and recovery.
+- Import and split datasets, persist datasets and named evaluation sets using JSON or optional `eval-sqlite` SQLite storage, evaluate multi-turn conversations, compare answers with pairwise judges, and run repeatable benchmark variants.
+- Configure workflow limits and collect correlated lifecycle events and usage.
+
+### Upgrade notes
+
+This pre-1.0 minor release changes public workflow types and APIs. In particular, construct
+checkpoints with `Checkpoint::new` rather than struct literals; checkpoint validation now
+includes schema identity. Existing serialized checkpoints without schema metadata remain
+readable. See the workflow and orchestration guides for the current APIs.
+
 ## 0.2.0
 
 - Recover durable agent runs and paused agent steps in resumable workflows after a process restart.
