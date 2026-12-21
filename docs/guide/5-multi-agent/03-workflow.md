@@ -68,9 +68,10 @@ schemas (`false` rejects every value). An object accepts extra properties unless
 says `additionalProperties: false`.
 
 The validator cannot enforce everything, so `build()` rejects a schema that uses `$ref`,
-`pattern`, `format`, `not`, `if`/`then`/`else`, `contains`, `minItems`, `maxItems`,
+`pattern`, `not`, `if`/`then`/`else`, `contains`, `minItems`, `maxItems`,
 `uniqueItems` and similar keywords (`WorkflowBuildError::UnsupportedSchema`) instead of
-letting bad data through. Inline references before passing the schema.
+letting bad data through. Inline references before passing the schema. Workflow schemas
+accept `format` as an annotation.
 
 ## Parallel groups
 
@@ -144,10 +145,11 @@ renames it, and syncs the directory on Unix. Filesystems must support advisory l
 outcome; reload before taking further action. A direct
 `save` uses the checkpoint's loaded revision and stale saves return `StaleRevision`; reload after
 saving before another direct save. Corrupt and unsupported records return distinct errors.
-A changed workflow name, version, input, node list or recorded structure returns `Mismatch`.
-Older checkpoints load with missing metadata defaulted; their original child structure was not
-recorded and therefore cannot be checked. Legacy records have an empty workflow version;
-resume them without `.version(...)`; start a new run id when adopting an explicit version.
+A changed workflow name, version, input, node list, recorded structure or step schema
+returns `Mismatch`. If an older checkpoint lacks structure or schema identity, the first
+resume checks the metadata it has and records the current identities. Resume older records
+with an empty workflow version using the default builder version. Start a new run ID when
+adopting an explicit version.
 Custom stores must implement atomic revision checks and
 exclusive `claim`; the default claim refuses execution. Use
 `Workflow::new_checkpoint(input)` if a caller needs to create an initial record before running.
@@ -156,8 +158,8 @@ any started step whose finish event has yet to fire.
 
 An attempt counts a persisted execution reservation. A process may stop or cancellation
 may arrive after the reservation and before the node is dispatched. The structure check
-covers node kinds and names. Bump the workflow version when schemas, branch selectors,
-or step behavior change.
+covers node kinds and names. Bump the workflow version when a branch selector or step
+behavior changes without a schema change.
 
 ## Agent steps
 
@@ -268,3 +270,6 @@ Use `AgentStep::with_recovery` to pass decisions for uncertain tool operations.
 Use a dedicated session store for the workflow's durable steps. A step's derived
 identity must fit the file store's session ID limits. The workflow resumes from the
 paused node and keeps completed earlier nodes.
+
+See [typed workflows](05-typed-workflow.md) for compile-time edge types, typed outcomes,
+and checkpoint schema identity.

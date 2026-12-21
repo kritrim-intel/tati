@@ -2,14 +2,20 @@
 
 use serde_json::Value;
 
+use crate::tool::{ValidationError, validate_args_with_formats};
+
+/// Check workflow edge data with format treated as an annotation.
+pub(super) fn validate_edge(schema: &Value, value: &Value) -> Result<(), ValidationError> {
+    validate_args_with_formats(schema, value, false)
+}
+
 /// Keywords the local validator does not enforce. A schema using one would silently let
 /// bad data through, so it is rejected instead.
-const UNENFORCED: [&str; 19] = [
+const UNENFORCED: [&str; 18] = [
     "$ref",
     "$dynamicRef",
     "pattern",
     "patternProperties",
-    "format",
     "not",
     "if",
     "then",

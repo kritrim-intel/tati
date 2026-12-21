@@ -16,12 +16,13 @@ use tokio_util::sync::CancellationToken;
 
 use crate::message::Usage;
 use crate::runtime::RunLimits;
-use crate::tool::{UsageSink, validate_args};
+use crate::tool::UsageSink;
 
 use super::checkpoint::{
-    Checkpoint, CheckpointEntry, CheckpointError, CheckpointStatus, CheckpointStore, RunId,
+    Checkpoint, CheckpointEntry, CheckpointError, CheckpointStatus, CheckpointStore, NodeSchemas,
+    RunId,
 };
-use super::schema::check_enforceable;
+use super::schema::{check_enforceable, validate_edge};
 use super::step::{
     Observer, Step, StepContext, StepError, StepStatus, WorkflowEvent, WorkflowEventKind,
 };
@@ -191,8 +192,9 @@ impl WorkflowOutcome {
 /// Optional JSON schemas a step's input and output must match. Schemas are used as written:
 /// an object accepts extra properties unless it says `additionalProperties: false`, and a
 /// boolean schema is honored (`false` rejects everything). Schemas that use keywords the
-/// validator cannot enforce (`$ref`, `pattern`, `format`, `minItems`, ...) make
+/// validator cannot enforce (`$ref`, `pattern`, `minItems`, ...) make
 /// [`WorkflowBuilder::build`] fail with [`WorkflowBuildError::UnsupportedSchema`].
+/// The `format` keyword is accepted as an annotation.
 #[derive(Debug, Clone, Default)]
 pub struct StepSchemas {
     input: Option<Value>,
@@ -257,7 +259,7 @@ impl Drop for FinishOnDrop {
 type ChildFuture<'a> = Pin<Box<dyn Future<Output = Result<Value, StepError>> + Send + 'a>>;
 
 /// Chooses the arm a branch runs from its input: the arm's name, or `None` for no arm.
-type Selector = Box<dyn Fn(&Value) -> Option<String> + Send + Sync>;
+type Selector = Box<dyn Fn(&Value) -> Result<Option<String>, StepError> + Send + Sync>;
 
 /// One node of a workflow.
 enum Node {
@@ -384,14 +386,27 @@ impl WorkflowBuilder {
     /// an unknown name, fails the branch. The arms are not schema-checked.
     #[must_use]
     pub fn branch(
-        mut self,
+        self,
         name: impl Into<String>,
         select: impl Fn(&Value) -> Option<String> + Send + Sync + 'static,
         arms: Vec<Box<dyn Step>>,
     ) -> Self {
+        self.branch_checked(
+            name,
+            move |value| Ok(select(value)),
+            arms.into_iter().map(|arm| (arm, StepSchemas::new())),
+        )
+    }
+
+    pub(super) fn branch_checked(
+        mut self,
+        name: impl Into<String>,
+        select: impl Fn(&Value) -> Result<Option<String>, StepError> + Send + Sync + 'static,
+        arms: impl IntoIterator<Item = (Box<dyn Step>, StepSchemas)>,
+    ) -> Self {
         let arms = arms
             .into_iter()
-            .map(|arm| Slot::new(arm, StepSchemas::new()))
+            .map(|(arm, schemas)| Slot::new(arm, schemas))
             .collect();
         self.nodes.push(Node::Branch {
             name: name.into(),
@@ -549,7 +564,20 @@ impl Workflow {
         );
         checkpoint.workflow_version = self.version.clone();
         checkpoint.structure = Some(self.nodes.iter().map(Node::structure).collect());
+        checkpoint.schemas = Some(self.schema_identity());
         checkpoint
+    }
+
+    fn schema_identity(&self) -> Vec<NodeSchemas> {
+        self.nodes
+            .iter()
+            .flat_map(Node::children)
+            .map(|slot| NodeSchemas {
+                name: slot.name.clone(),
+                input: slot.schemas.input.clone(),
+                output: slot.schemas.output.clone(),
+            })
+            .collect()
     }
 
     /// Like [`run`](Self::run), but saves a checkpoint to `store` after each node completes
@@ -559,7 +587,8 @@ impl Workflow {
     /// reported as `Completed` with the stored value, and the next node gets the last stored
     /// value as input. A failed or interrupted node runs again with a higher attempt. A recorded
     /// cancellation returns [`CheckpointError::Cancelled`] on resume. Workflow name, version,
-    /// input and node structure must match; otherwise [`CheckpointError::Mismatch`] is returned.
+    /// input, node structure and recorded step schemas must match. A change yields
+    /// [`CheckpointError::Mismatch`]. Legacy checkpoints may omit schema identity.
     /// Cancellation drops the in-flight node future; external effects may already have occurred.
     ///
     /// Delivery is at least once. A node that was running when the process died runs again on
@@ -594,21 +623,32 @@ impl Workflow {
         let structure: Vec<Vec<String>> = self.nodes.iter().map(Node::structure).collect();
         let mut checkpoint = match store.load(run).await? {
             Some(mut saved) => {
-                saved.verify(&self.name, &self.version, &input, &names, &structure)?;
+                let schemas = self.schema_identity();
+                saved.verify(
+                    &self.name,
+                    &self.version,
+                    &input,
+                    &names,
+                    &structure,
+                    &schemas,
+                )?;
                 if !saved.completed.is_empty() || saved.attempts.iter().any(|&count| count != 0) {
                     accounting.meter.mark_incomplete();
                 }
                 if saved.status == CheckpointStatus::Cancelled {
                     return Err(CheckpointError::Cancelled);
                 }
-                if saved.structure.is_none() {
-                    saved.structure = Some(structure.clone());
-                    saved.legacy_structure = false;
-                    if saved.status == CheckpointStatus::Ready
-                        && saved.completed.len() == saved.nodes.len()
-                    {
-                        saved.status = CheckpointStatus::Completed;
+                if saved.structure.is_none() || saved.schemas.is_none() {
+                    if saved.structure.is_none() {
+                        saved.structure = Some(structure);
+                        saved.legacy_structure = false;
+                        if saved.status == CheckpointStatus::Ready
+                            && saved.completed.len() == saved.nodes.len()
+                        {
+                            saved.status = CheckpointStatus::Completed;
+                        }
                     }
+                    saved.schemas.get_or_insert(schemas);
                     store.save(run, &saved).await?;
                     saved.revision += 1;
                 }
@@ -738,10 +778,14 @@ impl Workflow {
                     meter.mark_incomplete();
                     return StepOutcome::Failed(StepError::TimedOut);
                 }
-                let Some(arm_name) = select(&input) else {
-                    return StepOutcome::Failed(StepError::Failed(format!(
-                        "branch `{name}` chose no arm"
-                    )));
+                let arm_name = match select(&input) {
+                    Ok(Some(arm_name)) => arm_name,
+                    Ok(None) => {
+                        return StepOutcome::Failed(StepError::Failed(format!(
+                            "branch `{name}` chose no arm"
+                        )));
+                    }
+                    Err(error) => return StepOutcome::Failed(error),
                 };
                 match arms.iter().find(|arm| arm.name == arm_name) {
                     Some(arm) => to_outcome(
@@ -916,7 +960,7 @@ impl Workflow {
         ctx: &StepContext,
     ) -> Result<Value, StepError> {
         if let Some(schema) = &slot.schemas.input {
-            validate_args(schema, &input).map_err(StepError::InvalidInput)?;
+            validate_edge(schema, &input).map_err(StepError::InvalidInput)?;
         }
         ctx.emit(WorkflowEventKind::StepStarted);
         // An observer may have cancelled: do not start the step then.
@@ -925,7 +969,7 @@ impl Workflow {
         }
         let value = CatchUnwind(slot.step.run(input, ctx)).await?;
         if let Some(schema) = &slot.schemas.output {
-            validate_args(schema, &value).map_err(StepError::InvalidOutput)?;
+            validate_edge(schema, &value).map_err(StepError::InvalidOutput)?;
         }
         Ok(value)
     }

@@ -761,7 +761,8 @@ structured handoff is valid before the next step starts). `run(input, cancel)` r
 first non-completed node stops the run and earlier outcomes are kept. An observer receives
 `WorkflowEvent`s tagged with workflow and step name, including every `AgentEvent` of an agent
 step. `workflow` imports `agent`; `agent` never imports `workflow`. Nodes are steps, `parallel` groups (same input, output keyed by child name, a failing child cancels its siblings and fails the group) and `branch` nodes (a selector picks one arm); there are no cycles. `run_resumable` saves a `Checkpoint` through an injected `CheckpointStore` after each completed node, keyed by a validated `RunId`, and resumes from it: completed nodes are not rerun, and a different workflow, input or node list is refused. Delivery is at least once; a running marker and attempt are saved before each node, and `StepContext` exposes optional run identity and a stable node idempotency key. A persisted cancellation prevents implicit resume. The file store uses an exclusive OS run claim, revision-checked atomic saves, and inspection; workflow version and node structure are checked on resume. Legacy checkpoints lack node structure. Schemas are used as written (open objects stay open, `false` rejects) and
-unenforceable ones (`$ref`, `pattern`, ...) fail `build()`. Step panics become `Failed`
+unenforceable ones (`$ref`, `pattern`, ...) fail `build()`. Workflow validation accepts `format` as
+an annotation. Step panics become `Failed`
 outcomes, observer panics are ignored, cancellation also races an agent run so a hung hook
 cannot block it. Migration: the draft synchronous `Step`/`Workflow::new/then/run(&str)` is
 replaced (crate unreleased, no shim). Guide: `docs/guide/5-multi-agent/03-workflow.md`.
@@ -774,6 +775,26 @@ Resumption can skip earlier work, so checkpoint history is excluded from metered
 totals and previous progress marks the result incomplete. Timeouts fail the step and
 keep the checkpoint eligible for retry. `check_checkpoint_store` verifies claims,
 revision fencing, round trips and inspection for custom stores.
+
+### Typed workflows (#39)
+
+`tati::workflow` exposes the core `Runnable<I, O>`, `TypedOutcome<O>`, and `FailureKind`
+contracts. A `TypedWorkflow<I, O>` wraps the JSON executor and takes an injected
+`CheckpointStore` per invocation, matching the storage boundary of `Workflow::run_resumable`.
+A repeated call with the original input resumes the run. Each adjacent `TypedStep` agrees at
+compile time on the edge type. A typed branch checks the input schema before calling its
+selector and gives each arm the same typed input and output contract. The executor checks
+derived schemas as it passes JSON across an edge, and the typed entry point decodes the final
+value. Classification distinguishes data and model output errors, model failures, incomplete
+runs, and operations that require explicit recovery.
+
+Checkpoints store input and output schema identities for all steps, including branch arms.
+The identities use the schemas supplied to the engine and are compared before any dispatch.
+This field was added to the existing checkpoint format. Checkpoints written before schema
+identity resume using their existing compatibility checks and record current identities
+for future invocations. Application versions still track behavior changes that keep the same
+schema.
+Guide: `docs/guide/5-multi-agent/05-typed-workflow.md`.
 
 ### Orchestration design (planned, #13)
 

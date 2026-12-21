@@ -23,6 +23,16 @@ pub struct ValidationError {
 /// against the whole schema, `pattern` and `format` included. All problems are reported
 /// together so the model can fix them in one retry.
 pub fn validate_args(schema: &Value, args: &Value) -> Result<(), ValidationError> {
+    validate_args_with_formats(schema, args, true)
+}
+
+pub(crate) fn validate_args_with_formats(
+    schema: &Value,
+    args: &Value,
+    validate_formats: bool,
+) -> Result<(), ValidationError> {
+    #[cfg(not(feature = "jsonschema"))]
+    let _ = validate_formats;
     let mut problems = Vec::new();
     check(schema, args, "", &mut problems);
     // The full validator decides: the checks above ignore keywords such as `pattern`, so
@@ -30,7 +40,7 @@ pub fn validate_args(schema: &Value, args: &Value) -> Result<(), ValidationError
     #[cfg(feature = "jsonschema")]
     {
         let mut whole = Vec::new();
-        full::check(schema, args, &mut whole);
+        full::check(schema, args, validate_formats, &mut whole);
         if whole.is_empty() {
             problems.clear();
         } else if problems.is_empty() {
@@ -56,14 +66,23 @@ pub(super) mod full {
 
     /// The validator for `schema`, or why it is not a schema that can be checked.
     pub(crate) fn compile(schema: &Value) -> Result<Validator, String> {
+        compile_with_formats(schema, true)
+    }
+
+    fn compile_with_formats(schema: &Value, validate_formats: bool) -> Result<Validator, String> {
         jsonschema::options()
-            .should_validate_formats(true)
+            .should_validate_formats(validate_formats)
             .build(schema)
             .map_err(|error| error.masked().to_string())
     }
 
-    pub(super) fn check(schema: &Value, value: &Value, out: &mut Vec<String>) {
-        let validator = match compile(schema) {
+    pub(super) fn check(
+        schema: &Value,
+        value: &Value,
+        validate_formats: bool,
+        out: &mut Vec<String>,
+    ) {
+        let validator = match compile_with_formats(schema, validate_formats) {
             Ok(validator) => validator,
             Err(error) => return out.push(format!("the schema cannot be checked: {error}")),
         };

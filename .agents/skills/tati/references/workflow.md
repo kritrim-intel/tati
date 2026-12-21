@@ -1,4 +1,4 @@
-# Workflow: Step, Workflow, AgentStep
+# Workflow: Step, Workflow, TypedWorkflow, AgentStep
 
 Read this to chain functions and agents into a repeatable task: steps in order, parallel groups,
 branches, and runs that resume from checkpoints.
@@ -6,6 +6,7 @@ branches, and runs that resume from checkpoints.
 ## Contents
 
 - Build and run
+- Typed workflows
 - Steps
 - Parallel groups and branches
 - Validated handoffs
@@ -31,13 +32,28 @@ let outcome = wf.run(json!("input"), CancellationToken::new()).await;   // no Re
 
 All of it is in `tati::workflow`. Nodes run once each, top to bottom: no loops or graphs.
 
+## Typed workflows
+
+- Implement `TypedStep` with associated input and output types that support Serde and
+  `JsonSchema`. Build with `TypedWorkflow::builder(name).version(version).then(step)`.
+  Each `then` connects the previous output to the next input at compile time. Typed branch
+  arms share input and output types. The selector takes `&Input` and returns an arm name.
+- Call `run(&RunId, &dyn CheckpointStore, &input, token)` directly or through
+  `Runnable<Input, Output>`. Use the same call to resume with the original input.
+- Match `TypedOutcome::Completed(output)`, `Paused(interrupts)`, `Cancelled`, or
+  `Failed { step, kind, error }`. Business rejections belong in the completed output enum.
+  Use `FailureKind` to distinguish invalid model output from schema and typed data conversion
+  failures. Checkpoint failures are returned separately as `Err(CheckpointError)`.
+- Reach the lower-level JSON workflow through `as_workflow()`. See
+  `examples/typed_workflow.rs` for a typed policy and a resumed result.
+
 ## Steps
 
 - `Step` (object-safe, async): `name()` and `run(Value, &StepContext) -> Result<Value, StepError>`.
 - `function_step(name, |Value, StepContext| async { .. })` makes one from a closure.
 - `StepContext`: `workflow()`, `step()`, `cancel()`, and optional durable `run_id()`, `attempt()`, `idempotency_key()`.
 - `StepError`: `Failed(String)`, `Cancelled`, `InvalidInput`, `InvalidOutput`, `Model`,
-  `Incomplete`, `Hook`, `Output`, `Panicked`.
+  `Decode`, `Encode`, `Incomplete`, `Hook`, `Output`, `Panicked`.
 
 ## Parallel groups and branches
 
@@ -53,7 +69,8 @@ All of it is in `tati::workflow`. Nodes run once each, top to bottom: no loops o
 `StepSchemas::new().input(schema).output(schema)` with `step_checked`. Input is checked before
 the step runs, output before the next step starts. Same validator as tool arguments, schema used as
 written (objects stay open unless `additionalProperties: false`; `false` rejects). `$ref`, `pattern`,
-`format`, `minItems`... fail `build()` with `UnsupportedSchema`.
+`minItems`... fail `build()` with `UnsupportedSchema`. Workflow schemas accept `format` as an
+annotation.
 
 ## Resumable runs
 
@@ -61,7 +78,9 @@ written (objects stay open unless `additionalProperties: false`; `false` rejects
 each node and saves each completion. Completed nodes do not rerun. An interrupted or failed
 node retries with a higher `ctx.attempt()` and stable `ctx.idempotency_key()` (`{run}/{node}`):
 side effects are at least once and need external deduplication. Parallel children append their own name to their node key; branch arms share the node key. Set `WorkflowBuilder::version` and change it when behavior changes; changed version,
-input or node structure is refused. Legacy records lack child structure and cannot verify it.
+input, node structure or a recorded step schema is refused. Legacy records can lack structure
+and schema identity. They skip the corresponding checks on first resume and record the current
+identities for later invocations.
 `store.inspect(&run)` reports status, next node and attempts. Cancellation is persisted when
 observed, and a cancelled run cannot resume implicitly; start a new run id. An OS lock excludes
 concurrent file-store runners (`Busy`); saves use atomic revision checks (`StaleRevision`).

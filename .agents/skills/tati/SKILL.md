@@ -87,7 +87,7 @@ the internals guides, and `AGENTS.md` holds the repository rules.
 | [embeddings](references/embeddings.md) | Turn text into vectors: `EmbeddingModel`, `OpenAiCompatEmbedder` |
 | [agent-as-tool](references/agent-as-tool.md) | Expose an agent as a tool of another agent (`Agent::as_tool`) |
 | [delegation](references/delegation.md) | One `delegate` tool over a roster of specialist agents, with a budget |
-| [workflow](references/workflow.md) | Run fixed steps with validated JSON handoffs, parallel groups, branches and resumable checkpoints with attempts and claims; time limits, measured usage and store conformance |
+| [workflow](references/workflow.md) | Run typed or JSON workflows with validated edges, branches, checkpoint schema identity, time limits, measured usage and store conformance |
 | [handoff](references/handoff.md) | Bounded agent handoffs, history transfer, and final responders (feature `orchestration`) |
 | [direct-calls](references/direct-calls.md) | Run a tool from your code with the same checks (`Agent::call_tool`) |
 | [deferred-loading](references/deferred-loading.md) | Many tools: list names first, load schemas on demand |

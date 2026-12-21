@@ -150,6 +150,18 @@ pub struct CheckpointInspection {
     pub attempts: Vec<u64>,
 }
 
+/// Schema identity of one step, including an arm or a parallel child.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct NodeSchemas {
+    /// The step's unique name within the workflow.
+    pub name: String,
+    /// The input schema, when the workflow declares one.
+    pub input: Option<Value>,
+    /// The output schema, when the workflow declares one.
+    pub output: Option<Value>,
+}
+
 /// The state of one run: the workflow it belongs to, its input and the nodes completed so far,
 /// in order. Written by a [`CheckpointStore`] after each node.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -177,6 +189,10 @@ pub struct Checkpoint {
     /// Encoded node kinds and child names; absent on legacy checkpoints.
     #[serde(default)]
     pub structure: Option<Vec<Vec<String>>>,
+    /// The input and output schema of each named step and group child, in workflow order.
+    /// Older checkpoints may lack this identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schemas: Option<Vec<NodeSchemas>>,
     /// Whether this record predates structure metadata.
     #[serde(default = "legacy_structure")]
     pub legacy_structure: bool,
@@ -199,6 +215,7 @@ impl Checkpoint {
             status: CheckpointStatus::Ready,
             attempts: vec![0; nodes.len()],
             structure: None,
+            schemas: None,
             legacy_structure: false,
             completed: Vec::new(),
         }
@@ -300,6 +317,7 @@ impl Checkpoint {
         input: &Value,
         nodes: &[&str],
         structure: &[Vec<String>],
+        schemas: &[NodeSchemas],
     ) -> Result<(), CheckpointError> {
         self.validate()?;
         if self.structure.is_none() && !self.legacy_structure {
@@ -336,6 +354,18 @@ impl Checkpoint {
             .is_some_and(|saved| saved != structure)
         {
             return Err(CheckpointError::Mismatch("node structure changed".into()));
+        }
+        if let Some(saved) = &self.schemas {
+            for index in 0..saved.len().max(schemas.len()) {
+                let current = schemas.get(index);
+                let stored = saved.get(index);
+                if current != stored {
+                    let name = current.or(stored).map_or("(unknown)", |entry| &entry.name);
+                    return Err(CheckpointError::Mismatch(format!(
+                        "step schema changed: {name}"
+                    )));
+                }
+            }
         }
         if self.completed.len() > self.nodes.len() {
             return Err(CheckpointError::Corrupt(format!(

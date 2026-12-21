@@ -11,11 +11,13 @@ mod conformance;
 mod run;
 mod schema;
 mod step;
+mod typed;
 
 pub use agent_step::AgentStep;
 pub use checkpoint::{
     CHECKPOINT_VERSION, Checkpoint, CheckpointClaim, CheckpointEntry, CheckpointError,
-    CheckpointInspection, CheckpointStatus, CheckpointStore, FileCheckpointStore, RunId,
+    CheckpointInspection, CheckpointStatus, CheckpointStore, FileCheckpointStore, NodeSchemas,
+    RunId,
 };
 pub use conformance::{CheckpointConformanceError, check_checkpoint_store};
 pub use run::{
@@ -25,4 +27,8 @@ pub use run::{
 pub use step::{
     FnStep, Step, StepContext, StepError, StepStatus, WorkflowEvent, WorkflowEventKind,
     function_step,
+};
+
+pub use typed::{
+    FailureKind, Runnable, TypedOutcome, TypedStep, TypedWorkflow, TypedWorkflowBuilder,
 };

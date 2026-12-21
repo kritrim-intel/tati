@@ -166,6 +166,12 @@ pub enum StepError {
     /// The step's output does not match its output schema.
     #[error("output does not match the schema: {0}")]
     InvalidOutput(ValidationError),
+    /// JSON data does not decode as the typed step input or final workflow output.
+    #[error("workflow data could not be decoded: {0}")]
+    Decode(String),
+    /// A typed workflow input or step output could not be serialized as JSON.
+    #[error("workflow data could not be encoded: {0}")]
+    Encode(String),
     /// The agent's model call failed.
     #[error("model call failed: {0}")]
     Model(ModelError),
