@@ -254,6 +254,14 @@ impl<I, O> TypedWorkflowBuilder<I, O> {
 }
 
 impl<I, O> TypedWorkflow<I, O> {
+    #[cfg(feature = "orchestration")]
+    pub(crate) fn from_workflow(inner: Workflow) -> Self {
+        Self {
+            inner,
+            types: PhantomData,
+        }
+    }
+
     /// Borrow the underlying JSON workflow for use with existing workflow APIs.
     pub fn as_workflow(&self) -> &Workflow {
         &self.inner

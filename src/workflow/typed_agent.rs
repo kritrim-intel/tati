@@ -86,7 +86,9 @@ where
     }
 }
 
-fn decode_submission<M: DeserializeOwned>(response: &AgentResponse) -> Result<M, StepError> {
+pub(crate) fn decode_submission<M: DeserializeOwned>(
+    response: &AgentResponse,
+) -> Result<M, StepError> {
     if let Some(ModelError::InvalidToolCall { message, reply }) = &response.error {
         return Err(StepError::Model(ModelError::InvalidOutput {
             message: message.clone(),

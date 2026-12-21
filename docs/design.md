@@ -835,6 +835,12 @@ behavior. Legacy checkpoints must continue to load.
   The optional `orchestration` feature implements these as ordinary workflow nodes. The
   registry and transfer policies are versioned by the caller through the workflow version.
   Recovery checkpoints completed hops; tools within an interrupted hop are at-least-once.
+  [Typed teams (#41)](https://github.com/kritrim-intel/tati/issues/41) use
+  `HandoffTeam::build_typed::<O>` to install a shared submission tool in each
+  specialist's scoped tools. The typed `LastAgent` responder reads the submitted
+  JSON from the terminal hop. The result is a `TypedWorkflow<String, O>`, and
+  its final node schema participates in checkpoint compatibility. Typed agents
+  and teams share terminal submission validation and failure mapping.
 - **Review ([#35](https://github.com/kritrim-intel/tati/issues/35)).** The optional
   `Review` combinator appends generator and reviewer nodes to an ordinary workflow. Each
   saved node makes the candidate or verdict reusable on restart. Reviewers can accept,

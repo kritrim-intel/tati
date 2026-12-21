@@ -1,18 +1,20 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use async_trait::async_trait;
-use serde::{Deserialize, Serialize};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use thiserror::Error;
 
 use super::HistoryTransfer;
-use crate::agent::{Agent, AgentEvent};
+use crate::agent::{Agent, AgentBuildError, AgentEvent, submission_tool};
 use crate::message::Message;
 use crate::model::{ChatModel, ChatRequest, FinishReason};
 use crate::runtime::Context;
-use crate::tool::{Tool, ToolContext, ToolError, ToolOutput};
+use crate::tool::{Tool, ToolContext, ToolError, ToolOutput, ToolSet, ToolSetError};
 use crate::workflow::{
-    Step, StepContext, StepError, Workflow, WorkflowBuildError, WorkflowBuilder,
+    Step, StepContext, StepError, StepSchemas, TypedWorkflow, Workflow, WorkflowBuildError,
+    WorkflowBuilder, decode_submission,
 };
 
 use crate::agent::transfer::HANDOFF_TOOL as TRANSFER;
@@ -20,7 +22,7 @@ use crate::agent::transfer::HANDOFF_TOOL as TRANSFER;
 /// How to obtain the final answer after routing finishes.
 #[derive(Clone, Default)]
 pub enum FinalResponder {
-    /// Return the last specialist's text unchanged.
+    /// Return the last specialist's text or, for a typed team, its submission.
     #[default]
     LastAgent,
     /// Return the most recent text produced by this registered agent unchanged.
@@ -47,6 +49,23 @@ pub enum HandoffError {
     /// The selected agent never produced text in this run.
     #[error("no answer from `{0}` to forward")]
     MissingAnswer(String),
+    /// Typed teams require the last specialist to respond.
+    #[error("typed handoffs require FinalResponder::LastAgent")]
+    TypedResponder,
+    /// A specialist already has a standalone submit tool configured.
+    #[error("specialist `{0}` already has a submit tool")]
+    ExistingSubmission(String),
+    /// The shared submission tool cannot be built.
+    #[error(transparent)]
+    Submission(#[from] AgentBuildError),
+    /// A specialist's tool set cannot accept the team tools.
+    #[error("cannot register handoff tools for `{agent}`: {source}")]
+    TeamTools {
+        /// The registry key of the specialist.
+        agent: String,
+        /// The tool set rejected the registration.
+        source: ToolSetError,
+    },
     /// The workflow rejected the resulting graph.
     #[error(transparent)]
     Workflow(#[from] WorkflowBuildError),
@@ -62,6 +81,7 @@ pub struct HandoffTeam {
     max_handoffs: usize,
     transfer: HistoryTransfer,
     responder: FinalResponder,
+    submit: Option<Arc<dyn Tool>>,
 }
 
 impl HandoffTeam {
@@ -77,6 +97,7 @@ impl HandoffTeam {
             max_handoffs,
             transfer: HistoryTransfer::default(),
             responder: FinalResponder::default(),
+            submit: None,
         }
     }
 
@@ -95,20 +116,75 @@ impl HandoffTeam {
     }
 
     /// Append the handoff nodes to a workflow builder and validate the graph.
-    pub fn build(self, mut builder: WorkflowBuilder) -> Result<Workflow, HandoffError> {
+    pub fn build(self, builder: WorkflowBuilder) -> Result<Workflow, HandoffError> {
         self.resolve(&self.entry)?;
         if let FinalResponder::Forward { from } = &self.responder {
             self.resolve(from)?;
         }
         let team = Arc::new(self);
-        for index in 0..=team.max_handoffs {
+        let builder = team.append_hops(builder);
+        Ok(builder.step(Respond(team)).build()?)
+    }
+
+    /// Build a checkpointable runner that returns the last specialist's submitted value.
+    ///
+    /// The team installs one shared submit tool on every specialist for each hop.
+    /// Use agents without a standalone submit tool and choose a tool name that is
+    /// free on every specialist. Only [`FinalResponder::LastAgent`] supports typed output.
+    /// The derived output schema is part of checkpoint compatibility. Change the
+    /// workflow version when the registry, submit name, or transfer policy changes.
+    pub fn build_typed<O: JsonSchema + DeserializeOwned + Serialize + 'static>(
+        mut self,
+        builder: WorkflowBuilder,
+        submit_name: &str,
+    ) -> Result<TypedWorkflow<String, O>, HandoffError> {
+        self.resolve(&self.entry)?;
+        if !matches!(self.responder, FinalResponder::LastAgent) {
+            return Err(HandoffError::TypedResponder);
+        }
+        let submit = submission_tool::<O>(submit_name)?;
+        let schemas = StepSchemas::new().output(submit.parameters());
+        self.submit = Some(submit);
+        for (name, agent) in &self.agents {
+            if agent.has_submission() {
+                return Err(HandoffError::ExistingSubmission(name.clone()));
+            }
+            for terminal in [TRANSFER, submit_name] {
+                if agent.backgrounds_tool(terminal) {
+                    return Err(AgentBuildError::BackgroundStopTool(terminal.to_owned()).into());
+                }
+            }
+            let mut tools = (*agent.tools().snapshot()).clone();
+            self.register_tools(&mut tools)
+                .map_err(|source| HandoffError::TeamTools {
+                    agent: name.clone(),
+                    source,
+                })?;
+        }
+        let workflow = Arc::new(self)
+            .append_hops(builder)
+            .step_checked(RespondTyped, schemas)
+            .build()?;
+        Ok(TypedWorkflow::from_workflow(workflow))
+    }
+
+    fn register_tools(&self, tools: &mut ToolSet) -> Result<(), ToolSetError> {
+        tools.add(TransferTool(self.agents.keys().cloned().collect()))?;
+        if let Some(submit) = &self.submit {
+            tools.add_shared(submit.clone())?;
+        }
+        Ok(())
+    }
+
+    fn append_hops(self: &Arc<Self>, mut builder: WorkflowBuilder) -> WorkflowBuilder {
+        for index in 0..=self.max_handoffs {
             builder = builder.step(Hop {
                 name: format!("handoff-{index}"),
-                team: team.clone(),
+                team: self.clone(),
                 index,
             });
         }
-        Ok(builder.step(Respond(team)).build()?)
+        builder
     }
 
     fn resolve(&self, target: &str) -> Result<&Agent, HandoffError> {
@@ -170,6 +246,8 @@ struct HandoffState {
     history: Vec<Message>,
     answers: BTreeMap<String, String>,
     last: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    submitted: Option<Value>,
 }
 
 struct Hop {
@@ -196,6 +274,7 @@ impl Step for Hop {
                 history: Vec::new(),
                 answers: BTreeMap::new(),
                 last: String::new(),
+                submitted: None,
             }
         } else {
             decode(input)?
@@ -205,18 +284,20 @@ impl Step for Hop {
         };
         let agent = self.team.resolve(&next.target).map_err(failed)?;
         let mut tools = (*agent.tools().snapshot()).clone();
+        let mut private = vec![TRANSFER];
+        if let Some(submit) = &self.team.submit {
+            private.push(submit.name());
+        }
         // Recheck stored history against the active tool set after a restart or live update.
         let history = if self.team.transfer == HistoryTransfer::Keep {
-            HistoryTransfer::Keep.transfer(&state.history, &tools, &[TRANSFER], |event| {
+            HistoryTransfer::Keep.transfer(&state.history, &tools, &private, |event| {
                 ctx.emit(crate::workflow::WorkflowEventKind::HistoryTransfer(event));
             })
         } else {
             std::mem::take(&mut state.history)
         };
-        tools
-            .add(TransferTool(self.team.agents.keys().cloned().collect()))
-            .map_err(failed)?;
-        let agent = agent.scoped_tools(tools, TRANSFER);
+        self.team.register_tools(&mut tools).map_err(failed)?;
+        let agent = agent.scoped_tools(tools, TRANSFER, self.team.submit.clone());
         let mut stream = agent.run_stream_metered(
             next.reason,
             Context::with_messages(history),
@@ -236,6 +317,15 @@ impl Step for Hop {
                 None => return Err(failed("specialist ended without a response")),
             }
         };
+        if self.team.submit.is_some()
+            && !matches!(&response.message, Some(Message::Tool { tool_name, is_error: false, .. })
+                if tool_name == TRANSFER && response.finish_reason == FinishReason::EndTurn)
+        {
+            state.submitted = Some(decode_submission(&response)?);
+            state.last = next.target;
+            state.history.clear();
+            return encode(state);
+        }
         match response.finish_reason {
             FinishReason::EndTurn => {}
             FinishReason::Cancelled => return Err(StepError::Cancelled),
@@ -285,7 +375,7 @@ impl Step for Hop {
                     .context
                     .transfer_messages(response.context.messages.len()),
                 &recipient.tools().snapshot(),
-                &[TRANSFER],
+                &private,
                 |event| ctx.emit(crate::workflow::WorkflowEventKind::HistoryTransfer(event)),
             );
         }
@@ -295,6 +385,23 @@ impl Step for Hop {
         state.last = next.target;
         state.next = transfer;
         encode(state)
+    }
+}
+
+struct RespondTyped;
+
+#[async_trait]
+impl Step for RespondTyped {
+    fn name(&self) -> &str {
+        "handoff-submission"
+    }
+
+    async fn run(&self, input: Value, _: &StepContext) -> Result<Value, StepError> {
+        decode::<HandoffState>(input)?
+            .submitted
+            .ok_or(StepError::Output(
+                crate::output::OutputError::MissingSubmission,
+            ))
     }
 }
 

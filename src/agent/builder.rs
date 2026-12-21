@@ -277,19 +277,13 @@ impl AgentBuilder {
                 .get_or_insert(AgentBuildError::MultipleSubmitTools);
             return self;
         }
-        let tool = FunctionTool::new(name, "Submit the final result.", |value: T, ctx| {
-            let result = serde_json::to_string(&value).map(|content| {
-                ctx.call_link().lock().submission = Some(content.clone());
-                ToolOutput::new(content)
-            });
-            std::future::ready(result.map_err(Into::into))
-        });
-        if !is_object_schema(&tool.parameters()) {
-            self.submit_error
-                .get_or_insert_with(|| AgentBuildError::NonObjectSubmit(name.to_owned()));
-            return self;
-        }
-        let tool: Arc<dyn Tool> = Arc::new(tool.with_object_parameters());
+        let tool = match submission_tool::<T>(name) {
+            Ok(tool) => tool,
+            Err(error) => {
+                self.submit_error.get_or_insert(error);
+                return self;
+            }
+        };
         self.submit_tool = Some(tool.clone());
         self.tool_shared(tool)
     }
@@ -578,6 +572,22 @@ impl AgentBuilder {
             }),
         })
     }
+}
+
+pub(crate) fn submission_tool<T: JsonSchema + DeserializeOwned + Serialize + 'static>(
+    name: &str,
+) -> Result<Arc<dyn Tool>, AgentBuildError> {
+    let tool = FunctionTool::new(name, "Submit the final result.", |value: T, ctx| {
+        let result = serde_json::to_string(&value).map(|content| {
+            ctx.call_link().lock().submission = Some(content.clone());
+            ToolOutput::new(content)
+        });
+        std::future::ready(result.map_err(Into::into))
+    });
+    if !is_object_schema(&tool.parameters()) {
+        return Err(AgentBuildError::NonObjectSubmit(name.to_owned()));
+    }
+    Ok(Arc::new(tool.with_object_parameters()))
 }
 
 /// An object can be described directly, or through schema combinators (e.g. tagged enums).

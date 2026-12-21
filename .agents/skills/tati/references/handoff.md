@@ -16,3 +16,15 @@ Explicitly opt existing delegation in with `AgentTool::history_transfer` or
 `Synthesize` makes one tool-free model request. For restart recovery between hops
 use `run_resumable`. Treat tools in interrupted hops as at-least-once and bump the
 workflow version when registry bindings or orchestration policies change.
+
+## Typed teams
+
+Use `HandoffTeam::build_typed::<Decision>(builder, "submit_decision")` for a
+`Runnable<String, Decision>` with the `LastAgent` responder. Derive
+`JsonSchema`, `Serialize` and `Deserialize` for an object-shaped decision.
+Register specialists without standalone submit tools and reserve the shared
+submit name across their tool sets. Tell specialists to submit on completion.
+A successful submission ends the team even when a transfer appears in its
+batch. Handle its outcome using the typed workflow API in [workflow](workflow.md).
+Resume with the same run ID, store and task. The output schema participates in
+checkpoint compatibility. Bump the workflow version for submit name changes.

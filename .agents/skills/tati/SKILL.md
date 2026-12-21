@@ -89,7 +89,7 @@ the internals guides, and `AGENTS.md` holds the repository rules.
 | [delegation](references/delegation.md) | One `delegate` tool over a roster of specialist agents, with a budget |
 | [workflow](references/workflow.md) | Run typed agents or workflows, resume with checkpoint stores, and use validated edges and branches |
 | [review](references/review.md) | Pause a workflow step for typed answers or bound deterministic generation and review |
-| [handoff](references/handoff.md) | Bounded agent handoffs, history transfer, and final responders (feature `orchestration`) |
+| [handoff](references/handoff.md) | Bounded agent handoffs, history transfer, and text or typed results (feature `orchestration`) |
 | [direct-calls](references/direct-calls.md) | Run a tool from your code with the same checks (`Agent::call_tool`) |
 | [deferred-loading](references/deferred-loading.md) | Many tools: list names first, load schemas on demand |
 | [sandbox](references/sandbox.md) | Run programs and keep files for shell and file tools (feature `tools`) |

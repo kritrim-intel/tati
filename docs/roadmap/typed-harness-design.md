@@ -1,13 +1,16 @@
 # Typed harness layer: design and implementation guide
 
-Status: implementation in progress. The [typed workflow](../guide/5-multi-agent/05-typed-workflow.md),
-[typed agent](../guide/5-multi-agent/06-typed-agent.md) and
-[human review](../guide/5-multi-agent/07-human-review.md) guides describe the implemented APIs.
-The original design and sketches below track the remaining slices.
-Parent: [#13](https://github.com/kritrim-intel/tati/issues/13).
-Related: [#34](https://github.com/kritrim-intel/tati/issues/34) (handoffs),
-[#35](https://github.com/kritrim-intel/tati/issues/35) (review and human verdicts),
-[#36](https://github.com/kritrim-intel/tati/issues/36) (typed plans).
+The typed harness slices are implemented. The guides cover
+[typed workflows](../guide/5-multi-agent/05-typed-workflow.md),
+[typed agents](../guide/5-multi-agent/06-typed-agent.md),
+[human review](../guide/5-multi-agent/07-human-review.md), and
+[typed handoff teams](../guide/5-multi-agent/04-handoff.md#return-a-rust-value).
+Handoff teams and bounded deterministic review use the optional `orchestration`
+feature. The sections below retain the original design context and implementation sketches.
+
+Parent [#13](https://github.com/kritrim-intel/tati/issues/13) also tracks
+[typed plans #36](https://github.com/kritrim-intel/tati/issues/36) and
+[resumable fan-out #37](https://github.com/kritrim-intel/tati/issues/37).
 Long-form research with the framework comparison:
 [design study](https://claude.ai/artifact/AdWMpfJtBfx7JLXb6wsAPX) (owner access).
 
@@ -174,8 +177,13 @@ pub struct Answers(/* id -> Value */);
 
 ```rust
 // Slice 3, src/orchestration/handoff.rs (feature `orchestration`)
-pub struct HandoffTeam<O = String> { /* every member gets the same submit tool when O != String */ }
-// impl Runnable<String, O> for a built typed team.
+impl HandoffTeam {
+    pub fn build_typed<O: JsonSchema + DeserializeOwned + Serialize + 'static>(
+        self,
+        builder: WorkflowBuilder,
+        submit_name: &str,
+    ) -> Result<TypedWorkflow<String, O>, HandoffError>;
+}
 ```
 
 ## Semantics
@@ -305,8 +313,8 @@ verdict. The support example takes a proposal through human review and a decisio
 
 ### Slice 3: typed handoff team (#34 follow-up)
 
-`HandoffTeam<O>` with a shared submit tool for every member; `LastAgent` returns the submitted
-JSON. Test: one table of requests gives equal `SupportDecision` values from agent, team and
+`HandoffTeam::build_typed::<O>` installs a shared submit tool for every member.
+`LastAgent` returns the submitted JSON through `Runnable<String, O>`. Test: one table of requests gives equal `SupportDecision` values from agent, team and
 workflow.
 
 ### Separate tickets (not in these slices)

@@ -19,6 +19,8 @@ use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
 pub use as_tool::{AgentTool, DEFAULT_MAX_RESULT_CHARS};
+#[cfg(feature = "orchestration")]
+pub(crate) use builder::submission_tool;
 pub use builder::{AgentBuildError, AgentBuilder};
 pub use delegate::{DelegateBudget, DelegateBuildError, DelegateTool, DelegateToolBuilder};
 pub use history::{HistoryInheritance, HistorySelector};
@@ -227,14 +229,31 @@ impl Agent {
     }
 
     #[cfg(feature = "orchestration")]
+    pub(crate) fn has_submission(&self) -> bool {
+        self.config.submit_tool.is_some()
+    }
+
+    #[cfg(feature = "orchestration")]
+    pub(crate) fn backgrounds_tool(&self, name: &str) -> bool {
+        self.config
+            .background
+            .as_ref()
+            .is_some_and(|policy| policy.contains(name))
+    }
+
+    #[cfg(feature = "orchestration")]
     pub(crate) fn scoped_tools(
         &self,
         tools: crate::tool::ToolSet,
         preferred_stop_tool: &str,
+        submission: Option<Arc<dyn crate::tool::Tool>>,
     ) -> Self {
         let mut config = (*self.config).clone();
         config.tools = LiveTools::new(tools);
         config.preferred_stop_tool = Some(preferred_stop_tool.to_owned());
+        if let Some(submission) = submission {
+            config.submit_tool = Some(submission);
+        }
         Self {
             name: self.name.clone(),
             config: Arc::new(config),

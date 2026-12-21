@@ -37,4 +37,6 @@ pub use typed::{
 
 mod typed_agent;
 
+#[cfg(feature = "orchestration")]
+pub(crate) use typed_agent::decode_submission;
 pub use typed_agent::{TypedAgent, TypedAgentStep};
