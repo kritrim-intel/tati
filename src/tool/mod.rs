@@ -46,8 +46,8 @@ pub use source::{LiveTools, ToolSource};
 pub use state::ToolState;
 pub(crate) use tree::{Claim, Limits, Refusal, Reservation, TreeLink};
 pub(crate) use usage::UsageSink;
-pub(crate) use validate::validate_args_with_formats;
 pub use validate::{ValidationError, validate_args};
+pub(crate) use validate::{validate_answer, validate_args_with_formats};
 
 use crate::message::{ContentBlock, Usage};
 use crate::model::ToolSpec;

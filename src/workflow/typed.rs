@@ -17,8 +17,9 @@ use crate::tool::schema_for;
 
 use super::schema::validate_edge;
 use super::{
-    CheckpointError, CheckpointStore, RunId, Step, StepContext, StepError, StepOutcome,
-    StepSchemas, Workflow, WorkflowBuildError, WorkflowBuilder, WorkflowEvent, WorkflowOutcome,
+    Answers, CheckpointError, CheckpointStore, Request, RunId, Step, StepContext, StepError,
+    StepOutcome, StepSchemas, Workflow, WorkflowBuildError, WorkflowBuilder, WorkflowEvent,
+    WorkflowOutcome,
 };
 
 /// Run a typed operation using the caller's checkpoint store.
@@ -32,6 +33,16 @@ pub trait Runnable<I, O>: Send + Sync {
         input: &I,
         cancel: CancellationToken,
     ) -> Result<TypedOutcome<O>, CheckpointError>;
+
+    /// Submit typed workflow answers and resume using the original input.
+    async fn resume(
+        &self,
+        run: &RunId,
+        store: &dyn CheckpointStore,
+        input: &I,
+        answers: Answers,
+        cancel: CancellationToken,
+    ) -> Result<TypedOutcome<O>, CheckpointError>;
 }
 
 /// How a typed run ended.
@@ -40,7 +51,9 @@ pub trait Runnable<I, O>: Send + Sync {
 pub enum TypedOutcome<O> {
     /// The run completed with a domain value.
     Completed(O),
-    /// A step is waiting for answers.
+    /// A workflow step is waiting for typed answers.
+    AwaitingAnswers(Vec<Request>),
+    /// An agent step is waiting for tool or hook answers.
     Paused(Vec<Interrupt>),
     /// A node failed.
     Failed {
@@ -264,11 +277,23 @@ where
             Ok(input) => input,
             Err(error) => return Ok(failure(self.inner.name().to_owned(), error)),
         };
-        match self.inner.run_resumable(run, store, input, cancel).await {
-            Ok(outcome) => Ok(typed_outcome(outcome)),
-            Err(CheckpointError::Cancelled) => Ok(TypedOutcome::Cancelled),
-            Err(error) => Err(error),
-        }
+        typed_result(self.inner.run_resumable(run, store, input, cancel).await)
+    }
+
+    /// Validate answers against the saved workflow requests and continue the step.
+    pub async fn resume(
+        &self,
+        run: &RunId,
+        store: &dyn CheckpointStore,
+        input: &I,
+        answers: Answers,
+        cancel: CancellationToken,
+    ) -> Result<TypedOutcome<O>, CheckpointError> {
+        let input = match encode(input) {
+            Ok(input) => input,
+            Err(error) => return Ok(failure(self.inner.name().to_owned(), error)),
+        };
+        typed_result(self.inner.resume(run, store, input, answers, cancel).await)
     }
 }
 
@@ -286,6 +311,27 @@ where
         cancel: CancellationToken,
     ) -> Result<TypedOutcome<O>, CheckpointError> {
         self.run(run, store, input, cancel).await
+    }
+
+    async fn resume(
+        &self,
+        run: &RunId,
+        store: &dyn CheckpointStore,
+        input: &I,
+        answers: Answers,
+        cancel: CancellationToken,
+    ) -> Result<TypedOutcome<O>, CheckpointError> {
+        self.resume(run, store, input, answers, cancel).await
+    }
+}
+
+fn typed_result<O: DeserializeOwned>(
+    result: Result<WorkflowOutcome, CheckpointError>,
+) -> Result<TypedOutcome<O>, CheckpointError> {
+    match result {
+        Ok(outcome) => Ok(typed_outcome(outcome)),
+        Err(CheckpointError::Cancelled) => Ok(TypedOutcome::Cancelled),
+        Err(error) => Err(error),
     }
 }
 
@@ -309,6 +355,9 @@ fn typed_outcome<O: DeserializeOwned>(outcome: WorkflowOutcome) -> TypedOutcome<
             }
             StepOutcome::Failed(error) => return failure(record.name, error),
             StepOutcome::Paused(requests) => return TypedOutcome::Paused(requests),
+            StepOutcome::AwaitingAnswers(requests) => {
+                return TypedOutcome::AwaitingAnswers(requests);
+            }
             StepOutcome::Cancelled => return TypedOutcome::Cancelled,
             StepOutcome::Completed(_) | StepOutcome::NotRun => {}
         }

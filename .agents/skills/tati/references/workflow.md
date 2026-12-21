@@ -40,8 +40,10 @@ All of it is in `tati::workflow`. Nodes run once each, top to bottom: no loops o
   Each `then` connects the previous output to the next input at compile time. Typed branch
   arms share input and output types. The selector takes `&Input` and returns an arm name.
 - Call `run(&RunId, &dyn CheckpointStore, &input, token)` directly or through
-  `Runnable<Input, Output>`. Use the same call to resume with the original input.
-- Match `TypedOutcome::Completed(output)`, `Paused(interrupts)`, `Cancelled`, or
+  `Runnable<Input, Output>`. Use the same call to retry with the original input. For
+  `AwaitingAnswers`, submit answers with `resume`. See [review](review.md).
+- Match `TypedOutcome::Completed(output)`, `Paused(interrupts)`, `AwaitingAnswers(requests)`,
+  `Cancelled`, or
   `Failed { step, kind, error }`. Business rejections belong in the completed output enum.
   Use `FailureKind` to distinguish invalid model output from schema and typed data conversion
   failures. Checkpoint failures are returned separately as `Err(CheckpointError)`.

@@ -15,8 +15,8 @@ use crate::output::{OutputConstraint, OutputError};
 
 use super::agent_step::ensure_finished;
 use super::{
-    AgentStep, CheckpointError, CheckpointStore, RunId, Runnable, Step, StepContext, StepError,
-    TypedOutcome, TypedStep, TypedWorkflow, WorkflowBuildError,
+    AgentStep, Answers, CheckpointError, CheckpointStore, RunId, Runnable, Step, StepContext,
+    StepError, TypedOutcome, TypedStep, TypedWorkflow, WorkflowBuildError,
 };
 
 type Task<I> = Box<dyn Fn(&I) -> String + Send + Sync>;
@@ -167,5 +167,16 @@ where
         cancel: CancellationToken,
     ) -> Result<TypedOutcome<O>, CheckpointError> {
         self.inner.run(run, store, input, cancel).await
+    }
+
+    async fn resume(
+        &self,
+        run: &RunId,
+        store: &dyn CheckpointStore,
+        input: &I,
+        answers: Answers,
+        cancel: CancellationToken,
+    ) -> Result<TypedOutcome<O>, CheckpointError> {
+        self.inner.resume(run, store, input, answers, cancel).await
     }
 }

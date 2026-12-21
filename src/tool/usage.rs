@@ -20,6 +20,7 @@ struct Inner {
     state: Mutex<State>,
     ancestor: Option<UsageSink>,
     limits: RunLimits,
+    recover_cached: bool,
 }
 
 #[derive(Debug, Default)]
@@ -32,16 +33,27 @@ struct State {
 impl UsageSink {
     /// A sink that also forwards to `ancestor`.
     pub(crate) fn new(ancestor: Option<UsageSink>) -> Self {
-        Self(Arc::new(Inner {
-            state: Mutex::default(),
-            ancestor,
-            limits: RunLimits::default(),
-        }))
+        Self::run(ancestor, RunLimits::default(), Usage::default())
     }
 
     /// The sink of a run with `limits`. `spent` is what it used before a pause: it counts
     /// against the limits and was already forwarded then.
     pub(crate) fn run(ancestor: Option<UsageSink>, limits: RunLimits, spent: Usage) -> Self {
+        Self::budget(ancestor, limits, spent, false)
+    }
+
+    /// A review budget also counts usage restored from a generator's durable agent session.
+    #[cfg(feature = "orchestration")]
+    pub(crate) fn review(ancestor: UsageSink, limits: RunLimits, spent: Usage) -> Self {
+        Self::budget(Some(ancestor), limits, spent, true)
+    }
+
+    fn budget(
+        ancestor: Option<UsageSink>,
+        limits: RunLimits,
+        spent: Usage,
+        recover_cached: bool,
+    ) -> Self {
         Self(Arc::new(Inner {
             state: Mutex::new(State {
                 total: spent,
@@ -50,6 +62,7 @@ impl UsageSink {
             }),
             ancestor,
             limits,
+            recover_cached,
         }))
     }
 
@@ -88,9 +101,22 @@ impl UsageSink {
             .incomplete
     }
 
+    /// Credit historical usage to the review budget while leaving invocation totals alone.
+    pub(crate) fn recover_cached(&self, usage: Usage) {
+        if self.0.recover_cached {
+            self.add_inner(usage, false);
+        } else if let Some(ancestor) = &self.0.ancestor {
+            ancestor.recover_cached(usage);
+        }
+    }
+
     /// Count `usage` here and in every ancestor, unless this sink is closed. Totals
     /// saturate instead of overflowing.
     pub(crate) fn add(&self, usage: Usage) {
+        self.add_inner(usage, true);
+    }
+
+    fn add_inner(&self, usage: Usage, forward: bool) {
         // The lock is held while forwarding so a concurrent `close` cannot split an
         // increment between this sink and its ancestors. Locks are always taken child
         // before ancestor.
@@ -120,7 +146,7 @@ impl UsageSink {
             }
         }
         state.total += usage;
-        if let Some(ancestor) = &self.0.ancestor {
+        if forward && let Some(ancestor) = &self.0.ancestor {
             ancestor.add(usage);
         }
     }

@@ -26,6 +26,8 @@ The builder also exposes step timeouts, an absolute deadline, token limits, and 
 Call `run(&run_id, &store, &input, cancel)` on the workflow or through a
 `&dyn Runnable<Input, Output>`. The caller supplies the store for each invocation, as with
 `Workflow::run_resumable`. Call `run` again with the same run ID, store, and input to resume.
+For `TypedOutcome::AwaitingAnswers`, send the pending answers through `Runnable::resume`.
+See [human answers and bounded review](07-human-review.md).
 The stored outputs of completed nodes feed the remaining nodes. A failed or interrupted node
 can run again, so use its `StepContext::idempotency_key()` for side effects.
 

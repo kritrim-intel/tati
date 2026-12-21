@@ -1,4 +1,4 @@
-//! Run an offline support assistant as a standalone agent and as a workflow.
+//! Run an offline support assistant standalone and in a workflow with a human verdict.
 //! cargo run --example support_harness
 
 use std::sync::Arc;
@@ -58,6 +58,13 @@ fn decide(draft: Draft) -> SupportDecision {
     }
 }
 
+#[derive(Deserialize, JsonSchema, Serialize)]
+#[serde(tag = "verdict", rename_all = "snake_case", deny_unknown_fields)]
+enum HumanVerdict {
+    Accept,
+    Reject { reason: String },
+}
+
 struct Decide;
 
 #[async_trait]
@@ -69,8 +76,14 @@ impl TypedStep for Decide {
         "decide"
     }
 
-    async fn run(&self, draft: Draft, _: &StepContext) -> Result<SupportDecision, StepError> {
-        Ok(decide(draft))
+    async fn run(&self, draft: Draft, ctx: &StepContext) -> Result<SupportDecision, StepError> {
+        match ctx.request("support_decision", "v1", &draft)? {
+            HumanVerdict::Accept => Ok(decide(draft)),
+            HumanVerdict::Reject { reason } => Ok(SupportDecision::Rejected {
+                ticket: draft.request.ticket,
+                reason,
+            }),
+        }
     }
 }
 
@@ -158,9 +171,34 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let store = FileCheckpointStore::new(dir);
 
     let standalone = run(&standalone, &store, "standalone", &request).await?;
-    let workflow = run(&workflow, &store, "workflow", &request).await?;
-    assert_eq!(standalone, workflow);
-    println!("{workflow:?}");
+    let workflow_run = RunId::new("workflow")?;
+    let pending = workflow
+        .run(&workflow_run, &store, &request, CancellationToken::new())
+        .await?;
+    let TypedOutcome::AwaitingAnswers(requests) = pending else {
+        return Err(std::io::Error::other(format!("expected human review: {pending:?}")).into());
+    };
+    let [pending] = requests.as_slice() else {
+        return Err(std::io::Error::other("expected exactly one human request").into());
+    };
+    let verdict = serde_json::to_value(HumanVerdict::Accept)?;
+    let answers = [(pending.id.clone(), verdict)].into_iter().collect();
+    let result = workflow
+        .resume(
+            &workflow_run,
+            &store,
+            &request,
+            answers,
+            CancellationToken::new(),
+        )
+        .await?;
+    let TypedOutcome::Completed(decision) = result else {
+        return Err(
+            std::io::Error::other(format!("support review did not complete: {result:?}")).into(),
+        );
+    };
+    assert_eq!(standalone, decision);
+    println!("{decision:?}");
 
     tokio::fs::remove_dir_all(store.dir()).await?;
     Ok(())

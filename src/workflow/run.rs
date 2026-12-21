@@ -18,13 +18,15 @@ use crate::message::Usage;
 use crate::runtime::RunLimits;
 use crate::tool::UsageSink;
 
+use super::answer::{Answers, Request};
 use super::checkpoint::{
     Checkpoint, CheckpointEntry, CheckpointError, CheckpointStatus, CheckpointStore, NodeSchemas,
     RunId,
 };
 use super::schema::{check_enforceable, validate_edge};
 use super::step::{
-    Observer, Step, StepContext, StepError, StepStatus, WorkflowEvent, WorkflowEventKind,
+    DurableStep, Observer, Step, StepContext, StepError, StepStatus, WorkflowEvent,
+    WorkflowEventKind,
 };
 
 /// A workflow could not be built.
@@ -63,6 +65,8 @@ pub enum StepOutcome {
     Completed(Value),
     /// The step failed.
     Failed(StepError),
+    /// A workflow step is waiting for typed answers.
+    AwaitingAnswers(Vec<Request>),
     /// A durable agent step is waiting for answers.
     Paused(Vec<crate::runtime::Interrupt>),
     /// The step was cancelled.
@@ -585,8 +589,9 @@ impl Workflow {
     ///
     /// A resumed run does not run the nodes its checkpoint records as completed: they are
     /// reported as `Completed` with the stored value, and the next node gets the last stored
-    /// value as input. A failed or interrupted node runs again with a higher attempt. A recorded
-    /// cancellation returns [`CheckpointError::Cancelled`] on resume. Workflow name, version,
+    /// value as input. A failed or interrupted node runs again with a higher attempt.
+    /// Pending workflow requests are returned until answers are supplied through [`resume`](Self::resume).
+    /// A recorded cancellation returns [`CheckpointError::Cancelled`] on resume. Workflow name, version,
     /// input, node structure and recorded step schemas must match. A change yields
     /// [`CheckpointError::Mismatch`]. Legacy checkpoints may omit schema identity.
     /// Cancellation drops the in-flight node future; external effects may already have occurred.
@@ -617,6 +622,47 @@ impl Workflow {
         input: Value,
         cancel: CancellationToken,
     ) -> Result<MeasuredWorkflowOutcome, CheckpointError> {
+        self.drive_resumable(run, store, input, None, cancel).await
+    }
+
+    /// Submit the complete pending workflow answer batch and resume from the checkpoint.
+    /// The batch is validated and committed under the run claim before the step runs again.
+    /// Retry an interrupted attempt with [`run_resumable`](Self::run_resumable).
+    pub async fn resume(
+        &self,
+        run: &RunId,
+        store: &dyn CheckpointStore,
+        input: Value,
+        answers: Answers,
+        cancel: CancellationToken,
+    ) -> Result<WorkflowOutcome, CheckpointError> {
+        Ok(self
+            .resume_measured(run, store, input, answers, cancel)
+            .await?
+            .outcome)
+    }
+
+    /// Submit workflow answers and resume with accounting for this invocation.
+    pub async fn resume_measured(
+        &self,
+        run: &RunId,
+        store: &dyn CheckpointStore,
+        input: Value,
+        answers: Answers,
+        cancel: CancellationToken,
+    ) -> Result<MeasuredWorkflowOutcome, CheckpointError> {
+        self.drive_resumable(run, store, input, Some(answers), cancel)
+            .await
+    }
+
+    async fn drive_resumable(
+        &self,
+        run: &RunId,
+        store: &dyn CheckpointStore,
+        input: Value,
+        answers: Option<Answers>,
+        cancel: CancellationToken,
+    ) -> Result<MeasuredWorkflowOutcome, CheckpointError> {
         let accounting = Accounting::new(self.limits.tokens);
         let _claim = store.claim(run).await?;
         let names: Vec<&str> = self.nodes.iter().map(Node::name).collect();
@@ -638,6 +684,10 @@ impl Workflow {
                 if saved.status == CheckpointStatus::Cancelled {
                     return Err(CheckpointError::Cancelled);
                 }
+                let accepting = answers.is_some();
+                if let Some(answers) = answers {
+                    saved.answers.accept(answers)?;
+                }
                 if saved.structure.is_none() || saved.schemas.is_none() {
                     if saved.structure.is_none() {
                         saved.structure = Some(structure);
@@ -649,10 +699,17 @@ impl Workflow {
                         }
                     }
                     saved.schemas.get_or_insert(schemas);
-                    store.save(run, &saved).await?;
-                    saved.revision += 1;
+                    if !accepting {
+                        store.save(run, &saved).await?;
+                        saved.revision += 1;
+                    }
                 }
                 saved
+            }
+            None if answers.is_some() => {
+                return Err(CheckpointError::InvalidAnswers(
+                    "the run has no pending workflow requests".into(),
+                ));
             }
             None => {
                 // Record the input and the node list before anything runs, so a resume can
@@ -682,9 +739,13 @@ impl Workflow {
                 None => StepOutcome::NotRun,
                 Some(_) if cancel.is_cancelled() => {
                     checkpoint.status = CheckpointStatus::Cancelled;
+                    checkpoint.answers.pending.clear();
                     store.save(run, &checkpoint).await?;
                     checkpoint.revision += 1;
                     StepOutcome::Cancelled
+                }
+                Some(_) if !checkpoint.answers.pending.is_empty() => {
+                    StepOutcome::AwaitingAnswers(checkpoint.answers.pending.clone())
                 }
                 Some(input) => {
                     checkpoint.attempts.resize(self.nodes.len(), 0);
@@ -695,11 +756,13 @@ impl Workflow {
                     checkpoint.status = CheckpointStatus::Running;
                     store.save(run, &checkpoint).await?;
                     checkpoint.revision += 1;
-                    let durable = Some((
-                        run.clone(),
-                        checkpoint.attempts[index],
-                        format!("{run}/{}", key_component(node.name())),
-                    ));
+                    let durable = Some(DurableStep {
+                        run: run.clone(),
+                        attempt: checkpoint.attempts[index],
+                        key: format!("{run}/{}", key_component(node.name())),
+                        workflow_version: Arc::from(self.version.as_str()),
+                        answers: Arc::new(checkpoint.answers.clone()),
+                    });
                     let result = tokio::select! {
                         biased;
                         _ = cancel.cancelled() => StepOutcome::Cancelled,
@@ -707,6 +770,7 @@ impl Workflow {
                     };
                     match result {
                         StepOutcome::Completed(value) => {
+                            checkpoint.answers = Default::default();
                             checkpoint.completed.push(CheckpointEntry {
                                 name: node.name().to_owned(),
                                 output: value.clone(),
@@ -729,6 +793,9 @@ impl Workflow {
                                 || matches!(other, StepOutcome::Cancelled)
                             {
                                 CheckpointStatus::Cancelled
+                            } else if let StepOutcome::AwaitingAnswers(requests) = &other {
+                                checkpoint.answers.pending.clone_from(requests);
+                                CheckpointStatus::Paused
                             } else if matches!(other, StepOutcome::Paused(_)) {
                                 CheckpointStatus::Paused
                             } else {
@@ -757,7 +824,7 @@ impl Workflow {
         node: &Node,
         input: Value,
         cancel: &CancellationToken,
-        durable: Option<(RunId, u64, String)>,
+        durable: Option<DurableStep>,
         meter: &UsageSink,
     ) -> StepOutcome {
         match node {
@@ -805,7 +872,7 @@ impl Workflow {
         steps: &[Slot],
         input: Value,
         cancel: &CancellationToken,
-        durable: Option<(RunId, u64, String)>,
+        durable: Option<DurableStep>,
         meter: &UsageSink,
     ) -> StepOutcome {
         // Cancelling the group stops the siblings; the run's own token is left alone. Steps in a
@@ -818,8 +885,9 @@ impl Workflow {
             .map(|slot| {
                 let input = input.clone();
                 let group = group.clone();
-                let durable = durable.clone().map(|(run, attempt, key)| {
-                    (run, attempt, format!("{key}/{}", key_component(&slot.name)))
+                let durable = durable.clone().map(|mut durable| {
+                    durable.key = format!("{}/{}", durable.key, key_component(&slot.name));
+                    durable
                 });
                 let first_failure = &first_failure;
                 Box::pin(async move {
@@ -860,7 +928,6 @@ impl Workflow {
                     values.insert(slot.name.clone(), value);
                 }
                 // With no recorded failure, the only other ending is cancellation.
-                Err(StepError::Paused(questions)) => return StepOutcome::Paused(questions),
                 Err(_) => return StepOutcome::Cancelled,
             }
         }
@@ -873,7 +940,7 @@ impl Workflow {
         input: Value,
         cancel: &CancellationToken,
         run_cancel: &CancellationToken,
-        durable: Option<(RunId, u64, String)>,
+        durable: Option<DurableStep>,
         meter: &UsageSink,
     ) -> Result<Value, StepError> {
         let timeout = self.limits.remaining();
@@ -937,6 +1004,7 @@ impl Workflow {
             Err(StepError::Cancelled
                 | StepError::TimedOut
                 | StepError::Paused(_)
+                | StepError::AwaitingAnswers(_)
                 | StepError::Panicked(_)
                 | StepError::Hook(_))
         ) {
@@ -947,7 +1015,7 @@ impl Workflow {
         ctx.emit(WorkflowEventKind::StepFinished(match &result {
             Ok(_) => StepStatus::Completed,
             Err(StepError::Cancelled) => StepStatus::Cancelled,
-            Err(StepError::Paused(_)) => StepStatus::Paused,
+            Err(StepError::Paused(_) | StepError::AwaitingAnswers(_)) => StepStatus::Paused,
             Err(_) => StepStatus::Failed,
         }));
         result
@@ -980,6 +1048,7 @@ fn to_outcome(result: Result<Value, StepError>) -> StepOutcome {
         Ok(value) => StepOutcome::Completed(value),
         Err(StepError::Cancelled) => StepOutcome::Cancelled,
         Err(StepError::Paused(questions)) => StepOutcome::Paused(questions),
+        Err(StepError::AwaitingAnswers(requests)) => StepOutcome::AwaitingAnswers(requests),
         Err(error) => StepOutcome::Failed(error),
     }
 }

@@ -1,6 +1,10 @@
 # Typed harness layer: design and implementation guide
 
-Status: proposed, not implemented. Design stage, 2026-12-21. Parent: [#13](https://github.com/kritrim-intel/tati/issues/13).
+Status: implementation in progress. The [typed workflow](../guide/5-multi-agent/05-typed-workflow.md),
+[typed agent](../guide/5-multi-agent/06-typed-agent.md) and
+[human review](../guide/5-multi-agent/07-human-review.md) guides describe the implemented APIs.
+The original design and sketches below track the remaining slices.
+Parent: [#13](https://github.com/kritrim-intel/tati/issues/13).
 Related: [#34](https://github.com/kritrim-intel/tati/issues/34) (handoffs),
 [#35](https://github.com/kritrim-intel/tati/issues/35) (review and human verdicts),
 [#36](https://github.com/kritrim-intel/tati/issues/36) (typed plans).
@@ -230,12 +234,11 @@ format change requires it; prefer the additive field.
 
 ### Pause (slice 2)
 
-`StepContext::request::<R>` records a `Request` with `R`'s schema and returns
-`StepError::Paused`. The run's checkpoint status becomes `Paused`. On `resume`, answers are
-validated against the stored schema before the step reruns; the step then gets `Ok(r)`. A second
-resume with a different answer for an answered request is refused. Until slice 2 lands, a
-harness ends one workflow at the proposal and starts a second whose checkpoint input contains the
-verdict (`{run}.decide`), which makes the verdict immutable via the input-equality check.
+`StepContext::request::<R>` records a named, versioned `Request` with `R`'s schema and returns
+`StepError::AwaitingAnswers`. The run's checkpoint status becomes `Paused`. On `resume`,
+the runner validates the complete batch against the stored requests and saves it before
+rerunning the step. The restarted step then gets `Ok(r)`. An already accepted answer is reused
+through `run` after a crash. A stale, changed, or duplicate batch cannot consume the active pause.
 
 ### What survives resume
 
@@ -296,9 +299,9 @@ Acceptance tests (mock models, temp `FileCheckpointStore`):
 
 ### Slice 2: typed pause from any step (#35)
 
-`StepContext::request`, `Request`, `Answers`, `Runnable::resume`. Tests: pause, process restart,
-resume with a typed verdict; an invalid answer is refused before the step reruns; a changed
-answer is refused; the support example drops the two-workflow boundary.
+`StepContext::request`, `Request`, `Answers`, and `Runnable::resume` are implemented. The file
+checkpoint tests cover invalid, stale, and duplicate answers, plus a process kill after a saved
+verdict. The support example takes a proposal through human review and a decision in one workflow.
 
 ### Slice 3: typed handoff team (#34 follow-up)
 

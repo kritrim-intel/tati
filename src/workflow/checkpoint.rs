@@ -26,6 +26,9 @@ fn legacy_structure() -> bool {
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum CheckpointError {
+    /// A workflow answer batch was stale, incomplete or invalid.
+    #[error("invalid workflow answers: {0}")]
+    InvalidAnswers(String),
     /// The rename committed, but syncing its directory failed; reload to discover the revision.
     #[error("checkpoint committed but directory sync failed: {0}")]
     Durability(std::io::Error),
@@ -129,7 +132,7 @@ pub enum CheckpointStatus {
     Ready,
     /// A node was started and its completion is not yet recorded.
     Running,
-    /// An agent step is waiting for input.
+    /// A workflow or agent step is waiting for input.
     Paused,
     /// The current node returned an error.
     Failed,
@@ -196,6 +199,9 @@ pub struct Checkpoint {
     /// Whether this record predates structure metadata.
     #[serde(default = "legacy_structure")]
     pub legacy_structure: bool,
+    /// Pending questions and accepted answers for the current workflow node.
+    #[serde(default, skip_serializing_if = "super::AnswerState::is_empty")]
+    pub answers: super::AnswerState,
     /// Completed nodes, first to last.
     pub completed: Vec<CheckpointEntry>,
 }
@@ -218,6 +224,7 @@ impl Checkpoint {
             schemas: None,
             legacy_structure: false,
             completed: Vec::new(),
+            answers: super::AnswerState::default(),
         }
     }
 
@@ -225,6 +232,7 @@ impl Checkpoint {
         if self.version != CHECKPOINT_VERSION {
             return Err(CheckpointError::UnsupportedVersion(self.version));
         }
+        self.answers.validate(self.status)?;
         if self.nodes.is_empty()
             || self.nodes.iter().any(String::is_empty)
             || self

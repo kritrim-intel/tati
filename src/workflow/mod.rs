@@ -6,6 +6,7 @@
 //! it. There are no cycles.
 
 mod agent_step;
+mod answer;
 mod checkpoint;
 mod conformance;
 mod run;
@@ -14,6 +15,7 @@ mod step;
 mod typed;
 
 pub use agent_step::AgentStep;
+pub use answer::{AnswerState, Answers, Request};
 pub use checkpoint::{
     CHECKPOINT_VERSION, Checkpoint, CheckpointClaim, CheckpointEntry, CheckpointError,
     CheckpointInspection, CheckpointStatus, CheckpointStore, FileCheckpointStore, NodeSchemas,

@@ -835,10 +835,13 @@ behavior. Legacy checkpoints must continue to load.
   The optional `orchestration` feature implements these as ordinary workflow nodes. The
   registry and transfer policies are versioned by the caller through the workflow version.
   Recovery checkpoints completed hops; tools within an interrupted hop are at-least-once.
-- **Review ([#35](https://github.com/kritrim-intel/tati/issues/35)).** Deterministic
-  reviewers and human verdicts can accept, request revision, or reject. Reviewer errors fail closed. Use the existing
-  pause and resume protocol. Bound rounds, detect stalls, honor configured exhaustion
-  behavior and shared budgets, and preserve completed rounds and human answers on resume.
+- **Review ([#35](https://github.com/kritrim-intel/tati/issues/35)).** The optional
+  `Review` combinator appends generator and reviewer nodes to an ordinary workflow. Each
+  saved node makes the candidate or verdict reusable on restart. Reviewers can accept,
+  request revision, reject, or pause for a typed human verdict. Stalls and round limits
+  use the configured exhaustion policy. Review errors and exhausted token budgets fail
+  closed. A review-local token limit counts saved generations after resume.
+  Guide: `docs/guide/5-multi-agent/07-human-review.md`.
 - **Plans and fan-out ([#36](https://github.com/kritrim-intel/tati/issues/36),
   [#37](https://github.com/kritrim-intel/tati/issues/37)).** Validate versioned plans
   against a host registry before dispatch, including stage structure, item limits and
@@ -879,11 +882,11 @@ parent future is dropped. Execution remains at least once with cooperative
 cancellation. A returned pause has no live child task to signal. Cancelling an
 active nested run does not establish a cancellation protocol for stored paused runs.
 
-A workflow checkpoint saves a paused status, while a durable agent session stores the
-questions and answer state. A non-agent review step can carry an existing interrupt
-via `StepError::Paused`, but needs a supported way to create questions and persist
-their identity and answers. The review slice should verify that seam and use an
-additive checkpoint change only if its chosen storage design requires one.
+A workflow step can raise a named, versioned question with `StepContext::request`. An
+additive checkpoint field stores pending requests and accepted answers for the current
+node. `resume` checks IDs and schemas under the run claim and saves the new attempt
+with the accepted answers before dispatch. A retry through `run` reuses the saved answers.
+Durable agent tool and hook pauses continue to store their questions in the agent session.
 
 **Outside the first orchestration release.** A second executor, hosted scheduling,
 arbitrary model-written DAGs, live plan mutation, exactly-once side effects,
