@@ -16,14 +16,17 @@ use tokio_util::sync::CancellationToken;
 
 use crate::message::Usage;
 use crate::runtime::RunLimits;
-use crate::tool::{UsageSink, validate_args};
+use crate::tool::UsageSink;
 
+use super::answer::{Answers, Request};
 use super::checkpoint::{
-    Checkpoint, CheckpointEntry, CheckpointError, CheckpointStatus, CheckpointStore, RunId,
+    Checkpoint, CheckpointEntry, CheckpointError, CheckpointStatus, CheckpointStore, NodeSchemas,
+    RunId,
 };
-use super::schema::check_enforceable;
+use super::schema::{check_enforceable, validate_edge};
 use super::step::{
-    Observer, Step, StepContext, StepError, StepStatus, WorkflowEvent, WorkflowEventKind,
+    DurableStep, Observer, Step, StepContext, StepError, StepStatus, WorkflowEvent,
+    WorkflowEventKind,
 };
 
 /// A workflow could not be built.
@@ -62,6 +65,8 @@ pub enum StepOutcome {
     Completed(Value),
     /// The step failed.
     Failed(StepError),
+    /// A workflow step is waiting for typed answers.
+    AwaitingAnswers(Vec<Request>),
     /// A durable agent step is waiting for answers.
     Paused(Vec<crate::runtime::Interrupt>),
     /// The step was cancelled.
@@ -191,8 +196,9 @@ impl WorkflowOutcome {
 /// Optional JSON schemas a step's input and output must match. Schemas are used as written:
 /// an object accepts extra properties unless it says `additionalProperties: false`, and a
 /// boolean schema is honored (`false` rejects everything). Schemas that use keywords the
-/// validator cannot enforce (`$ref`, `pattern`, `format`, `minItems`, ...) make
+/// validator cannot enforce (`$ref`, `pattern`, `minItems`, ...) make
 /// [`WorkflowBuilder::build`] fail with [`WorkflowBuildError::UnsupportedSchema`].
+/// The `format` keyword is accepted as an annotation.
 #[derive(Debug, Clone, Default)]
 pub struct StepSchemas {
     input: Option<Value>,
@@ -257,7 +263,7 @@ impl Drop for FinishOnDrop {
 type ChildFuture<'a> = Pin<Box<dyn Future<Output = Result<Value, StepError>> + Send + 'a>>;
 
 /// Chooses the arm a branch runs from its input: the arm's name, or `None` for no arm.
-type Selector = Box<dyn Fn(&Value) -> Option<String> + Send + Sync>;
+type Selector = Box<dyn Fn(&Value) -> Result<Option<String>, StepError> + Send + Sync>;
 
 /// One node of a workflow.
 enum Node {
@@ -384,14 +390,27 @@ impl WorkflowBuilder {
     /// an unknown name, fails the branch. The arms are not schema-checked.
     #[must_use]
     pub fn branch(
-        mut self,
+        self,
         name: impl Into<String>,
         select: impl Fn(&Value) -> Option<String> + Send + Sync + 'static,
         arms: Vec<Box<dyn Step>>,
     ) -> Self {
+        self.branch_checked(
+            name,
+            move |value| Ok(select(value)),
+            arms.into_iter().map(|arm| (arm, StepSchemas::new())),
+        )
+    }
+
+    pub(super) fn branch_checked(
+        mut self,
+        name: impl Into<String>,
+        select: impl Fn(&Value) -> Result<Option<String>, StepError> + Send + Sync + 'static,
+        arms: impl IntoIterator<Item = (Box<dyn Step>, StepSchemas)>,
+    ) -> Self {
         let arms = arms
             .into_iter()
-            .map(|arm| Slot::new(arm, StepSchemas::new()))
+            .map(|(arm, schemas)| Slot::new(arm, schemas))
             .collect();
         self.nodes.push(Node::Branch {
             name: name.into(),
@@ -549,7 +568,20 @@ impl Workflow {
         );
         checkpoint.workflow_version = self.version.clone();
         checkpoint.structure = Some(self.nodes.iter().map(Node::structure).collect());
+        checkpoint.schemas = Some(self.schema_identity());
         checkpoint
+    }
+
+    fn schema_identity(&self) -> Vec<NodeSchemas> {
+        self.nodes
+            .iter()
+            .flat_map(Node::children)
+            .map(|slot| NodeSchemas {
+                name: slot.name.clone(),
+                input: slot.schemas.input.clone(),
+                output: slot.schemas.output.clone(),
+            })
+            .collect()
     }
 
     /// Like [`run`](Self::run), but saves a checkpoint to `store` after each node completes
@@ -557,9 +589,11 @@ impl Workflow {
     ///
     /// A resumed run does not run the nodes its checkpoint records as completed: they are
     /// reported as `Completed` with the stored value, and the next node gets the last stored
-    /// value as input. A failed or interrupted node runs again with a higher attempt. A recorded
-    /// cancellation returns [`CheckpointError::Cancelled`] on resume. Workflow name, version,
-    /// input and node structure must match; otherwise [`CheckpointError::Mismatch`] is returned.
+    /// value as input. A failed or interrupted node runs again with a higher attempt.
+    /// Pending workflow requests are returned until answers are supplied through [`resume`](Self::resume).
+    /// A recorded cancellation returns [`CheckpointError::Cancelled`] on resume. Workflow name, version,
+    /// input, node structure and recorded step schemas must match. A change yields
+    /// [`CheckpointError::Mismatch`]. Legacy checkpoints may omit schema identity.
     /// Cancellation drops the in-flight node future; external effects may already have occurred.
     ///
     /// Delivery is at least once. A node that was running when the process died runs again on
@@ -588,31 +622,94 @@ impl Workflow {
         input: Value,
         cancel: CancellationToken,
     ) -> Result<MeasuredWorkflowOutcome, CheckpointError> {
+        self.drive_resumable(run, store, input, None, cancel).await
+    }
+
+    /// Submit the complete pending workflow answer batch and resume from the checkpoint.
+    /// The batch is validated and committed under the run claim before the step runs again.
+    /// Retry an interrupted attempt with [`run_resumable`](Self::run_resumable).
+    pub async fn resume(
+        &self,
+        run: &RunId,
+        store: &dyn CheckpointStore,
+        input: Value,
+        answers: Answers,
+        cancel: CancellationToken,
+    ) -> Result<WorkflowOutcome, CheckpointError> {
+        Ok(self
+            .resume_measured(run, store, input, answers, cancel)
+            .await?
+            .outcome)
+    }
+
+    /// Submit workflow answers and resume with accounting for this invocation.
+    pub async fn resume_measured(
+        &self,
+        run: &RunId,
+        store: &dyn CheckpointStore,
+        input: Value,
+        answers: Answers,
+        cancel: CancellationToken,
+    ) -> Result<MeasuredWorkflowOutcome, CheckpointError> {
+        self.drive_resumable(run, store, input, Some(answers), cancel)
+            .await
+    }
+
+    async fn drive_resumable(
+        &self,
+        run: &RunId,
+        store: &dyn CheckpointStore,
+        input: Value,
+        answers: Option<Answers>,
+        cancel: CancellationToken,
+    ) -> Result<MeasuredWorkflowOutcome, CheckpointError> {
         let accounting = Accounting::new(self.limits.tokens);
         let _claim = store.claim(run).await?;
         let names: Vec<&str> = self.nodes.iter().map(Node::name).collect();
         let structure: Vec<Vec<String>> = self.nodes.iter().map(Node::structure).collect();
         let mut checkpoint = match store.load(run).await? {
             Some(mut saved) => {
-                saved.verify(&self.name, &self.version, &input, &names, &structure)?;
+                let schemas = self.schema_identity();
+                saved.verify(
+                    &self.name,
+                    &self.version,
+                    &input,
+                    &names,
+                    &structure,
+                    &schemas,
+                )?;
                 if !saved.completed.is_empty() || saved.attempts.iter().any(|&count| count != 0) {
                     accounting.meter.mark_incomplete();
                 }
                 if saved.status == CheckpointStatus::Cancelled {
                     return Err(CheckpointError::Cancelled);
                 }
-                if saved.structure.is_none() {
-                    saved.structure = Some(structure.clone());
-                    saved.legacy_structure = false;
-                    if saved.status == CheckpointStatus::Ready
-                        && saved.completed.len() == saved.nodes.len()
-                    {
-                        saved.status = CheckpointStatus::Completed;
+                let accepting = answers.is_some();
+                if let Some(answers) = answers {
+                    saved.answers.accept(answers)?;
+                }
+                if saved.structure.is_none() || saved.schemas.is_none() {
+                    if saved.structure.is_none() {
+                        saved.structure = Some(structure);
+                        saved.legacy_structure = false;
+                        if saved.status == CheckpointStatus::Ready
+                            && saved.completed.len() == saved.nodes.len()
+                        {
+                            saved.status = CheckpointStatus::Completed;
+                        }
                     }
-                    store.save(run, &saved).await?;
-                    saved.revision += 1;
+                    saved.schemas.get_or_insert(schemas);
+                    if !accepting {
+                        store.save(run, &saved).await?;
+                        saved.revision += 1;
+                    }
                 }
                 saved
+            }
+            None if answers.is_some() => {
+                return Err(CheckpointError::InvalidAnswers(
+                    "the run has no pending workflow requests".into(),
+                ));
             }
             None => {
                 // Record the input and the node list before anything runs, so a resume can
@@ -642,9 +739,13 @@ impl Workflow {
                 None => StepOutcome::NotRun,
                 Some(_) if cancel.is_cancelled() => {
                     checkpoint.status = CheckpointStatus::Cancelled;
+                    checkpoint.answers.pending.clear();
                     store.save(run, &checkpoint).await?;
                     checkpoint.revision += 1;
                     StepOutcome::Cancelled
+                }
+                Some(_) if !checkpoint.answers.pending.is_empty() => {
+                    StepOutcome::AwaitingAnswers(checkpoint.answers.pending.clone())
                 }
                 Some(input) => {
                     checkpoint.attempts.resize(self.nodes.len(), 0);
@@ -655,11 +756,13 @@ impl Workflow {
                     checkpoint.status = CheckpointStatus::Running;
                     store.save(run, &checkpoint).await?;
                     checkpoint.revision += 1;
-                    let durable = Some((
-                        run.clone(),
-                        checkpoint.attempts[index],
-                        format!("{run}/{}", key_component(node.name())),
-                    ));
+                    let durable = Some(DurableStep {
+                        run: run.clone(),
+                        attempt: checkpoint.attempts[index],
+                        key: format!("{run}/{}", key_component(node.name())),
+                        workflow_version: Arc::from(self.version.as_str()),
+                        answers: Arc::new(checkpoint.answers.clone()),
+                    });
                     let result = tokio::select! {
                         biased;
                         _ = cancel.cancelled() => StepOutcome::Cancelled,
@@ -667,6 +770,7 @@ impl Workflow {
                     };
                     match result {
                         StepOutcome::Completed(value) => {
+                            checkpoint.answers = Default::default();
                             checkpoint.completed.push(CheckpointEntry {
                                 name: node.name().to_owned(),
                                 output: value.clone(),
@@ -681,6 +785,19 @@ impl Workflow {
                             current = Some(value.clone());
                             StepOutcome::Completed(value)
                         }
+                        StepOutcome::Failed(StepError::AnswerDecode { request, reason })
+                            if !cancel.is_cancelled()
+                                && checkpoint.answers.accepted.remove(&request.id).is_some() =>
+                        {
+                            let error = CheckpointError::InvalidAnswers(format!(
+                                "answer for `{}`: {reason}",
+                                request.id
+                            ));
+                            checkpoint.answers.pending.push(*request);
+                            checkpoint.status = CheckpointStatus::Paused;
+                            store.save(run, &checkpoint).await?;
+                            return Err(error);
+                        }
                         mut other => {
                             if cancel.is_cancelled() {
                                 other = StepOutcome::Cancelled;
@@ -689,6 +806,9 @@ impl Workflow {
                                 || matches!(other, StepOutcome::Cancelled)
                             {
                                 CheckpointStatus::Cancelled
+                            } else if let StepOutcome::AwaitingAnswers(requests) = &other {
+                                checkpoint.answers.pending.clone_from(requests);
+                                CheckpointStatus::Paused
                             } else if matches!(other, StepOutcome::Paused(_)) {
                                 CheckpointStatus::Paused
                             } else {
@@ -717,7 +837,7 @@ impl Workflow {
         node: &Node,
         input: Value,
         cancel: &CancellationToken,
-        durable: Option<(RunId, u64, String)>,
+        durable: Option<DurableStep>,
         meter: &UsageSink,
     ) -> StepOutcome {
         match node {
@@ -738,10 +858,14 @@ impl Workflow {
                     meter.mark_incomplete();
                     return StepOutcome::Failed(StepError::TimedOut);
                 }
-                let Some(arm_name) = select(&input) else {
-                    return StepOutcome::Failed(StepError::Failed(format!(
-                        "branch `{name}` chose no arm"
-                    )));
+                let arm_name = match select(&input) {
+                    Ok(Some(arm_name)) => arm_name,
+                    Ok(None) => {
+                        return StepOutcome::Failed(StepError::Failed(format!(
+                            "branch `{name}` chose no arm"
+                        )));
+                    }
+                    Err(error) => return StepOutcome::Failed(error),
                 };
                 match arms.iter().find(|arm| arm.name == arm_name) {
                     Some(arm) => to_outcome(
@@ -761,7 +885,7 @@ impl Workflow {
         steps: &[Slot],
         input: Value,
         cancel: &CancellationToken,
-        durable: Option<(RunId, u64, String)>,
+        durable: Option<DurableStep>,
         meter: &UsageSink,
     ) -> StepOutcome {
         // Cancelling the group stops the siblings; the run's own token is left alone. Steps in a
@@ -774,8 +898,9 @@ impl Workflow {
             .map(|slot| {
                 let input = input.clone();
                 let group = group.clone();
-                let durable = durable.clone().map(|(run, attempt, key)| {
-                    (run, attempt, format!("{key}/{}", key_component(&slot.name)))
+                let durable = durable.clone().map(|mut durable| {
+                    durable.key = format!("{}/{}", durable.key, key_component(&slot.name));
+                    durable
                 });
                 let first_failure = &first_failure;
                 Box::pin(async move {
@@ -816,7 +941,6 @@ impl Workflow {
                     values.insert(slot.name.clone(), value);
                 }
                 // With no recorded failure, the only other ending is cancellation.
-                Err(StepError::Paused(questions)) => return StepOutcome::Paused(questions),
                 Err(_) => return StepOutcome::Cancelled,
             }
         }
@@ -829,7 +953,7 @@ impl Workflow {
         input: Value,
         cancel: &CancellationToken,
         run_cancel: &CancellationToken,
-        durable: Option<(RunId, u64, String)>,
+        durable: Option<DurableStep>,
         meter: &UsageSink,
     ) -> Result<Value, StepError> {
         let timeout = self.limits.remaining();
@@ -893,6 +1017,8 @@ impl Workflow {
             Err(StepError::Cancelled
                 | StepError::TimedOut
                 | StepError::Paused(_)
+                | StepError::AwaitingAnswers(_)
+                | StepError::AnswerDecode { .. }
                 | StepError::Panicked(_)
                 | StepError::Hook(_))
         ) {
@@ -903,7 +1029,11 @@ impl Workflow {
         ctx.emit(WorkflowEventKind::StepFinished(match &result {
             Ok(_) => StepStatus::Completed,
             Err(StepError::Cancelled) => StepStatus::Cancelled,
-            Err(StepError::Paused(_)) => StepStatus::Paused,
+            Err(
+                StepError::Paused(_)
+                | StepError::AwaitingAnswers(_)
+                | StepError::AnswerDecode { .. },
+            ) => StepStatus::Paused,
             Err(_) => StepStatus::Failed,
         }));
         result
@@ -916,7 +1046,7 @@ impl Workflow {
         ctx: &StepContext,
     ) -> Result<Value, StepError> {
         if let Some(schema) = &slot.schemas.input {
-            validate_args(schema, &input).map_err(StepError::InvalidInput)?;
+            validate_edge(schema, &input).map_err(StepError::InvalidInput)?;
         }
         ctx.emit(WorkflowEventKind::StepStarted);
         // An observer may have cancelled: do not start the step then.
@@ -925,7 +1055,7 @@ impl Workflow {
         }
         let value = CatchUnwind(slot.step.run(input, ctx)).await?;
         if let Some(schema) = &slot.schemas.output {
-            validate_args(schema, &value).map_err(StepError::InvalidOutput)?;
+            validate_edge(schema, &value).map_err(StepError::InvalidOutput)?;
         }
         Ok(value)
     }
@@ -936,6 +1066,7 @@ fn to_outcome(result: Result<Value, StepError>) -> StepOutcome {
         Ok(value) => StepOutcome::Completed(value),
         Err(StepError::Cancelled) => StepOutcome::Cancelled,
         Err(StepError::Paused(questions)) => StepOutcome::Paused(questions),
+        Err(StepError::AwaitingAnswers(requests)) => StepOutcome::AwaitingAnswers(requests),
         Err(error) => StepOutcome::Failed(error),
     }
 }

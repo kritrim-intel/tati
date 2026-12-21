@@ -761,7 +761,8 @@ structured handoff is valid before the next step starts). `run(input, cancel)` r
 first non-completed node stops the run and earlier outcomes are kept. An observer receives
 `WorkflowEvent`s tagged with workflow and step name, including every `AgentEvent` of an agent
 step. `workflow` imports `agent`; `agent` never imports `workflow`. Nodes are steps, `parallel` groups (same input, output keyed by child name, a failing child cancels its siblings and fails the group) and `branch` nodes (a selector picks one arm); there are no cycles. `run_resumable` saves a `Checkpoint` through an injected `CheckpointStore` after each completed node, keyed by a validated `RunId`, and resumes from it: completed nodes are not rerun, and a different workflow, input or node list is refused. Delivery is at least once; a running marker and attempt are saved before each node, and `StepContext` exposes optional run identity and a stable node idempotency key. A persisted cancellation prevents implicit resume. The file store uses an exclusive OS run claim, revision-checked atomic saves, and inspection; workflow version and node structure are checked on resume. Legacy checkpoints lack node structure. Schemas are used as written (open objects stay open, `false` rejects) and
-unenforceable ones (`$ref`, `pattern`, ...) fail `build()`. Step panics become `Failed`
+unenforceable ones (`$ref`, `pattern`, ...) fail `build()`. Workflow validation accepts `format` as
+an annotation. Step panics become `Failed`
 outcomes, observer panics are ignored, cancellation also races an agent run so a hung hook
 cannot block it. Migration: the draft synchronous `Step`/`Workflow::new/then/run(&str)` is
 replaced (crate unreleased, no shim). Guide: `docs/guide/5-multi-agent/03-workflow.md`.
@@ -774,6 +775,45 @@ Resumption can skip earlier work, so checkpoint history is excluded from metered
 totals and previous progress marks the result incomplete. Timeouts fail the step and
 keep the checkpoint eligible for retry. `check_checkpoint_store` verifies claims,
 revision fencing, round trips and inspection for custom stores.
+
+### Typed workflows (#39)
+
+`tati::workflow` exposes the core `Runnable<I, O>`, `TypedOutcome<O>`, and `FailureKind`
+contracts. A `TypedWorkflow<I, O>` wraps the JSON executor and takes an injected
+`CheckpointStore` per invocation, matching the storage boundary of `Workflow::run_resumable`.
+A repeated call with the original input resumes the run. Each adjacent `TypedStep` agrees at
+compile time on the edge type. A typed branch checks the input schema before calling its
+selector and gives each arm the same typed input and output contract. The executor checks
+derived schemas as it passes JSON across an edge, and the typed entry point decodes the final
+value. Classification distinguishes data and model output errors, model failures, incomplete
+runs, and operations that require explicit recovery.
+
+Checkpoints store input and output schema identities for all steps, including branch arms.
+The identities use the schemas supplied to the engine and are compared before any dispatch.
+This field was added to the existing checkpoint format. Checkpoints written before schema
+identity resume using their existing compatibility checks and record current identities
+for future invocations. Application versions still track behavior changes that keep the same
+schema.
+Guide: `docs/guide/5-multi-agent/05-typed-workflow.md`.
+
+### Typed agents (#40)
+
+`AgentBuilder::submit::<T>` registers one terminal tool with a normalized object parameter
+schema. The existing tool path validates and deserializes arguments, and the handler keeps the
+validated argument JSON as the tool result. Invalid calls get tool errors and may retry within the
+iteration budget. In a mixed batch the first successful submission supplies the final answer.
+The runtime checks the successful result against the validated handler payload. Pause data and
+the durable tool journal carry its provenance until a result is selected. The response summary
+then records the selected call ID for `AgentResponse::submitted::<T>` across session reloads.
+
+`TypedAgentStep<I, M, O>` maps input `I` into an agent task and merges submission `M` with the
+input to get `O`. It shares the agent stream, workflow events and cancellation handling of
+`AgentStep`. `TypedAgent<I, O>` runs the same step as a one-step `TypedWorkflow`. Both surfaces
+use the usual checkpoint store and outcome mapping, including distinguishing missing or invalid
+model output from a valid business rejection. The step can also decode checked response text
+under the same constraint as its agent. The checked-output correction template substitutes
+`{problem}` and defaults to the existing correction message.
+Guide: `docs/guide/5-multi-agent/06-typed-agent.md`.
 
 ### Orchestration design (planned, #13)
 
@@ -795,10 +835,19 @@ behavior. Legacy checkpoints must continue to load.
   The optional `orchestration` feature implements these as ordinary workflow nodes. The
   registry and transfer policies are versioned by the caller through the workflow version.
   Recovery checkpoints completed hops; tools within an interrupted hop are at-least-once.
-- **Review ([#35](https://github.com/kritrim-intel/tati/issues/35)).** Deterministic
-  reviewers and human verdicts can accept, request revision, or reject. Reviewer errors fail closed. Use the existing
-  pause and resume protocol. Bound rounds, detect stalls, honor configured exhaustion
-  behavior and shared budgets, and preserve completed rounds and human answers on resume.
+  [Typed teams (#41)](https://github.com/kritrim-intel/tati/issues/41) use
+  `HandoffTeam::build_typed::<O>` to install a shared submission tool in each
+  specialist's scoped tools. The typed `LastAgent` responder reads the submitted
+  JSON from the terminal hop. The result is a `TypedWorkflow<String, O>`, and
+  its final node schema participates in checkpoint compatibility. Typed agents
+  and teams share terminal submission validation and failure mapping.
+- **Review ([#35](https://github.com/kritrim-intel/tati/issues/35)).** The optional
+  `Review` combinator appends generator and reviewer nodes to an ordinary workflow. Each
+  saved node makes the candidate or verdict reusable on restart. Reviewers can accept,
+  request revision, reject, or pause for a typed human verdict. Stalls and round limits
+  use the configured exhaustion policy. Review errors and exhausted token budgets fail
+  closed. A review-local token limit counts saved generations after resume.
+  Guide: `docs/guide/5-multi-agent/07-human-review.md`.
 - **Plans and fan-out ([#36](https://github.com/kritrim-intel/tati/issues/36),
   [#37](https://github.com/kritrim-intel/tati/issues/37)).** Validate versioned plans
   against a host registry before dispatch, including stage structure, item limits and
@@ -839,11 +888,17 @@ parent future is dropped. Execution remains at least once with cooperative
 cancellation. A returned pause has no live child task to signal. Cancelling an
 active nested run does not establish a cancellation protocol for stored paused runs.
 
-A workflow checkpoint saves a paused status, while a durable agent session stores the
-questions and answer state. A non-agent review step can carry an existing interrupt
-via `StepError::Paused`, but needs a supported way to create questions and persist
-their identity and answers. The review slice should verify that seam and use an
-additive checkpoint change only if its chosen storage design requires one.
+A workflow step can raise a named, versioned question with `StepContext::request`. An
+additive checkpoint field stores pending requests and accepted answers for the current
+node. Older serialized checkpoints default missing metadata. Use `Checkpoint::new` to construct
+new records with those defaults. External Rust struct literals that enumerate every field must
+supply any added fields. `resume` checks IDs and schemas under the run claim and saves the new attempt
+with the schema-valid answers before dispatch. A retry through `run` reuses the saved answers.
+If a step's Rust deserializer rejects an answer, the runner removes only that answer, saves
+the question as pending again, and returns `CheckpointError::InvalidAnswers`. Replaying an
+interrupted attempt performs the same check when the step reaches the question. Checkpoints
+without a saved reason reopen the question with a null reason. Durable agent tool and hook pauses
+continue to store their questions in the agent session.
 
 **Outside the first orchestration release.** A second executor, hosted scheduling,
 arbitrary model-written DAGs, live plan mutation, exactly-once side effects,

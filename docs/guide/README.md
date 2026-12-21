@@ -79,7 +79,10 @@ More than one agent, or a fixed sequence of steps.
 | [Agent as a tool](5-multi-agent/01-agent-as-a-tool.md) | Expose an agent to another |
 | [Delegation](5-multi-agent/02-delegation.md) | A lead agent and a roster of specialists, with budgets |
 | [Workflow](5-multi-agent/03-workflow.md) | Steps with validated hand-offs, parallel groups, branches and resumable runs |
-| [Handoffs](5-multi-agent/04-handoff.md) | Transfer control between registered specialists and resume between hops |
+| [Handoffs](5-multi-agent/04-handoff.md) | Route between specialists, resume between hops, and return a typed decision |
+| [Typed workflows](5-multi-agent/05-typed-workflow.md) | Connect Rust types, classify outcomes and detect checkpoint schema changes |
+| [Typed agents](5-multi-agent/06-typed-agent.md) | Submit Rust values through tools and call an agent as a typed workflow step |
+| [Human answers and bounded review](5-multi-agent/07-human-review.md) | Pause a step, resume with typed answers, and review within round and token limits |
 
 ## 6. Quality
 

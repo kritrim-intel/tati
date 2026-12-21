@@ -212,3 +212,40 @@ async fn retries_used_before_a_pause_stay_used() {
     assert_eq!(done.finish_reason, FinishReason::Error);
     assert_eq!(model.call_count(), 3);
 }
+
+#[tokio::test]
+async fn corrective_user_message_preserves_the_default_and_honors_the_template_byte_for_byte() {
+    let problem = "output is not valid JSON: expected ident at line 1 column 2";
+    for (template, expected) in [
+        (
+            None,
+            format!(
+                "Your answer was rejected: {problem}. Reply again with only JSON in the required format."
+            ),
+        ),
+        (
+            Some("retry  \n({problem}) [{problem}]\n"),
+            format!("retry  \n({problem}) [{problem}]\n"),
+        ),
+    ] {
+        let model = Arc::new(MockModel::from_texts(["no", GOOD]));
+        let builder = Agent::builder("reviewer", model.clone())
+            .instructions("Review.")
+            .output_checked(constraint(), 1);
+        let builder = match template {
+            Some(template) => builder.output_correction(template),
+            None => builder,
+        };
+        let response = builder
+            .build()
+            .unwrap()
+            .run("go", Context::new())
+            .await
+            .unwrap();
+        assert_eq!(response.finish_reason, FinishReason::EndTurn);
+        assert_eq!(
+            last_user(&model.requests()[1].messages).as_bytes(),
+            expected.as_bytes()
+        );
+    }
+}

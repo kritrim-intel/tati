@@ -23,14 +23,24 @@ pub struct ValidationError {
 /// against the whole schema, `pattern` and `format` included. All problems are reported
 /// together so the model can fix them in one retry.
 pub fn validate_args(schema: &Value, args: &Value) -> Result<(), ValidationError> {
+    validate_args_with_formats(schema, args, true)
+}
+
+pub(crate) fn validate_args_with_formats(
+    schema: &Value,
+    args: &Value,
+    validate_formats: bool,
+) -> Result<(), ValidationError> {
+    #[cfg(not(feature = "jsonschema"))]
+    let _ = validate_formats;
     let mut problems = Vec::new();
-    check(schema, args, "", &mut problems);
+    check(schema, args, "", &mut problems, Validation::JsonSchema);
     // The full validator decides: the checks above ignore keywords such as `pattern`, so
     // they can misjudge a `oneOf`. Their wording is kept for what both refuse.
     #[cfg(feature = "jsonschema")]
     {
         let mut whole = Vec::new();
-        full::check(schema, args, &mut whole);
+        full::check(schema, args, validate_formats, &mut whole);
         if whole.is_empty() {
             problems.clear();
         } else if problems.is_empty() {
@@ -42,6 +52,28 @@ pub fn validate_args(schema: &Value, args: &Value) -> Result<(), ValidationError
     } else {
         Err(ValidationError { problems })
     }
+}
+
+/// Check a persisted answer with the workflow schema subset and Rust scalar representations.
+pub(crate) fn validate_answer(schema: &Value, value: &Value) -> Result<(), ValidationError> {
+    let mut problems = Vec::new();
+    check(schema, value, "", &mut problems, Validation::WorkflowAnswer);
+    if !problems.is_empty() {
+        return Err(ValidationError { problems });
+    }
+    #[cfg(feature = "jsonschema")]
+    full::check(schema, value, false, &mut problems);
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(ValidationError { problems })
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Validation {
+    JsonSchema,
+    WorkflowAnswer,
 }
 
 /// The whole of JSON Schema, from the `jsonschema` crate. It is built without its default
@@ -56,14 +88,23 @@ pub(super) mod full {
 
     /// The validator for `schema`, or why it is not a schema that can be checked.
     pub(crate) fn compile(schema: &Value) -> Result<Validator, String> {
+        compile_with_formats(schema, true)
+    }
+
+    fn compile_with_formats(schema: &Value, validate_formats: bool) -> Result<Validator, String> {
         jsonschema::options()
-            .should_validate_formats(true)
+            .should_validate_formats(validate_formats)
             .build(schema)
             .map_err(|error| error.masked().to_string())
     }
 
-    pub(super) fn check(schema: &Value, value: &Value, out: &mut Vec<String>) {
-        let validator = match compile(schema) {
+    pub(super) fn check(
+        schema: &Value,
+        value: &Value,
+        validate_formats: bool,
+        out: &mut Vec<String>,
+    ) {
+        let validator = match compile_with_formats(schema, validate_formats) {
             Ok(validator) => validator,
             Err(error) => return out.push(format!("the schema cannot be checked: {error}")),
         };
@@ -80,7 +121,7 @@ pub(super) mod full {
     }
 }
 
-fn check(schema: &Value, value: &Value, path: &str, out: &mut Vec<String>) {
+fn check(schema: &Value, value: &Value, path: &str, out: &mut Vec<String>, validation: Validation) {
     if schema == &Value::Bool(false) {
         out.push(if path.is_empty() {
             "no value is allowed here".to_owned()
@@ -100,14 +141,22 @@ fn check(schema: &Value, value: &Value, path: &str, out: &mut Vec<String>) {
         }
     };
 
+    let integer_format = schema.get("format").and_then(Value::as_str);
     if let Some(types) = schema.get("type")
-        && !type_matches(types, value)
+        && !type_matches(types, value, validation, integer_format)
     {
-        out.push(at(format!(
-            "expected {}, got {}",
-            describe_types(types),
-            type_name(value)
-        )));
+        let message = if matches!(validation, Validation::WorkflowAnswer)
+            && type_matches(types, value, Validation::JsonSchema, integer_format)
+        {
+            "integer encoding or range is invalid for this Rust type".into()
+        } else {
+            format!(
+                "expected {}, got {}",
+                describe_types(types),
+                type_name(value)
+            )
+        };
+        out.push(at(message));
         return; // deeper checks would only add noise
     }
     if let Some(options) = schema.get("enum").and_then(Value::as_array)
@@ -125,7 +174,7 @@ fn check(schema: &Value, value: &Value, path: &str, out: &mut Vec<String>) {
     }
     if let Some(all) = schema.get("allOf").and_then(Value::as_array) {
         for sub in all {
-            check(sub, value, path, out);
+            check(sub, value, path, out, validation);
         }
     }
     let matching = |branches: &[Value]| {
@@ -133,7 +182,7 @@ fn check(schema: &Value, value: &Value, path: &str, out: &mut Vec<String>) {
             .iter()
             .filter(|b| {
                 let mut scratch = Vec::new();
-                check(b, value, path, &mut scratch);
+                check(b, value, path, &mut scratch, validation);
                 scratch.is_empty()
             })
             .count()
@@ -175,15 +224,26 @@ fn check(schema: &Value, value: &Value, path: &str, out: &mut Vec<String>) {
     }
 
     match value {
-        Value::Object(map) => check_object(schema, map, path, out),
+        Value::Object(map) => check_object(schema, map, path, out, validation),
         Value::Array(items) => {
             if let Some(item_schema) = schema.get("items") {
                 for (i, item) in items.iter().enumerate() {
-                    check(item_schema, item, &format!("{path}/{i}"), out);
+                    check(item_schema, item, &format!("{path}/{i}"), out, validation);
                 }
             }
         }
         Value::String(text) => {
+            if matches!(validation, Validation::WorkflowAnswer) {
+                let valid = match schema.get("format").and_then(Value::as_str) {
+                    Some("ip") => text.parse::<std::net::IpAddr>().is_ok(),
+                    Some("ipv4") => text.parse::<std::net::Ipv4Addr>().is_ok(),
+                    Some("ipv6") => text.parse::<std::net::Ipv6Addr>().is_ok(),
+                    _ => true,
+                };
+                if !valid {
+                    out.push(at("invalid IP address".into()));
+                }
+            }
             let length = u64::try_from(text.chars().count()).unwrap_or(u64::MAX);
             if let Some(min) = schema.get("minLength").and_then(Value::as_u64)
                 && length < min
@@ -205,6 +265,7 @@ fn check_object(
     map: &Map<String, Value>,
     path: &str,
     out: &mut Vec<String>,
+    validation: Validation,
 ) {
     let at = |msg: String| {
         if path.is_empty() {
@@ -223,28 +284,40 @@ fn check_object(
     let props = schema.get("properties").and_then(Value::as_object);
     for (name, value) in map {
         match props.and_then(|p| p.get(name)) {
-            Some(sub) => check(sub, value, &format!("{path}/{name}"), out),
+            Some(sub) => check(sub, value, &format!("{path}/{name}"), out, validation),
             None => match schema.get("additionalProperties") {
                 Some(Value::Bool(false)) => out.push(at(format!("unknown field `{name}`"))),
-                Some(sub @ Value::Object(_)) => check(sub, value, &format!("{path}/{name}"), out),
+                Some(sub @ Value::Object(_)) => {
+                    check(sub, value, &format!("{path}/{name}"), out, validation)
+                }
                 _ => {}
             },
         }
     }
 }
 
-fn type_matches(types: &Value, value: &Value) -> bool {
+fn type_matches(
+    types: &Value,
+    value: &Value,
+    validation: Validation,
+    format: Option<&str>,
+) -> bool {
     match types {
-        Value::String(t) => single_type_matches(t, value),
+        Value::String(t) => single_type_matches(t, value, validation, format),
         Value::Array(ts) => ts
             .iter()
             .filter_map(Value::as_str)
-            .any(|t| single_type_matches(t, value)),
+            .any(|t| single_type_matches(t, value, validation, format)),
         _ => true,
     }
 }
 
-fn single_type_matches(kind: &str, value: &Value) -> bool {
+fn single_type_matches(
+    kind: &str,
+    value: &Value,
+    validation: Validation,
+    format: Option<&str>,
+) -> bool {
     match kind {
         "string" => value.is_string(),
         "boolean" => value.is_boolean(),
@@ -253,9 +326,26 @@ fn single_type_matches(kind: &str, value: &Value) -> bool {
         "object" => value.is_object(),
         "number" => value.is_number(),
         "integer" => match value {
-            Value::Number(n) => {
-                n.is_i64() || n.is_u64() || n.as_f64().is_some_and(|f| f.fract() == 0.0)
-            }
+            Value::Number(n) => match (validation, format) {
+                (Validation::WorkflowAnswer, Some("int32")) => {
+                    n.as_i64().is_some_and(|n| i32::try_from(n).is_ok())
+                }
+                (Validation::WorkflowAnswer, Some("int64")) => n.as_i64().is_some(),
+                (Validation::WorkflowAnswer, Some("int")) => {
+                    n.as_i64().is_some_and(|n| isize::try_from(n).is_ok())
+                }
+                (Validation::WorkflowAnswer, Some("uint32")) => {
+                    n.as_u64().is_some_and(|n| u32::try_from(n).is_ok())
+                }
+                (Validation::WorkflowAnswer, Some("uint64" | "uint128")) => n.as_u64().is_some(),
+                (Validation::WorkflowAnswer, Some("uint")) => {
+                    n.as_u64().is_some_and(|n| usize::try_from(n).is_ok())
+                }
+                (Validation::WorkflowAnswer, _) => n.is_i64() || n.is_u64(),
+                (Validation::JsonSchema, _) => {
+                    n.is_i64() || n.is_u64() || n.as_f64().is_some_and(|f| f.fract() == 0.0)
+                }
+            },
             _ => false,
         },
         _ => true, // unknown type keyword: do not reject

@@ -407,6 +407,9 @@ impl Session {
                     self.save().await?;
                 }
                 durable.finalize(self.revision, keep_journal).await?;
+                if let Some(meter) = &meter {
+                    meter.recover_cached(response.usage);
+                }
                 return Ok(response);
             }
             if let Some(mut paused) = durable.record.paused.clone() {
@@ -441,6 +444,9 @@ impl Session {
                     durable.save().await?;
                 }
                 durable.model = paused.model;
+                if let Some(meter) = &meter {
+                    meter.recover_cached(paused.usage);
+                }
                 (context, start)
             } else {
                 if answers.is_some() {

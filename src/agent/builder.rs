@@ -3,6 +3,9 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use schemars::JsonSchema;
+use serde::{Serialize, de::DeserializeOwned};
+use serde_json::Value;
 use thiserror::Error;
 
 use super::{Agent, Plugin};
@@ -12,7 +15,9 @@ use crate::output::OutputConstraint;
 use crate::runtime::{
     CancelPolicy, ContextPolicy, Hook, LoopConfig, RunLimits, ToolExecution, ToolRepairPolicy,
 };
-use crate::tool::{LiveTools, Tool, ToolMiddleware, ToolSet, ToolSetError, ToolSource};
+use crate::tool::{
+    FunctionTool, LiveTools, Tool, ToolMiddleware, ToolOutput, ToolSet, ToolSetError, ToolSource,
+};
 
 /// Why [`AgentBuilder::build`] refused a configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -69,6 +74,12 @@ pub enum AgentBuildError {
     /// would end the run before the tool ran.
     #[error("tool `{0}` cannot be both a stop tool and a background tool")]
     BackgroundStopTool(String),
+    /// More than one terminal submit tool was configured.
+    #[error("an agent can have only one submit tool")]
+    MultipleSubmitTools,
+    /// The submit type cannot be represented by object arguments.
+    #[error("submit tool `{0}` must have an object parameter schema")]
+    NonObjectSubmit(String),
     /// Background tools need `ToolExecution::Concurrent`: sequential execution runs one
     /// tool at a time, which a task that goes on would break.
     #[error("background tools cannot be combined with sequential tool execution")]
@@ -82,6 +93,8 @@ impl From<AgentBuildError> for crate::Error {
 }
 
 const DEFAULT_MAX_TOOL_RETRIES: usize = 3;
+const DEFAULT_OUTPUT_CORRECTION: &str = "Your answer was rejected: {problem}. \
+    Reply again with only JSON in the required format.";
 
 /// Builder for [`Agent`]. `build()` validates everything.
 pub struct AgentBuilder {
@@ -93,6 +106,9 @@ pub struct AgentBuilder {
     max_iterations: usize,
     finalize_on_exhaustion: bool,
     stop_at_tools: Vec<String>,
+    submit_tool: Option<Arc<dyn Tool>>,
+    submit_error: Option<AgentBuildError>,
+    output_correction: String,
     response_format: Option<ResponseFormat>,
     checked_output: Option<(OutputConstraint, usize)>,
     cancel_policy: CancelPolicy,
@@ -125,6 +141,9 @@ impl AgentBuilder {
             max_iterations: 10,
             finalize_on_exhaustion: false,
             stop_at_tools: Vec::new(),
+            submit_tool: None,
+            submit_error: None,
+            output_correction: DEFAULT_OUTPUT_CORRECTION.into(),
             response_format: None,
             checked_output: None,
             cancel_policy: CancelPolicy::default(),
@@ -240,6 +259,40 @@ impl AgentBuilder {
     /// be a registered tool.
     pub fn stop_at_tools<S: Into<String>>(mut self, names: impl IntoIterator<Item = S>) -> Self {
         self.stop_at_tools = names.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Register a terminal tool whose object arguments describe the submitted Rust value.
+    ///
+    /// Arguments are validated as for any other tool. A submit tool is always a stop tool,
+    /// even if [`stop_at_tools`](Self::stop_at_tools) is set later. Decode the result with
+    /// [`AgentResponse::submitted`](crate::runtime::AgentResponse::submitted).
+    /// Build fails if the name collides or the derived schema does not describe objects.
+    pub fn submit<T: JsonSchema + DeserializeOwned + Serialize + 'static>(
+        mut self,
+        name: &str,
+    ) -> Self {
+        if self.submit_tool.is_some() {
+            self.submit_error
+                .get_or_insert(AgentBuildError::MultipleSubmitTools);
+            return self;
+        }
+        let tool = match submission_tool::<T>(name) {
+            Ok(tool) => tool,
+            Err(error) => {
+                self.submit_error.get_or_insert(error);
+                return self;
+            }
+        };
+        self.submit_tool = Some(tool.clone());
+        self.tool_shared(tool)
+    }
+
+    /// Set the corrective user message sent by [`output_checked`](Self::output_checked).
+    /// Every literal `{problem}` is replaced by the validation error text.
+    #[must_use]
+    pub fn output_correction(mut self, template: impl Into<String>) -> Self {
+        self.output_correction = template.into();
         self
     }
 
@@ -443,6 +496,9 @@ impl AgentBuilder {
         if let Some(e) = self.plugin_error {
             return Err(e);
         }
+        if let Some(error) = self.submit_error {
+            return Err(error);
+        }
         let tools = self.tools;
         // What plugins add to the system prompt comes after the agent's own instructions.
         let mut instructions = self.instructions;
@@ -462,8 +518,13 @@ impl AgentBuilder {
             return Err(AgentBuildError::UnknownBackgroundTool(unknown.clone()));
         }
         if let Some(policy) = &self.background {
-            if let Some(stop) = self.stop_at_tools.iter().find(|n| policy.contains(n)) {
-                return Err(AgentBuildError::BackgroundStopTool(stop.clone()));
+            let mut stops = self
+                .stop_at_tools
+                .iter()
+                .map(String::as_str)
+                .chain(self.submit_tool.as_ref().map(|tool| tool.name()));
+            if let Some(stop) = stops.find(|name| policy.contains(name)) {
+                return Err(AgentBuildError::BackgroundStopTool(stop.to_owned()));
             }
             if self.tool_execution == crate::runtime::ToolExecution::Sequential {
                 return Err(AgentBuildError::BackgroundSequential);
@@ -491,7 +552,9 @@ impl AgentBuilder {
                 #[cfg(feature = "orchestration")]
                 preferred_stop_tool: None,
                 stop_at_tools: self.stop_at_tools.into_iter().collect::<HashSet<_>>(),
+                submit_tool: self.submit_tool,
                 response_format: self.response_format,
+                output_correction: self.output_correction,
                 checked_output: self.checked_output,
                 cancel_policy: self.cancel_policy,
                 tool_execution: self.tool_execution,
@@ -509,4 +572,31 @@ impl AgentBuilder {
             }),
         })
     }
+}
+
+pub(crate) fn submission_tool<T: JsonSchema + DeserializeOwned + Serialize + 'static>(
+    name: &str,
+) -> Result<Arc<dyn Tool>, AgentBuildError> {
+    let tool = FunctionTool::new_raw::<T, _>(name, "Submit the final result.", |args, ctx| {
+        let content = args.to_string();
+        ctx.call_link().lock().submission = Some(content.clone());
+        Ok(ToolOutput::new(content))
+    });
+    if !is_object_schema(&tool.parameters()) {
+        return Err(AgentBuildError::NonObjectSubmit(name.to_owned()));
+    }
+    Ok(Arc::new(tool.with_object_parameters()))
+}
+
+/// An object can be described directly, or through schema combinators (e.g. tagged enums).
+fn is_object_schema(schema: &Value) -> bool {
+    schema["type"] == "object"
+        || ["anyOf", "oneOf"].iter().any(|key| {
+            schema[*key]
+                .as_array()
+                .is_some_and(|arms| !arms.is_empty() && arms.iter().all(is_object_schema))
+        })
+        || schema["allOf"]
+            .as_array()
+            .is_some_and(|arms| arms.iter().any(is_object_schema))
 }

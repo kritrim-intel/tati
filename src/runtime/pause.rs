@@ -51,6 +51,9 @@ pub(crate) struct PausedCall {
     /// A finished call that ends the run once the batch is complete.
     #[serde(default)]
     pub stop: bool,
+    /// The completed result came from the configured submit tool.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) submitted: bool,
     /// The call as the hooks left it. An approval holds only for exactly this.
     #[serde(default)]
     pub ran: Option<ToolCall>,

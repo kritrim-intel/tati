@@ -101,7 +101,11 @@ pub(crate) struct Durable {
 pub(crate) enum ToolRecord {
     Fresh,
     Retry(usize),
-    Complete(ToolOutput, bool),
+    Complete {
+        output: ToolOutput,
+        stop: bool,
+        submitted: bool,
+    },
 }
 
 impl Durable {
@@ -257,9 +261,19 @@ impl Durable {
             .ok_or_else(|| self.corrupt("missing model operation"))?;
         match self.record.journal.tool(model, call) {
             None => Ok(ToolRecord::Fresh),
-            Some((_, Operation::ToolCompleted { output, stop, .. })) => {
-                Ok(ToolRecord::Complete(output.clone(), *stop))
-            }
+            Some((
+                _,
+                Operation::ToolCompleted {
+                    output,
+                    stop,
+                    submitted,
+                    ..
+                },
+            )) => Ok(ToolRecord::Complete {
+                output: output.clone(),
+                stop: *stop,
+                submitted: *submitted,
+            }),
             Some((sequence, Operation::ToolStarted { waiting: true, .. })) => {
                 Ok(ToolRecord::Retry(sequence))
             }
@@ -279,7 +293,11 @@ impl Durable {
                             .recover_tool(sequence, RecoveryAction::Fail(message.clone()))
                             .map_err(|error| self.corrupt(error))?;
                         self.save().await?;
-                        Ok(ToolRecord::Complete(ToolOutput::error(message), false))
+                        Ok(ToolRecord::Complete {
+                            output: ToolOutput::error(message),
+                            stop: false,
+                            submitted: false,
+                        })
                     }
                     None => Err(SessionError::RecoveryRequired { operation }),
                 }
@@ -327,7 +345,7 @@ impl Durable {
             .journal
             .tool_started(sequence, call.clone())
             .map_err(|error| self.corrupt(error))?;
-        self.complete_tool(sequence, output, stop).await
+        self.complete_tool(sequence, output, stop, false).await
     }
 
     pub async fn start_tool(&mut self, call: &ToolCall) -> Result<usize, SessionError> {
@@ -356,10 +374,11 @@ impl Durable {
         sequence: usize,
         output: ToolOutput,
         stop: bool,
+        submitted: bool,
     ) -> Result<(), SessionError> {
         self.record
             .journal
-            .tool_completed(sequence, output, stop)
+            .tool_completed(sequence, output, stop, submitted)
             .map_err(|error| self.corrupt(error))?;
         self.save().await
     }

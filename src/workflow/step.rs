@@ -5,6 +5,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use schemars::{JsonSchema, generate::SchemaSettings};
+use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
@@ -14,6 +16,18 @@ use crate::error::ModelError;
 use crate::model::FinishReason;
 use crate::output::OutputError;
 use crate::tool::{UsageSink, ValidationError};
+
+use super::schema::check_enforceable;
+
+/// Durable node identity and checkpoint answers for this attempt.
+#[derive(Clone)]
+pub(crate) struct DurableStep {
+    pub(super) run: super::RunId,
+    pub(super) attempt: u64,
+    pub(super) key: String,
+    pub(super) workflow_version: Arc<str>,
+    pub(super) answers: Arc<super::answer::AnswerState>,
+}
 
 /// Receives [`WorkflowEvent`]s. Set with `WorkflowBuilder::observer`.
 pub(crate) type Observer = Arc<dyn Fn(&WorkflowEvent) + Send + Sync>;
@@ -66,7 +80,7 @@ pub struct StepContext {
     step: String,
     cancel: CancellationToken,
     observer: Option<Observer>,
-    durable: Option<(super::RunId, u64, String)>,
+    durable: Option<DurableStep>,
     pub(crate) meter: UsageSink,
 }
 
@@ -97,22 +111,86 @@ impl StepContext {
         }
     }
 
-    pub(crate) fn with_durable(mut self, durable: Option<(super::RunId, u64, String)>) -> Self {
+    pub(crate) fn with_durable(mut self, durable: Option<DurableStep>) -> Self {
         self.durable = durable;
         self
     }
 
     /// Durable run identity, if this is a resumable run.
     pub fn run_id(&self) -> Option<&super::RunId> {
-        self.durable.as_ref().map(|d| &d.0)
+        self.durable.as_ref().map(|d| &d.run)
     }
     /// Current node attempt, starting at one.
     pub fn attempt(&self) -> Option<u64> {
-        self.durable.as_ref().map(|d| d.1)
+        self.durable.as_ref().map(|d| d.attempt)
     }
     /// Stable key shared by attempts of the same node.
     pub fn idempotency_key(&self) -> Option<&str> {
-        self.durable.as_ref().map(|d| d.2.as_str())
+        self.durable.as_ref().map(|d| d.key.as_str())
+    }
+
+    /// Ask for a typed answer in a resumable workflow step. Propagate the error with `?`
+    /// to checkpoint the question. On re-entry this returns the accepted answer.
+    ///
+    /// Use a distinct name for each question in a step and change the version when its
+    /// answer contract changes. The step restarts from the beginning when an answer arrives.
+    pub fn request<R: JsonSchema + DeserializeOwned>(
+        &self,
+        name: &str,
+        version: &str,
+        reason: impl Serialize,
+    ) -> Result<R, StepError> {
+        let durable = self.durable.as_ref().ok_or_else(|| {
+            StepError::Failed("workflow questions require a resumable run".into())
+        })?;
+        if name.is_empty() || version.is_empty() {
+            return Err(StepError::Failed(
+                "a workflow question needs a name and version".into(),
+            ));
+        }
+        let schema = SchemaSettings::draft2020_12()
+            .with(|settings| settings.inline_subschemas = true)
+            .into_generator()
+            .into_root_schema_for::<R>();
+        let schema =
+            serde_json::to_value(schema).map_err(|error| StepError::Encode(error.to_string()))?;
+        check_enforceable(&schema)
+            .map_err(|error| StepError::Failed(format!("unsupported answer schema: {error}")))?;
+        // Length prefixes preserve identity even when application names contain separators.
+        let id = [
+            self.workflow(),
+            &durable.workflow_version,
+            self.step(),
+            name,
+            version,
+        ]
+        .into_iter()
+        .fold(durable.key.clone(), |mut id, part| {
+            use std::fmt::Write as _;
+            let _ = write!(id, "/{}:{part}", part.len());
+            id
+        });
+        let request = |reason| super::Request {
+            id: id.clone(),
+            name: name.into(),
+            version: version.into(),
+            reason,
+            schema: schema.clone(),
+        };
+        if let Some(answer) = durable.answers.accepted.get(&id) {
+            if answer.schema != schema {
+                return Err(StepError::Failed("accepted answer schema changed".into()));
+            }
+            return serde_json::from_value(answer.value.clone()).map_err(|error| {
+                StepError::AnswerDecode {
+                    request: Box::new(request(answer.reason.clone())),
+                    reason: error.to_string(),
+                }
+            });
+        }
+        let reason =
+            serde_json::to_value(reason).map_err(|error| StepError::Encode(error.to_string()))?;
+        Err(StepError::AwaitingAnswers(vec![request(reason)]))
     }
 
     pub(crate) fn emit(&self, kind: WorkflowEventKind) {
@@ -153,6 +231,29 @@ impl StepContext {
 #[derive(Debug, Clone, PartialEq, Error)]
 #[non_exhaustive]
 pub enum StepError {
+    /// A reviewer explicitly rejected a candidate.
+    #[cfg(feature = "orchestration")]
+    #[error("review rejected the candidate: {reason}")]
+    ReviewRejected {
+        /// The reviewer's reason for rejection.
+        reason: String,
+    },
+    /// A reviewer returned an error while checking a candidate.
+    #[cfg(feature = "orchestration")]
+    #[error("reviewer failed: {0}")]
+    ReviewerFailed(String),
+    /// The reviewer asked for more revisions than configured.
+    #[cfg(feature = "orchestration")]
+    #[error("review round limit reached")]
+    ReviewRoundLimit,
+    /// Repeating the candidate or feedback stopped a review.
+    #[cfg(feature = "orchestration")]
+    #[error("review stalled")]
+    ReviewStalled,
+    /// Generation reached the review or workflow token limit before acceptance.
+    #[cfg(feature = "orchestration")]
+    #[error("review token budget exhausted")]
+    ReviewBudgetExhausted,
     /// A specialist requested a transfer after the configured hop limit.
     #[cfg(feature = "orchestration")]
     #[error("handoff hop limit reached")]
@@ -166,6 +267,20 @@ pub enum StepError {
     /// The step's output does not match its output schema.
     #[error("output does not match the schema: {0}")]
     InvalidOutput(ValidationError),
+    /// JSON data does not decode as the typed step input or final workflow output.
+    #[error("workflow data could not be decoded: {0}")]
+    Decode(String),
+    /// A schema-valid human answer could not decode as the requested Rust type.
+    #[error("workflow answer could not be decoded: {reason}")]
+    AnswerDecode {
+        /// The question to reopen for a replacement answer.
+        request: Box<super::Request>,
+        /// The reason the deserializer rejected the answer.
+        reason: String,
+    },
+    /// A typed workflow input or step output could not be serialized as JSON.
+    #[error("workflow data could not be encoded: {0}")]
+    Encode(String),
     /// The agent's model call failed.
     #[error("model call failed: {0}")]
     Model(ModelError),
@@ -175,6 +290,9 @@ pub enum StepError {
         /// Stable operation ID for `AgentStep::with_recovery`.
         operation: String,
     },
+    /// A workflow step is waiting for typed answers.
+    #[error("the workflow step is waiting for answers")]
+    AwaitingAnswers(Vec<super::Request>),
     /// A durable agent step is waiting for answers.
     #[error("the agent is waiting for answers")]
     Paused(Vec<crate::runtime::Interrupt>),

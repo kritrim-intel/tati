@@ -172,3 +172,7 @@ required-features = ["eval"]
 [[example]]
 name = "handoff"
 required-features = ["orchestration"]
+
+[[example]]
+name = "typed_handoff"
+required-features = ["orchestration"]

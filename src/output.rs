@@ -176,6 +176,9 @@ pub enum OutputError {
     /// final text is not an answer even if it looks like JSON.
     #[error("the run did not finish with a complete answer: {0}")]
     Incomplete(FinishReason),
+    /// The run ended without the terminal submit tool.
+    #[error("the run ended without a submission")]
+    MissingSubmission,
     /// There was no text to decode.
     #[error("the model produced no output")]
     Empty,

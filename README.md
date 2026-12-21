@@ -91,7 +91,9 @@ is limited to that origin. See the [model client guide](docs/guide/2-models/02-m
 
 TaTi is available on crates.io as [`tati`](https://crates.io/crates/tati). The repository includes core types, the OpenAI-compatible client for Ollama and
 llama.cpp, tools, the agent loop, retry, constrained output, context management, hooks,
-approval and resume, sessions, memory (in RAM or in a file), agents as tools, delegation, workflows with optional time and token limits, and optional
+approval and resume, sessions, memory (in RAM or in a file), agents as tools, delegation, [typed agents](docs/guide/5-multi-agent/06-typed-agent.md), [typed workflows](docs/guide/5-multi-agent/05-typed-workflow.md) with
+resumable checkpoints, [typed human answers](docs/guide/5-multi-agent/07-human-review.md),
+optional workflow time and token limits, and optional
 sandboxed tools and an MCP client. An agent can also be described by a [JSON document](docs/guide/4-agents/11-declarative-config.md), with tools and secrets supplied by code and environment. The guides cover each topic.
 
 ## Documentation
@@ -112,7 +114,7 @@ The default build has no optional parts.
 | `eval` | [Import labeled records](examples/eval_import.rs), split and run evaluation datasets repeatedly, evaluate scripted conversations, store and compare snapshots, judge saved answers side by side, benchmark named variants, and re-evaluate saved trajectories; token checks account for calls through model middleware and report incomplete usage. |
 | `eval-ui` | Serve an embedded evaluation UI on localhost for browsing and comparing snapshots or running registered suites. |
 | `eval-sqlite` | Store datasets, named eval sets, and evaluation snapshots in SQLite. Also enables `eval`. |
-| `orchestration` | [Typed agent handoffs](docs/guide/5-multi-agent/04-handoff.md) with bounded routing, resumable hops, and verbatim forwarding. |
+| `orchestration` | [Agent handoffs](docs/guide/5-multi-agent/04-handoff.md) with bounded routing, resumable hops, verbatim forwarding, optional typed submissions, and [bounded review](docs/guide/5-multi-agent/07-human-review.md). |
 | `tracing` | Runs, model calls, tool calls and recall are reported as [`tracing` spans and events](docs/guide/6-quality/04-observability.md), without content. |
 | `otel` | [Export traces to Jaeger or any OTLP backend](docs/guide/6-quality/04-observability.md#export-to-jaeger-or-another-otlp-backend): set `TATI_ENABLE_OTEL=true`, no telemetry code. Implies `tracing`; no content is exported. |
 | `jsonschema` | Tool arguments are checked against [every JSON Schema keyword](docs/guide/1-tools/01-tools.md#every-keyword), `pattern` and `format` included. |

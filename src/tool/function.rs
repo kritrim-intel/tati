@@ -91,9 +91,35 @@ impl FunctionTool {
                 Err(error) => Box::pin(std::future::ready(Err(error.into()))),
             }
         });
+        Self::from_handler::<A>(name.into(), description.into(), handler)
+    }
+
+    /// Keep the validated JSON for a tool whose result needs the original fields.
+    pub(crate) fn new_raw<A, F>(name: &str, description: &str, handler: F) -> Self
+    where
+        A: JsonSchema + DeserializeOwned,
+        F: Fn(Value, ToolContext) -> Result<ToolOutput, ToolError> + Send + Sync + 'static,
+    {
+        Self::from_handler::<A>(
+            name.into(),
+            description.into(),
+            Box::new(move |args, ctx| {
+                let result = serde_json::from_value::<A>(args.clone())
+                    .map_err(ToolError::from)
+                    .and_then(|_| handler(args, ctx));
+                Box::pin(std::future::ready(result))
+            }),
+        )
+    }
+
+    fn from_handler<A: JsonSchema + DeserializeOwned>(
+        name: String,
+        description: String,
+        handler: Handler,
+    ) -> Self {
         Self {
-            name: name.into(),
-            description: description.into(),
+            name,
+            description,
             parameters: schema_for::<A>(),
             approval: Approval::Never,
             output_schema: None,
@@ -101,6 +127,18 @@ impl FunctionTool {
             handler,
             checker: check_type::<A>,
         }
+    }
+
+    pub(crate) fn with_object_parameters(mut self) -> Self {
+        if self.parameters.get("type").is_none() {
+            self.parameters["type"] = Value::String("object".into());
+            if self.parameters.get("additionalProperties").is_none() {
+                // A combinator's arms own the field constraints. Closing the root would
+                // instead reject fields defined by the arms.
+                self.parameters["additionalProperties"] = Value::Object(Default::default());
+            }
+        }
+        self
     }
 
     /// Set whether a call needs approval first (default [`Approval::Never`]).

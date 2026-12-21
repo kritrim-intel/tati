@@ -26,6 +26,9 @@ fn legacy_structure() -> bool {
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum CheckpointError {
+    /// A workflow answer batch was stale, incomplete or invalid.
+    #[error("invalid workflow answers: {0}")]
+    InvalidAnswers(String),
     /// The rename committed, but syncing its directory failed; reload to discover the revision.
     #[error("checkpoint committed but directory sync failed: {0}")]
     Durability(std::io::Error),
@@ -129,7 +132,7 @@ pub enum CheckpointStatus {
     Ready,
     /// A node was started and its completion is not yet recorded.
     Running,
-    /// An agent step is waiting for input.
+    /// A workflow or agent step is waiting for input.
     Paused,
     /// The current node returned an error.
     Failed,
@@ -150,8 +153,21 @@ pub struct CheckpointInspection {
     pub attempts: Vec<u64>,
 }
 
+/// Schema identity of one step, including an arm or a parallel child.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct NodeSchemas {
+    /// The step's unique name within the workflow.
+    pub name: String,
+    /// The input schema, when the workflow declares one.
+    pub input: Option<Value>,
+    /// The output schema, when the workflow declares one.
+    pub output: Option<Value>,
+}
+
 /// The state of one run: the workflow it belongs to, its input and the nodes completed so far,
 /// in order. Written by a [`CheckpointStore`] after each node.
+/// Use [`Checkpoint::new`] to construct an empty record with the current metadata defaults.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Checkpoint {
     /// Format version; [`CHECKPOINT_VERSION`] for checkpoints this crate writes.
@@ -177,9 +193,17 @@ pub struct Checkpoint {
     /// Encoded node kinds and child names; absent on legacy checkpoints.
     #[serde(default)]
     pub structure: Option<Vec<Vec<String>>>,
+    /// The input and output schema of each named step and group child, in workflow order.
+    /// Older checkpoints may lack this identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schemas: Option<Vec<NodeSchemas>>,
     /// Whether this record predates structure metadata.
     #[serde(default = "legacy_structure")]
     pub legacy_structure: bool,
+    /// Pending questions and accepted answers for the current workflow node.
+    #[serde(default, skip_serializing_if = "super::answer::AnswerState::is_empty")]
+    #[doc(hidden)]
+    pub answers: super::answer::AnswerState,
     /// Completed nodes, first to last.
     pub completed: Vec<CheckpointEntry>,
 }
@@ -199,8 +223,10 @@ impl Checkpoint {
             status: CheckpointStatus::Ready,
             attempts: vec![0; nodes.len()],
             structure: None,
+            schemas: None,
             legacy_structure: false,
             completed: Vec::new(),
+            answers: super::answer::AnswerState::default(),
         }
     }
 
@@ -208,6 +234,7 @@ impl Checkpoint {
         if self.version != CHECKPOINT_VERSION {
             return Err(CheckpointError::UnsupportedVersion(self.version));
         }
+        self.answers.validate(self.status)?;
         if self.nodes.is_empty()
             || self.nodes.iter().any(String::is_empty)
             || self
@@ -300,6 +327,7 @@ impl Checkpoint {
         input: &Value,
         nodes: &[&str],
         structure: &[Vec<String>],
+        schemas: &[NodeSchemas],
     ) -> Result<(), CheckpointError> {
         self.validate()?;
         if self.structure.is_none() && !self.legacy_structure {
@@ -336,6 +364,18 @@ impl Checkpoint {
             .is_some_and(|saved| saved != structure)
         {
             return Err(CheckpointError::Mismatch("node structure changed".into()));
+        }
+        if let Some(saved) = &self.schemas {
+            for index in 0..saved.len().max(schemas.len()) {
+                let current = schemas.get(index);
+                let stored = saved.get(index);
+                if current != stored {
+                    let name = current.or(stored).map_or("(unknown)", |entry| &entry.name);
+                    return Err(CheckpointError::Mismatch(format!(
+                        "step schema changed: {name}"
+                    )));
+                }
+            }
         }
         if self.completed.len() > self.nodes.len() {
             return Err(CheckpointError::Corrupt(format!(

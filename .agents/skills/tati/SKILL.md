@@ -68,7 +68,7 @@ the internals guides, and `AGENTS.md` holds the repository rules.
 | [testing](references/testing.md) | Test without a model: `MockModel` and `Turn` |
 | [router](references/router.md) | Several models behind one `ChatModel`: `Router`, `Candidate`, `Fallback`, `Classified`, `RoutingStrategy`, `RouteEvent` |
 | [retry](references/retry.md) | Retry and rate-limit a model: `Retry`, `RetryPolicy`, `ConcurrencyLimit` |
-| [constrained-output](references/constrained-output.md) | Get typed or schema-checked output from the model |
+| [constrained-output](references/constrained-output.md) | Submit typed output through a tool or configure checked response text |
 | [prompt-tools](references/prompt-tools.md) | Tool calling for models without native tools (`ToolCallMode::PromptJson`) |
 | [tool-repair](references/tool-repair.md) | Recover from malformed tool calls with `ToolRepairPolicy` |
 | [context-management](references/context-management.md) | Fit a run into the context window: `ContextPolicy`, `ContextBudget` |
@@ -87,8 +87,9 @@ the internals guides, and `AGENTS.md` holds the repository rules.
 | [embeddings](references/embeddings.md) | Turn text into vectors: `EmbeddingModel`, `OpenAiCompatEmbedder` |
 | [agent-as-tool](references/agent-as-tool.md) | Expose an agent as a tool of another agent (`Agent::as_tool`) |
 | [delegation](references/delegation.md) | One `delegate` tool over a roster of specialist agents, with a budget |
-| [workflow](references/workflow.md) | Run fixed steps with validated JSON handoffs, parallel groups, branches and resumable checkpoints with attempts and claims; time limits, measured usage and store conformance |
-| [handoff](references/handoff.md) | Bounded agent handoffs, history transfer, and final responders (feature `orchestration`) |
+| [workflow](references/workflow.md) | Run typed agents or workflows, resume with checkpoint stores, and use validated edges and branches |
+| [review](references/review.md) | Pause a workflow step for typed answers or bound deterministic generation and review |
+| [handoff](references/handoff.md) | Bounded agent handoffs, history transfer, and text or typed results (feature `orchestration`) |
 | [direct-calls](references/direct-calls.md) | Run a tool from your code with the same checks (`Agent::call_tool`) |
 | [deferred-loading](references/deferred-loading.md) | Many tools: list names first, load schemas on demand |
 | [sandbox](references/sandbox.md) | Run programs and keep files for shell and file tools (feature `tools`) |
