@@ -42,9 +42,9 @@ impl UsageSink {
         Self::budget(ancestor, limits, spent, false)
     }
 
-    /// A review budget also counts usage restored from a generator's durable agent session.
+    /// A checkpointed budget also counts usage restored from a durable agent session.
     #[cfg(feature = "orchestration")]
-    pub(crate) fn review(ancestor: UsageSink, limits: RunLimits, spent: Usage) -> Self {
+    pub(crate) fn checkpointed(ancestor: UsageSink, limits: RunLimits, spent: Usage) -> Self {
         Self::budget(Some(ancestor), limits, spent, true)
     }
 

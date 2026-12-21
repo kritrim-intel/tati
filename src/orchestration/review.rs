@@ -228,7 +228,7 @@ impl State {
         limits: RunLimits,
     ) -> Result<Self, StepError> {
         if let Phase::Generate = self.phase {
-            let meter = UsageSink::review(ctx.meter.clone(), limits, self.spent);
+            let meter = UsageSink::checkpointed(ctx.meter.clone(), limits, self.spent);
             if meter.exhausted() {
                 self.phase = Phase::BudgetExhausted;
                 return Ok(self);

@@ -231,6 +231,13 @@ impl StepContext {
 #[derive(Debug, Clone, PartialEq, Error)]
 #[non_exhaustive]
 pub enum StepError {
+    /// A sequential worker requests a replacement plan for its remaining work.
+    #[cfg(feature = "orchestration")]
+    #[error("worker requested a replacement plan: {reason}")]
+    RequestReplan {
+        /// Feedback for the planner.
+        reason: String,
+    },
     /// A reviewer explicitly rejected a candidate.
     #[cfg(feature = "orchestration")]
     #[error("review rejected the candidate: {reason}")]

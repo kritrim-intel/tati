@@ -10,3 +10,10 @@ pub use handoff::{FinalResponder, HandoffError, HandoffTeam};
 pub use review::{
     Exhaustion, GenerationInput, OnExhausted, Review, ReviewResult, Revision, Verdict,
 };
+
+mod plan;
+
+pub use plan::{
+    PlanFailure, PlanReport, PlanResult, PlanStage, PlanSynthesis, PlanWorkerInput, PlannerInput,
+    SequentialPlan, SequentialPlanner,
+};

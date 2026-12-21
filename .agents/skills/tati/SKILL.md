@@ -39,7 +39,7 @@ For a test, pass `Arc::new(MockModel::new([Turn::tool_calls(..), Turn::text("42"
 ## Cargo features
 
 Core has none on by default. `eval-ui` serves the embedded evaluation browser, `tools` (sandbox, ready-made and agent tools), `web` (implies
-`tools`), `mcp`, `macros` (`#[tool]`), `skills`, `tracing`, `otel` (trace export), `jsonschema` (every schema keyword).
+`tools`), `orchestration` (handoffs, review, sequential plans), `mcp`, `macros` (`#[tool]`), `skills`, `tracing`, `otel` (trace export), `jsonschema` (every schema keyword).
 Add with `cargo add tati --features tools,mcp`.
 
 ## Core rules
@@ -90,6 +90,7 @@ the internals guides, and `AGENTS.md` holds the repository rules.
 | [workflow](references/workflow.md) | Run typed agents or workflows, resume with checkpoint stores, and use validated edges and branches |
 | [review](references/review.md) | Pause a workflow step for typed answers or bound deterministic generation and review |
 | [handoff](references/handoff.md) | Bounded agent handoffs, history transfer, and text or typed results (feature `orchestration`) |
+| [plan](references/plan.md) | Bounded sequential proposals, worker registry, and recovery (feature `orchestration`) |
 | [direct-calls](references/direct-calls.md) | Run a tool from your code with the same checks (`Agent::call_tool`) |
 | [deferred-loading](references/deferred-loading.md) | Many tools: list names first, load schemas on demand |
 | [sandbox](references/sandbox.md) | Run programs and keep files for shell and file tools (feature `tools`) |

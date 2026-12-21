@@ -176,3 +176,7 @@ required-features = ["orchestration"]
 [[example]]
 name = "typed_handoff"
 required-features = ["orchestration"]
+
+[[example]]
+name = "sequential_plan"
+required-features = ["orchestration"]

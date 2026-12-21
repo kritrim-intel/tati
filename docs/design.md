@@ -854,9 +854,15 @@ behavior. Legacy checkpoints must continue to load.
   synthesis configuration. Persist the plan and registry identity, and reject changes to
   input, registry bindings or item lists on resume. Persist repair and replan counts and
   checkpoint completed steps and individual items so they are reused on resume. Bound
-  repairs and replans and reject replans that make no progress. Fan-out defaults to one active item for local inference. Require
-  an item bound and support item timeouts and per-item recovery. The default join is
-  `AllOrFail`, with explicit `Quorum` and `BestEffort` options. Synthesis receives
+  repairs and replans and reject replans that make no progress.
+  Sequential planning uses bounded workflow slots for proposed plans and work. A
+  checkpoint stores accepted proposals, repair and replacement position, completed
+  work and usage. Registry names and caller-supplied binding version are checked
+  on resume. A worker explicitly asks for a replacement with
+  `StepError::RequestReplan`. A `PlanReport` retains completed work on policy failures.
+  Guide: `docs/guide/5-multi-agent/08-sequential-plans.md`.
+  Fan-out adds bounded per-item dispatch, timeouts, and recovery. It defaults
+  to one active item for local inference. The default join is `AllOrFail`, with explicit `Quorum` and `BestEffort` options. Synthesis receives
   ordered outcomes with typed failures according to the join policy. Return a typed
   context-overflow error before model dispatch if the envelope is too large, preserving
   all evidence.
