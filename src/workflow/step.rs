@@ -26,7 +26,7 @@ pub(crate) struct DurableStep {
     pub(super) attempt: u64,
     pub(super) key: String,
     pub(super) workflow_version: Arc<str>,
-    pub(super) answers: Arc<super::AnswerState>,
+    pub(super) answers: Arc<super::answer::AnswerState>,
 }
 
 /// Receives [`WorkflowEvent`]s. Set with `WorkflowBuilder::observer`.
@@ -170,22 +170,27 @@ impl StepContext {
             let _ = write!(id, "/{}:{part}", part.len());
             id
         });
+        let request = |reason| super::Request {
+            id: id.clone(),
+            name: name.into(),
+            version: version.into(),
+            reason,
+            schema: schema.clone(),
+        };
         if let Some(answer) = durable.answers.accepted.get(&id) {
             if answer.schema != schema {
                 return Err(StepError::Failed("accepted answer schema changed".into()));
             }
-            return serde_json::from_value(answer.value.clone())
-                .map_err(|error| StepError::Decode(error.to_string()));
+            return serde_json::from_value(answer.value.clone()).map_err(|error| {
+                StepError::AnswerDecode {
+                    request: Box::new(request(answer.reason.clone())),
+                    reason: error.to_string(),
+                }
+            });
         }
         let reason =
             serde_json::to_value(reason).map_err(|error| StepError::Encode(error.to_string()))?;
-        Err(StepError::AwaitingAnswers(vec![super::Request {
-            id,
-            name: name.into(),
-            version: version.into(),
-            reason,
-            schema,
-        }]))
+        Err(StepError::AwaitingAnswers(vec![request(reason)]))
     }
 
     pub(crate) fn emit(&self, kind: WorkflowEventKind) {
@@ -265,6 +270,14 @@ pub enum StepError {
     /// JSON data does not decode as the typed step input or final workflow output.
     #[error("workflow data could not be decoded: {0}")]
     Decode(String),
+    /// A schema-valid human answer could not decode as the requested Rust type.
+    #[error("workflow answer could not be decoded: {reason}")]
+    AnswerDecode {
+        /// The question to reopen for a replacement answer.
+        request: Box<super::Request>,
+        /// The reason the deserializer rejected the answer.
+        reason: String,
+    },
     /// A typed workflow input or step output could not be serialized as JSON.
     #[error("workflow data could not be encoded: {0}")]
     Encode(String),

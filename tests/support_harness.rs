@@ -689,3 +689,33 @@ async fn replacing_a_rejected_tool_result_cannot_create_a_submission() {
     );
     assert_eq!(model.call_count(), 2);
 }
+
+#[tokio::test]
+async fn submission_preserves_arguments_when_serialization_uses_different_field_names() {
+    #[derive(Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
+    struct AsymmetricProposal {
+        #[serde(rename(deserialize = "amount", serialize = "cents"))]
+        value: u64,
+    }
+
+    let arguments = json!({"amount": 7});
+    let model = Arc::new(MockModel::new([Turn::tool_calls(vec![ToolCall::new(
+        "submit",
+        "submit",
+        arguments.clone(),
+    )])]));
+    let agent = Agent::builder("support", model)
+        .instructions("Submit.")
+        .submit::<AsymmetricProposal>("submit")
+        .build()
+        .unwrap();
+    let response = agent.run("Resolve.", Context::new()).await.unwrap();
+    assert_eq!(
+        response.submitted::<serde_json::Value>().unwrap(),
+        arguments
+    );
+    assert_eq!(
+        response.submitted::<AsymmetricProposal>().unwrap(),
+        AsymmetricProposal { value: 7 }
+    );
+}

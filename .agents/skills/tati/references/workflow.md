@@ -54,7 +54,8 @@ All of it is in `tati::workflow`. Nodes run once each, top to bottom: no loops o
 
 - Build `TypedAgentStep::new(name, Arc<Agent>, task, merge)`. The task formatter takes `&I`
   and returns a prompt. The merge takes `(I, M)` and returns the next typed value `O`.
-- Configure the agent with `submit::<M>(tool_name)` for the default step mode. For checked text,
+- Configure the agent with `submit::<M>(tool_name)` for the default step mode. The terminal tool
+  preserves the validated argument JSON. For checked text,
   configure the agent and step with the same `OutputConstraint`. See
   [constrained output](constrained-output.md).
 - Pass the step to `TypedAgent::new(step)` for a standalone `Runnable<I, O>` or append it

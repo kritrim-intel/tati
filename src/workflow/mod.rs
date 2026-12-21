@@ -15,7 +15,7 @@ mod step;
 mod typed;
 
 pub use agent_step::AgentStep;
-pub use answer::{AnswerState, Answers, Request};
+pub use answer::{Answers, Request};
 pub use checkpoint::{
     CHECKPOINT_VERSION, Checkpoint, CheckpointClaim, CheckpointEntry, CheckpointError,
     CheckpointInspection, CheckpointStatus, CheckpointStore, FileCheckpointStore, NodeSchemas,

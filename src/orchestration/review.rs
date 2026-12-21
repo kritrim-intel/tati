@@ -124,7 +124,7 @@ impl Review {
 
     /// Set the maximum number of revisions after the initial generation. Zero reviews once.
     #[must_use]
-    pub fn max_rounds(mut self, revisions: u16) -> Self {
+    pub fn max_revisions(mut self, revisions: u16) -> Self {
         self.max_revisions = revisions;
         self
     }
@@ -283,7 +283,9 @@ fn review_candidate(
         return exhausted(candidate, Exhaustion::Stalled);
     }
     let verdict = reviewer(&candidate, ctx).map_err(|error| match error {
-        StepError::AwaitingAnswers(_) | StepError::Cancelled => error,
+        StepError::AwaitingAnswers(_) | StepError::AnswerDecode { .. } | StepError::Cancelled => {
+            error
+        }
         other => StepError::ReviewerFailed(other.to_string()),
     })?;
     match verdict {

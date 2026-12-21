@@ -785,6 +785,19 @@ impl Workflow {
                             current = Some(value.clone());
                             StepOutcome::Completed(value)
                         }
+                        StepOutcome::Failed(StepError::AnswerDecode { request, reason })
+                            if !cancel.is_cancelled()
+                                && checkpoint.answers.accepted.remove(&request.id).is_some() =>
+                        {
+                            let error = CheckpointError::InvalidAnswers(format!(
+                                "answer for `{}`: {reason}",
+                                request.id
+                            ));
+                            checkpoint.answers.pending.push(*request);
+                            checkpoint.status = CheckpointStatus::Paused;
+                            store.save(run, &checkpoint).await?;
+                            return Err(error);
+                        }
                         mut other => {
                             if cancel.is_cancelled() {
                                 other = StepOutcome::Cancelled;
@@ -1005,6 +1018,7 @@ impl Workflow {
                 | StepError::TimedOut
                 | StepError::Paused(_)
                 | StepError::AwaitingAnswers(_)
+                | StepError::AnswerDecode { .. }
                 | StepError::Panicked(_)
                 | StepError::Hook(_))
         ) {
@@ -1015,7 +1029,11 @@ impl Workflow {
         ctx.emit(WorkflowEventKind::StepFinished(match &result {
             Ok(_) => StepStatus::Completed,
             Err(StepError::Cancelled) => StepStatus::Cancelled,
-            Err(StepError::Paused(_) | StepError::AwaitingAnswers(_)) => StepStatus::Paused,
+            Err(
+                StepError::Paused(_)
+                | StepError::AwaitingAnswers(_)
+                | StepError::AnswerDecode { .. },
+            ) => StepStatus::Paused,
             Err(_) => StepStatus::Failed,
         }));
         result

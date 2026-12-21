@@ -577,12 +577,10 @@ impl AgentBuilder {
 pub(crate) fn submission_tool<T: JsonSchema + DeserializeOwned + Serialize + 'static>(
     name: &str,
 ) -> Result<Arc<dyn Tool>, AgentBuildError> {
-    let tool = FunctionTool::new(name, "Submit the final result.", |value: T, ctx| {
-        let result = serde_json::to_string(&value).map(|content| {
-            ctx.call_link().lock().submission = Some(content.clone());
-            ToolOutput::new(content)
-        });
-        std::future::ready(result.map_err(Into::into))
+    let tool = FunctionTool::new_raw::<T, _>(name, "Submit the final result.", |args, ctx| {
+        let content = args.to_string();
+        ctx.call_link().lock().submission = Some(content.clone());
+        Ok(ToolOutput::new(content))
     });
     if !is_object_schema(&tool.parameters()) {
         return Err(AgentBuildError::NonObjectSubmit(name.to_owned()));

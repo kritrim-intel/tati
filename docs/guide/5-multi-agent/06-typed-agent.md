@@ -14,10 +14,9 @@ on when to call the tool.
 
 TaTi advertises the normalized parameter schema in the tool list. The tool path checks the
 schema and deserializes the arguments. A rejected call sends a tool error back to the model,
-which can try again within the agent's iteration budget. A valid submission is serialized
-from the Rust value and ends the run. When the same batch contains an ordinary successful stop,
-the first valid submission supplies the final result. Terminal submission requires the successful
-JSON payload produced by the submit handler after validation.
+which can try again within the agent's iteration budget. A successful submission ends the run
+with the original validated argument JSON. When the same batch contains an ordinary successful
+stop, the first valid submission supplies the final result.
 
 Use `response.submitted::<Proposal>()` with the raw agent API. It requires the actual
 terminal submission, so a plain text reply or a successful result from another tool

@@ -167,6 +167,7 @@ pub struct NodeSchemas {
 
 /// The state of one run: the workflow it belongs to, its input and the nodes completed so far,
 /// in order. Written by a [`CheckpointStore`] after each node.
+/// Use [`Checkpoint::new`] to construct an empty record with the current metadata defaults.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Checkpoint {
     /// Format version; [`CHECKPOINT_VERSION`] for checkpoints this crate writes.
@@ -200,8 +201,9 @@ pub struct Checkpoint {
     #[serde(default = "legacy_structure")]
     pub legacy_structure: bool,
     /// Pending questions and accepted answers for the current workflow node.
-    #[serde(default, skip_serializing_if = "super::AnswerState::is_empty")]
-    pub answers: super::AnswerState,
+    #[serde(default, skip_serializing_if = "super::answer::AnswerState::is_empty")]
+    #[doc(hidden)]
+    pub answers: super::answer::AnswerState,
     /// Completed nodes, first to last.
     pub completed: Vec<CheckpointEntry>,
 }
@@ -224,7 +226,7 @@ impl Checkpoint {
             schemas: None,
             legacy_structure: false,
             completed: Vec::new(),
-            answers: super::AnswerState::default(),
+            answers: super::answer::AnswerState::default(),
         }
     }
 

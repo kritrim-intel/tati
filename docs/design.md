@@ -799,8 +799,8 @@ Guide: `docs/guide/5-multi-agent/05-typed-workflow.md`.
 ### Typed agents (#40)
 
 `AgentBuilder::submit::<T>` registers one terminal tool with a normalized object parameter
-schema. The existing tool path validates and deserializes arguments, and the handler serializes
-the Rust value to its tool result. Invalid calls get tool errors and may retry within the
+schema. The existing tool path validates and deserializes arguments, and the handler keeps the
+validated argument JSON as the tool result. Invalid calls get tool errors and may retry within the
 iteration budget. In a mixed batch the first successful submission supplies the final answer.
 The runtime checks the successful result against the validated handler payload. Pause data and
 the durable tool journal carry its provenance until a result is selected. The response summary
@@ -890,9 +890,15 @@ active nested run does not establish a cancellation protocol for stored paused r
 
 A workflow step can raise a named, versioned question with `StepContext::request`. An
 additive checkpoint field stores pending requests and accepted answers for the current
-node. `resume` checks IDs and schemas under the run claim and saves the new attempt
-with the accepted answers before dispatch. A retry through `run` reuses the saved answers.
-Durable agent tool and hook pauses continue to store their questions in the agent session.
+node. Older serialized checkpoints default missing metadata. Use `Checkpoint::new` to construct
+new records with those defaults. External Rust struct literals that enumerate every field must
+supply any added fields. `resume` checks IDs and schemas under the run claim and saves the new attempt
+with the schema-valid answers before dispatch. A retry through `run` reuses the saved answers.
+If a step's Rust deserializer rejects an answer, the runner removes only that answer, saves
+the question as pending again, and returns `CheckpointError::InvalidAnswers`. Replaying an
+interrupted attempt performs the same check when the step reaches the question. Checkpoints
+without a saved reason reopen the question with a null reason. Durable agent tool and hook pauses
+continue to store their questions in the agent session.
 
 **Outside the first orchestration release.** A second executor, hosted scheduling,
 arbitrary model-written DAGs, live plan mutation, exactly-once side effects,

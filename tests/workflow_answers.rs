@@ -276,3 +276,122 @@ async fn accepted_typed_verdict_survives_killing_the_dispatched_process() {
     );
     assert_eq!(store.inspect(&run).await.unwrap().unwrap().attempts, [1, 3]);
 }
+
+#[derive(Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
+struct Confirmed {
+    #[serde(deserialize_with = "confirmation")]
+    #[schemars(with = "String")]
+    confirmation: String,
+}
+
+fn confirmation<'de, D: serde::Deserializer<'de>>(input: D) -> Result<String, D::Error> {
+    let value = String::deserialize(input)?;
+    if value == "confirm" {
+        Ok(value)
+    } else {
+        Err(serde::de::Error::custom("expected the word confirm"))
+    }
+}
+
+#[derive(Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
+struct Confirmation {
+    reviewer: String,
+    verdict: Confirmed,
+}
+
+struct Confirm;
+
+#[async_trait]
+impl TypedStep for Confirm {
+    type Input = String;
+    type Output = Confirmation;
+
+    fn name(&self) -> &str {
+        "confirm"
+    }
+
+    async fn run(&self, proposal: String, ctx: &StepContext) -> Result<Self::Output, StepError> {
+        let reviewer = ctx.request("reviewer", "v1", &proposal)?;
+        let verdict = ctx.request("verdict", "v1", &proposal)?;
+        Ok(Confirmation { reviewer, verdict })
+    }
+}
+
+#[tokio::test]
+async fn a_decode_rejected_answer_can_be_replaced_without_resubmitting_previous_answers() {
+    let _guard = PROCESS_TEST.lock().await;
+    let dir =
+        TestDir(std::env::temp_dir().join(format!("tati-decode-answer-{}", std::process::id())));
+    let workflow = || {
+        TypedWorkflow::builder("confirm")
+            .then(Confirm)
+            .build()
+            .unwrap()
+    };
+    let store = FileCheckpointStore::new(&dir.0);
+    let run = RunId::new("one").unwrap();
+    let input = "Refund.".to_owned();
+    let TypedOutcome::AwaitingAnswers(reviewer) = workflow()
+        .run(&run, &store, &input, CancellationToken::new())
+        .await
+        .unwrap()
+    else {
+        panic!("expected reviewer request")
+    };
+    let TypedOutcome::AwaitingAnswers(verdict) = workflow()
+        .resume(
+            &run,
+            &store,
+            &input,
+            [(reviewer[0].id.clone(), json!("Alex"))]
+                .into_iter()
+                .collect(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected verdict request")
+    };
+    let answer = |text| {
+        [(verdict[0].id.clone(), json!({"confirmation": text}))]
+            .into_iter()
+            .collect()
+    };
+    assert!(matches!(
+        workflow().resume(&run, &store, &input, answer("maybe"), CancellationToken::new()).await,
+        Err(CheckpointError::InvalidAnswers(message))
+            if message.contains(&verdict[0].id) && message.contains("expected the word confirm")
+    ));
+
+    let store = FileCheckpointStore::new(&dir.0);
+    assert_eq!(
+        store.inspect(&run).await.unwrap().unwrap().status,
+        CheckpointStatus::Paused
+    );
+    assert_eq!(
+        workflow()
+            .run(&run, &store, &input, CancellationToken::new())
+            .await
+            .unwrap(),
+        TypedOutcome::AwaitingAnswers(verdict.clone())
+    );
+    assert_eq!(
+        workflow()
+            .resume(
+                &run,
+                &store,
+                &input,
+                answer("confirm"),
+                CancellationToken::new()
+            )
+            .await
+            .unwrap(),
+        TypedOutcome::Completed(Confirmation {
+            reviewer: "Alex".into(),
+            verdict: Confirmed {
+                confirmation: "confirm".into()
+            }
+        })
+    );
+}

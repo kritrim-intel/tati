@@ -309,7 +309,8 @@ Acceptance tests (mock models, temp `FileCheckpointStore`):
 
 `StepContext::request`, `Request`, `Answers`, and `Runnable::resume` are implemented. The file
 checkpoint tests cover invalid, stale, and duplicate answers, plus a process kill after a saved
-verdict. The support example takes a proposal through human review and a decision in one workflow.
+verdict and replacement of a schema-valid answer rejected by its Rust deserializer. The support
+example routes a ticket to a specialist and takes the proposal through policy and human review.
 
 ### Slice 3: typed handoff team (#34 follow-up)
 

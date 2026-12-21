@@ -48,6 +48,8 @@ pub struct AnswerState {
 pub(super) struct AcceptedAnswer {
     pub(super) schema: Value,
     pub(super) value: Value,
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub(super) reason: Value,
 }
 
 impl AnswerState {
@@ -106,6 +108,7 @@ impl AnswerState {
                 AcceptedAnswer {
                     schema: request.schema.clone(),
                     value,
+                    reason: request.reason.clone(),
                 },
             );
         }

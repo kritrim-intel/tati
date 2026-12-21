@@ -1,8 +1,9 @@
 # Human answers and bounded review
 
 Run the offline [support harness](../../../examples/support_harness.rs) with
-`cargo run --example support_harness`. Its typed workflow drafts a proposal, pauses for a
-human verdict, then resumes the same run to produce a support decision.
+`cargo run --example support_harness`. Its typed workflow routes a ticket to a specialist,
+checks the specialist proposal against refund policy, and pauses for a human verdict before
+returning the support decision.
 
 ## Request an answer from a step
 
@@ -23,10 +24,14 @@ store and run ID. Agent tool and hook pauses use their existing agent-session pr
 
 The runner checks the entire batch against the checkpoint's current request IDs and schemas
 under the run claim. Missing, stale, duplicate or invalid entries leave the pause active and
-preserve the attempt count. A valid batch is saved with the next attempt before dispatch. Calling
-`run` again returns the saved unanswered requests or continues a previously accepted attempt.
-After an interruption during dispatch, use `run` to reuse the saved answers. The step restarts from
-its beginning, so use the step's idempotency key for external effects. For a parallel group,
+preserve the attempt count. A schema-valid batch is saved with the next attempt before dispatch.
+Calling `run` again returns the saved unanswered requests or continues a previously accepted attempt.
+A custom Rust deserializer runs when the step reaches the question. If it rejects an answer and
+the step propagates the error, the runner returns `CheckpointError::InvalidAnswers` and reopens that
+question. Submit a replacement with the same question ID. Previously accepted answers remain saved.
+After an interruption during dispatch, use `run` to replay the step with saved answers. The
+deserializer runs again when replay reaches the question. Steps restart from the beginning, so
+use the step's idempotency key for external effects. For a parallel group,
 the first child that ends the group can surface a request. Siblings can execute again on resume.
 
 ## Bound a generation and review loop
@@ -50,7 +55,7 @@ let workflow = Review::new(generator, |candidate, _| {
         Verdict::Reject { reason: "Expected a quote from the source".into() }
     })
 })
-.max_rounds(0)
+.max_revisions(0)
 .append_to(Workflow::builder("extract"))
 .build()
 .unwrap();
@@ -60,6 +65,10 @@ A reviewer can also return `ctx.request::<Verdict>("review", "v1", candidate)` t
 human revision. The generator and reviewer each occupy a checkpoint node per round. A restart
 reuses saved candidates and verdicts and resumes at the first unfinished node. Use
 `Workflow::run_resumable_measured` and `Workflow::resume_measured` for invocation usage.
+
+An explicit `Verdict::Reject` fails the review gate with `StepError::ReviewRejected`.
+A domain decision such as `SupportDecision::Rejected` can still be the successful result of a
+completed support run.
 
 The default allows two revisions after the initial generation. A candidate or feedback that
 repeats any prior round stops the review early. `OnExhausted::Fail` fails the workflow on a stall or round cap.

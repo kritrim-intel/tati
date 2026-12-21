@@ -129,7 +129,7 @@ async fn revision_cap_and_identical_candidate_stalls_return_explicit_exhaustion(
         function_step("draft", |_, _| async { Ok(json!(null)) }),
         revise,
     )
-    .max_rounds(0)
+    .max_revisions(0)
     .append_to(Workflow::builder("capped"))
     .build()
     .unwrap();
@@ -419,7 +419,7 @@ async fn nonconsecutive_candidates_apply_the_stall_policy() {
             })
         },
     )
-    .max_rounds(3)
+    .max_revisions(3)
     .on_exhausted(OnExhausted::ReturnLast)
     .append_to(Workflow::builder("cyclic"))
     .build()
@@ -537,4 +537,86 @@ async fn cached_generation_after_a_failed_checkpoint_save_counts_against_the_rev
         Some(&StepOutcome::Failed(StepError::ReviewBudgetExhausted))
     );
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_human_reviewer_can_replace_a_schema_valid_but_undecodable_verdict() {
+    use tati::workflow::{CheckpointError, FileCheckpointStore, RunId, StepOutcome};
+
+    #[derive(serde::Deserialize, schemars::JsonSchema)]
+    #[serde(try_from = "String")]
+    struct HumanApproval(String);
+
+    impl TryFrom<String> for HumanApproval {
+        type Error = &'static str;
+
+        fn try_from(value: String) -> Result<Self, Self::Error> {
+            if value == "approve" {
+                Ok(Self(value))
+            } else {
+                Err("enter approve to accept the draft")
+            }
+        }
+    }
+
+    let _guard = PROCESS_TEST.lock().await;
+    let dir = std::env::temp_dir().join(format!("tati-review-reopen-{}", std::process::id()));
+    let store = FileCheckpointStore::new(&dir);
+    let run = RunId::new("one").unwrap();
+    let input = json!("context");
+    let workflow = Review::new(
+        function_step("draft", |_, _| async { Ok(json!("candidate")) }),
+        |candidate, ctx| {
+            let approval = ctx.request::<HumanApproval>("verdict", "v1", candidate)?;
+            assert_eq!(approval.0, "approve");
+            Ok(Verdict::Accept)
+        },
+    )
+    .max_revisions(0)
+    .append_to(Workflow::builder("decode"))
+    .build()
+    .unwrap();
+    let initial = workflow
+        .run_resumable(&run, &store, input.clone(), CancellationToken::new())
+        .await
+        .unwrap();
+    let Some(StepOutcome::AwaitingAnswers(requests)) = initial.step("draft.review.1") else {
+        panic!("expected a human verdict");
+    };
+    let answer = |text| {
+        [(requests[0].id.clone(), json!(text))]
+            .into_iter()
+            .collect()
+    };
+    let invalid = workflow
+        .resume(
+            &run,
+            &store,
+            input.clone(),
+            answer("maybe"),
+            CancellationToken::new(),
+        )
+        .await;
+    let result = workflow
+        .resume(
+            &run,
+            &store,
+            input,
+            answer("approve"),
+            CancellationToken::new(),
+        )
+        .await;
+    std::fs::remove_dir_all(dir).unwrap();
+    assert!(matches!(
+        invalid,
+        Err(CheckpointError::InvalidAnswers(message))
+            if message.contains("enter approve to accept the draft")
+    ));
+    assert_eq!(
+        serde_json::from_value::<ReviewResult>(result.unwrap().value().unwrap().clone()).unwrap(),
+        ReviewResult::Accepted {
+            candidate: json!("candidate"),
+            rounds: 1
+        }
+    );
 }
