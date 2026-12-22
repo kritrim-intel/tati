@@ -13,7 +13,8 @@ The judge receives completed conversation history and model replies, including t
 Run the offline example with `cargo run --features eval --example eval`. Replace its
 `MockModel` with an `OpenAiCompatClient` to evaluate a local model. The same agent and judge
 instances are reused across cases. Stateful models and tools may retain state even though
-contexts are fresh. This feature does not store reports or enforce test isolation for tools.
+contexts are fresh. Running a suite does not store its report (see
+[saved snapshots](#comparing-runs)) and does not enforce test isolation for tools.
 
 ## Results and captured evidence
 
@@ -50,8 +51,9 @@ but the same agent, model, tools and judge are reused and may retain state acros
 The serializable `RepeatedReport` keeps a detailed report and trajectory for each attempt.
 `pass_rate()` is the fraction of all case attempts that passed; `case_pass_rate(index)`
 uses a zero-based case position, so duplicate names remain distinct. An empty dataset has
-no pass rate. Inspect failures and execution errors as well as aggregate rates. The library
-does not persist datasets or reports; callers choose how to store sensitive evidence.
+no pass rate. Inspect failures and execution errors as well as aggregate rates. Running a
+suite saves nothing by itself; callers choose whether to save datasets and snapshots (both
+are described below) and where to keep sensitive evidence.
 Dataset cases use the suite's checks and optional single rubric; named criteria can be
 applied separately to each saved trajectory with `evaluate_trajectory`.
 
