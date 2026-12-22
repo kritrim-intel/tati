@@ -31,7 +31,7 @@ llama-server -hf nomic-ai/nomic-embed-text-v1.5-GGUF:F16 --embeddings \
 
 ```rust
 let embedder = OpenAiCompatEmbedder::llama_server("nomic-embed-text")
-    .base_url("http://localhost:8081/v1")
+    .base_url("http://localhost:8081/v1") // an https URL needs feature `tls`
     .build()?;
 ```
 

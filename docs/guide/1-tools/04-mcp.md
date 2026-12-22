@@ -34,6 +34,8 @@ result goes back as text, with images and structured data as blocks.
 
 ## `mcp.json`
 
+A server with an `https://` URL needs the `tls` feature next to `mcp`.
+
 The file format is the one Claude Desktop and others use:
 
 ```json

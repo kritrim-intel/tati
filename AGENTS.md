@@ -86,7 +86,8 @@ Approved set: `tokio`, `reqwest`, `serde`, `serde_json`, `thiserror`, `async-tra
 - Do not add a crate outside this set without asking the user. Keep the set small.
 - Use `cargo add` (and `--features`) to add or change dependencies; never hand-edit
   version numbers.
-- `reqwest` uses `default-features = false` with `json` and `rustls`.
+- `reqwest` uses `default-features = false` with `json`;
+  `rustls` comes only with the `tls` feature.
 - Streaming uses `futures-core`'s `Stream`; do not add `tokio-stream` or `futures-util`
   without asking.
 

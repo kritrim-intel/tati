@@ -671,7 +671,7 @@ Guide: `docs/guide/4-agents/06-agent-tools.md`.
 ### Web tools (feature `web`)
 
 `web_fetch` and `http_request` in `tati::vended_tools`, written by hand. `web` implies `tools`
-and adds `htmd` (HTML to markdown; its parser comes with it), so users without web tools do not
+and `tls` and adds `htmd` (HTML to markdown; its parser comes with it), so users without web tools do not
 compile an HTML parser. The `reqwest::Client` is injected: `reqwest` is already approved, and
 proxies, TLS and credentials stay the application's. Redirects are followed by the tool, one
 hop at a time, because the limit and the checks must hold for every hop: only `http` and
@@ -1022,7 +1022,7 @@ Approved dependency set (in `Cargo.toml`):
 | Crate | Purpose |
 | --- | --- |
 | `tokio` | async runtime (`rt-multi-thread`, `macros`, `sync`, `time`; dev-only `net`, `io-util` for the test stub server; `process` and `io-util` with the `tools` feature) |
-| `reqwest` | HTTP client (`json`, `rustls`, no default features) |
+| `reqwest` | HTTP client (`json`, no default features; `rustls` with the `tls` feature, which `web` implies) |
 | `serde`, `serde_json` | serialization and JSON |
 | `thiserror` | structured errors |
 | `async-trait` | lets `Tool` and `ChatModel` be used as `dyn` trait objects |

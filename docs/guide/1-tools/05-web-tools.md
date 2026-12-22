@@ -3,7 +3,8 @@
 Two tools let a model use the web. `web_fetch` reads a page as markdown, so a small model sees
 headings, lists and links instead of tags. `http_request` sends one HTTP request and returns the
 status, a few headers and the body as text, which suits APIs. Both are behind the `web` cargo
-feature, which also turns on `tools`.
+feature, which also turns on `tools` and
+`tls`.
 
 ```bash
 cargo add tati --features web

@@ -18,7 +18,7 @@ use tati::model::{ChatModel, ChatRequest, OpenAiCompatClient};
 
 let client = OpenAiCompatClient::ollama("qwen3.5:9b").build()?;      // http://localhost:11434/v1
 let client = OpenAiCompatClient::llama_server("my-model").build()?;  // http://localhost:8080/v1
-let client = OpenAiCompatClient::builder("https://host/v1", "m")
+let client = OpenAiCompatClient::builder("https://host/v1", "m") // https needs feature `tls`
     .api_key_env("MY_API_KEY")        // read at build(); never hardcode keys
     .timeout(std::time::Duration::from_secs(60))
     .build()?;

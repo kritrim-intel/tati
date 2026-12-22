@@ -19,6 +19,8 @@ members = ["tati-macros"]
 
 [features]
 default = []
+# `https://` endpoints, through reqwest's rustls backend (compiles C). Local servers use plain http.
+tls = ["reqwest/rustls"]
 orchestration = []
 eval = []
 eval-sqlite = ["eval", "dep:rusqlite"]
@@ -35,7 +37,7 @@ macros = ["dep:tati-macros"]
 # Skills: instruction files the model loads on demand. See docs/guide/4-agents/09-skills.md.
 skills = []
 # Web tools: http_request and web_fetch (HTML to markdown). See docs/guide/1-tools/05-web-tools.md.
-web = ["tools", "dep:htmd", "tokio/net"]
+web = ["tools", "tls", "dep:htmd", "tokio/net"]
 # Export traces to Jaeger or any OTLP backend, on by environment variable. See docs/guide/6-quality/04-observability.md.
 otel = ["tracing", "dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetry-otlp", "dep:tracing-opentelemetry", "dep:tracing-subscriber"]
 eval-ui = ["eval", "dep:axum", "tokio/net"]
@@ -108,7 +110,7 @@ jsonschema = { version = "0.65.0", default-features = false, optional = true }
 opentelemetry = { version = "0.33.1", optional = true }
 opentelemetry-otlp = { version = "0.33.1", default-features = false, features = ["trace", "http-proto", "reqwest-client"], optional = true }
 opentelemetry_sdk = { version = "0.33.1", optional = true }
-reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["json"] }
 rmcp = { version = "3.12.1", default-features = false, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest", "elicitation"], optional = true }
 rusqlite = { version = "0.44.0", features = ["bundled"], optional = true }
 schemars = "1.2.3"

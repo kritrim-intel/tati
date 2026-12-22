@@ -1,6 +1,6 @@
 # Web tools (feature `web`)
 
-`tati::vended_tools`: `web_fetch` and `http_request`. `web` implies `tools`.
+`tati::vended_tools`: `web_fetch` and `http_request`. `web` implies `tools` and `tls`.
 
 ```rust
 use tati::vended_tools::{WebLimits, http_request, web_client, web_fetch};

@@ -31,7 +31,7 @@ let agent = config.build_with_model(&env, model, &tools)?; // or use a client yo
 | `instructions` | required | System instructions, must not be empty |
 | `model.provider` | required | `ollama`, `llama_server` or `openai_compatible` (needs `base_url`) |
 | `model.name` | required | Model name the server expects |
-| `model.base_url` | the provider's address | Endpoint, `http://` or `https://` |
+| `model.base_url` | the provider's address | Endpoint, `http://` or `https://` (`https` needs the `tls` feature) |
 | `model.api_key_env` | none | Name of the variable that holds the key |
 | `model.timeout_secs` | the client's default | Time limit per call, at least 1 |
 | `tools` | none | Names of program-supplied tools the agent may use; each once |

@@ -16,7 +16,7 @@ let response = embedder.embed(texts).await?; // texts: Vec<String>
 `EmbeddingResponse::new(vectors)`.
 
 Builder: `base_url`, `api_key`, `api_key_env`, `timeout`, `batch_size` (64), `http_client`.
-Other servers: `OpenAiCompatEmbedder::builder(base_url, model)`.
+Other servers: `OpenAiCompatEmbedder::builder(base_url, model)`. An `https` URL needs the `tls` feature.
 
 ## Servers
 

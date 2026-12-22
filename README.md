@@ -111,6 +111,7 @@ The default build has no optional parts.
 
 | Feature | Adds |
 | --- | --- |
+| `tls` | `https://` endpoints, for model and embedding servers, remote MCP servers and trace export. Local Ollama and llama-server use plain http and do not need it. It pulls in rustls and `aws-lc-sys`, which compiles C. |
 | `eval` | [Import labeled records](examples/eval_import.rs), split and run evaluation datasets repeatedly, evaluate scripted conversations, store and compare snapshots, judge saved answers side by side, benchmark named variants, and re-evaluate saved trajectories; token checks account for calls through model middleware and report incomplete usage. |
 | `eval-ui` | Serve an embedded evaluation UI on localhost for browsing and comparing snapshots or running registered suites. |
 | `eval-sqlite` | Store datasets, named eval sets, and evaluation snapshots in SQLite. Also enables `eval`. |
@@ -123,7 +124,7 @@ The default build has no optional parts.
 | `macros` | The [`#[tool]` macro](docs/guide/1-tools/06-tool-macro.md): a tool from a plain `async fn`, with doc comments as descriptions and readable compile errors. Lives in the `tati-macros` crate of this workspace. |
 | *(core)* | [Deferred tool loading](docs/guide/4-agents/07-deferred-loading.md): list tools by name and let the model load a schema when it needs it, saving most of the schema tokens when many tools are offered. |
 | *(core)* | [Savings estimate](docs/guide/6-quality/04-observability.md#savings-estimate): `Usage::cost` prices a run's tokens at a hosted model's `TokenPrice`, so you can see what running locally saves. |
-| `web` | [Web tools](docs/guide/1-tools/05-web-tools.md): `web_fetch` reads a page as markdown, `http_request` calls an API; redirects, size and time are bounded and private addresses are refused. |
+| `web` | Implies `tools` and `tls`. [Web tools](docs/guide/1-tools/05-web-tools.md): `web_fetch` reads a page as markdown, `http_request` calls an API; redirects, size and time are bounded and private addresses are refused. |
 | `tools` | [Ready-made tools](docs/guide/1-tools/03-ready-made-tools.md) for files and code (`read`, `write`, `edit`, `shell`, `python_repl`, `bash`) and the [sandbox](docs/guide/1-tools/02-sandbox.md) they run through, plus [agent tools](docs/guide/4-agents/06-agent-tools.md) (`sleep`, `stop`, `handoff_to_user`, `notebook`, `subagent`, and `mcp_router` with `mcp`). |
 
 ## License

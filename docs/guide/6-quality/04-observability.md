@@ -94,7 +94,7 @@ Open `http://localhost:16686` and pick your service. A run is one trace: `invoke
 | Variable | Meaning | Default |
 | --- | --- | --- |
 | `TATI_ENABLE_OTEL` | `true`, `1`, `yes` or `on` starts the export when an agent is built | off |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | the collector's base URL (OTLP/HTTP); `/v1/traces` is added | `http://localhost:4318` |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | the collector's base URL (OTLP/HTTP); `/v1/traces` is added; an `https` URL needs the `tls` feature | `http://localhost:4318` |
 | `OTEL_SERVICE_NAME` | the service name on every span | `tati` |
 
 - **Quiet unless asked.** With the feature on and the variable unset, nothing starts.

@@ -27,6 +27,8 @@ provider-specific type. The builder methods are `base_url`, `api_key`, `api_key_
 `timeout`, `http_client`, `tool_call_mode`, `default_options` and `dialect`, then `build()`, which returns
 `Result<_, ModelError>` and rejects an empty model or URL up front.
 
+- **HTTPS.** An `https://` endpoint needs the `tls` feature (`cargo add tati --features tls`);
+  without it the call fails with `ModelError::Transport`. Local servers use plain http.
 - **API key.** Local servers need none. For others use `api_key_env("MY_VAR")`, which reads
   the variable when `build` runs, or `api_key(..)`. The key is sent as
   `Authorization: Bearer ..` and never appears in `Debug` output. Never hardcode it.

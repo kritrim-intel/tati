@@ -38,8 +38,8 @@ For a test, pass `Arc::new(MockModel::new([Turn::tool_calls(..), Turn::text("42"
 
 ## Cargo features
 
-Core has none on by default. `eval-ui` serves the embedded evaluation browser, `tools` (sandbox, ready-made and agent tools), `web` (implies
-`tools`), `orchestration` (handoffs, review, plans, fan-out and synthesis), `mcp`, `macros` (`#[tool]`), `skills`, `tracing`, `otel` (trace export), `jsonschema` (every schema keyword).
+Core has none on by default. `tls` (required for any `https://` endpoint; local http servers do not need it), `eval-ui` serves the embedded evaluation browser, `tools` (sandbox, ready-made and agent tools), `web` (implies
+`tools` and `tls`), `orchestration` (handoffs, review, plans, fan-out and synthesis), `mcp`, `macros` (`#[tool]`), `skills`, `tracing`, `otel` (trace export), `jsonschema` (every schema keyword).
 Add with `cargo add tati --features tools,mcp`.
 
 ## Core rules

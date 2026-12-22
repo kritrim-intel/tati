@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Breaking:** `https://` endpoints now need the `tls` feature, which is off by default. A default
+  build no longer compiles rustls or `aws-lc-sys`. The `web` feature enables `tls`.
+
 ## 0.3.0
 
 - Build typed agent and workflow harnesses with shared `Runnable` outcomes and checkpoint schema identity.
