@@ -1,9 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
 
 - **Breaking:** `https://` endpoints now need the `tls` feature, which is off by default. A default
-  build no longer compiles rustls or `aws-lc-sys`. The `web` feature enables `tls`.
+  build no longer compiles rustls or `aws-lc-sys`. The `web` feature enables `tls`; add `tls`
+  yourself for remote model, embedding, MCP or trace endpoints.
 
 ## 0.3.0
 
