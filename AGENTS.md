@@ -61,6 +61,9 @@ If the crates.io API returns HTTP 403, verify published versions in the sparse r
 `curl -fsS https://index.crates.io/ta/ti/tati-macros`. Inspect the JSON lines' `vers` and
 `yanked` fields for the version being checked.
 If `jq` is unavailable, parse `glab api` JSON output with Python’s `json` module.
+To close a GitHub issue with a comment from a file, run `gh issue comment <number>
+--body-file <file>` followed by `gh issue close <number>`; `gh issue close` has no
+`--comment-file` option.
 If `cargo test` reports `bind stub` with `PermissionDenied`, rerun the same command with
 approved localhost access so the mock servers can bind.
 
