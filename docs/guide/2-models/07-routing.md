@@ -51,7 +51,8 @@ stand side by side, because each candidate adapts the request itself.
 ## The context budget
 
 `count_tokens` answers with the largest count among the candidates that may serve the request,
-exact only if every one counted it. `model_info` answers with the smallest window, unknown if
+exact only if every one counted it. Each candidate that counts on its server is sent the
+request to do so, also one that ends up not serving it. `model_info` answers with the smallest window, unknown if
 any candidate's is, and names a feature only if every candidate has it.
 
 The agent counts the request against the budget before a model is chosen, using

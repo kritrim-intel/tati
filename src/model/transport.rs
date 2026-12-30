@@ -34,10 +34,27 @@ impl Transport {
         path: &str,
         body: &Value,
     ) -> Result<reqwest::Response, ModelError> {
-        let mut req = self
-            .client
-            .post(format!("{}{path}", self.base_url))
-            .json(body);
+        let url = format!("{}{path}", self.base_url);
+        self.send(self.client.post(url).json(body)).await
+    }
+
+    /// Ask the server's root, which is the base URL without a trailing `/v1`, about one
+    /// model. A `llama-server` that routes several needs the name; one model ignores it.
+    pub(super) async fn get_root(
+        &self,
+        path: &str,
+        model: &str,
+    ) -> Result<reqwest::Response, ModelError> {
+        let root = self.base_url.strip_suffix("/v1").unwrap_or(&self.base_url);
+        let model: String = model.bytes().map(percent).collect();
+        self.send(self.client.get(format!("{root}{path}?model={model}")))
+            .await
+    }
+
+    async fn send(
+        &self,
+        mut req: reqwest::RequestBuilder,
+    ) -> Result<reqwest::Response, ModelError> {
         if let Some(key) = &self.api_key {
             req = req.bearer_auth(key);
         }
@@ -54,11 +71,17 @@ impl Transport {
             .get(RETRY_AFTER)
             .and_then(|v| v.to_str().ok())
             .and_then(|v| super::retry_after::parse(v, SystemTime::now()));
-        let text = response
-            .text()
-            .await
-            .map_err(|e| ModelError::Transport(e.to_string()))?;
+        let text = self.text(response).await?;
         Err(ModelError::from_http(status.as_u16(), &text, retry_after))
+    }
+}
+
+/// One byte of a query value.
+fn percent(byte: u8) -> String {
+    if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+        char::from(byte).to_string()
+    } else {
+        format!("%{byte:02X}")
     }
 }
 

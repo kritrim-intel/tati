@@ -34,7 +34,8 @@ use crate::message::{Message, ToolCall, Usage, call_note, reply_text};
 use crate::model::request_tokens;
 use crate::model::{
     ChatModel, ChatRequest, ChatResponse, FinishReason, Gate as LimitGate, ResponseFormat,
-    RetryControl, RetryEvent, RetryObserver, StreamAccumulator, StreamEvent, Thinking, ToolSpec,
+    RetryControl, RetryEvent, RetryObserver, StreamAccumulator, StreamEvent, Thinking, TokenCount,
+    ToolSpec,
 };
 use crate::output::OutputConstraint;
 use crate::tool::LiveTools;
@@ -521,6 +522,13 @@ struct Prepared {
     recalled: bool,
     /// How many recalled entries are in the request's recall block.
     inserted: usize,
+}
+
+/// What a count said about a fitted request.
+enum Refit {
+    Fits,
+    Smaller(Box<(Prepared, Option<ChatRequest>)>),
+    Cancelled,
 }
 
 enum Call {
@@ -1778,8 +1786,9 @@ impl Run {
         extra: &str,
         level: u32,
         cap: Option<usize>,
+        with_recall: bool,
     ) -> Result<(Prepared, Option<ChatRequest>), Preflight> {
-        let (prepared, wire) = self.prepare_with(finalizing, extra, level, cap, true)?;
+        let (prepared, wire) = self.prepare_with(finalizing, extra, level, cap, with_recall)?;
         // The adapter's view of the final request is what the model receives. When recall
         // pushed it over the budget (dropping or refitting changed what the adapter adds),
         // send the request without recall instead.
@@ -1791,12 +1800,72 @@ impl Run {
                 self.config.model.sends_reasoning(),
             ) > prepared.limit
         {
-            let prepared = self.prepare_with(finalizing, extra, level, cap, false)?;
-            self.recall_inserted(0);
-            return Ok(prepared);
+            return self.prepare_with(finalizing, extra, level, cap, false);
         }
-        self.recall_inserted(prepared.inserted);
         Ok((prepared, wire))
+    }
+
+    /// Input tokens the server reported for the agent's own last reply in the history.
+    /// Summaries and tools spend tokens too, but say nothing about this request.
+    fn last_input(&self) -> usize {
+        let reported = self.ctx.messages.iter().rev().find_map(|m| match m {
+            Message::Assistant { usage, .. } => *usage,
+            _ => None,
+        });
+        reported.map_or(0, |u| usize::try_from(u.input_tokens).unwrap_or(usize::MAX))
+    }
+
+    /// Near the budget, ask the model what the request really costs. A smaller request comes
+    /// back when an exact count says this one does not fit: first without recall, which has
+    /// the lowest priority, then with a lower budget. A count never fails a run: on an error,
+    /// or an estimate, the request stays, and overflow recovery is behind it.
+    async fn refit(
+        &self,
+        fitted: &Prepared,
+        finalizing: bool,
+        extra: &str,
+        level: u32,
+        cap: Option<usize>,
+        again: bool,
+    ) -> Result<Refit, Stop> {
+        let Some(policy) = &self.config.context_policy else {
+            return Ok(Refit::Fits);
+        };
+        let budget = policy.budget();
+        // The server's last figure catches an estimate that runs low.
+        let near = budget.available() / 5 * 4;
+        // A request that was just made smaller is counted again, however small it looks.
+        if !again && fitted.tokens.max(self.last_input()) <= near {
+            return Ok(Refit::Fits);
+        }
+        let count = tokio::select! {
+            biased;
+            () = self.cancel.cancelled() => return Ok(Refit::Cancelled),
+            () = self.tx.closed() => return Err(Stop::Closed),
+            count = self.config.model.count_tokens(&fitted.request) => count,
+        };
+        let room = budget
+            .context_window()
+            .saturating_sub(budget.generation_reserve());
+        let Ok(TokenCount::Exact(exact)) = count else {
+            return Ok(Refit::Fits);
+        };
+        if exact <= room {
+            return Ok(Refit::Fits);
+        }
+        let next = if fitted.recalled {
+            self.prepare(finalizing, extra, level, cap, false)
+        } else {
+            // Shrink by as much as the estimate was off. Recall stays out: it must not come
+            // back into a request that was already too large with it.
+            let smaller = fitted.tokens.saturating_mul(room) / exact;
+            let smaller = cap.map_or(smaller, |cap| cap.min(smaller));
+            self.prepare(finalizing, extra, level, Some(smaller), false)
+        };
+        Ok(match next {
+            Ok(next) if next.0.tokens < fitted.tokens => Refit::Smaller(Box::new(next)),
+            _ => Refit::Fits,
+        })
     }
 
     /// Close the recall span with the number of entries the request carries. Later requests
@@ -1866,7 +1935,7 @@ impl Run {
         let mut attempt = 0;
         loop {
             attempt += 1;
-            let (prepared, wire) = match self.prepare(finalizing, extra, level, cap) {
+            let mut fitted = match self.prepare(finalizing, extra, level, cap, true) {
                 Ok(prepared) => prepared,
                 Err(Preflight {
                     required,
@@ -1882,34 +1951,60 @@ impl Run {
                     )));
                 }
             };
-            if let Some(error) = overflow.take_if(|_| prepared.tokens >= sent) {
+            if let Some(error) = overflow.take_if(|_| fitted.0.tokens >= sent) {
                 return Ok(Call::Failed(error));
             }
-            if self.config.context_policy.is_some() {
-                self.emit(AgentEvent::RequestSized {
-                    iteration: self.iterations,
-                    estimated_tokens: prepared.tokens,
-                    available: prepared.limit,
+            // Hooks see a request before anything of it leaves, also for counting, so one
+            // that a count made smaller is sized and shown to them again.
+            let mut refits = 0;
+            let mut cancelled = false;
+            let prepared = loop {
+                let (prepared, wire) = fitted;
+                if self.config.context_policy.is_some() {
+                    self.emit(AgentEvent::RequestSized {
+                        iteration: self.iterations,
+                        estimated_tokens: prepared.tokens,
+                        available: prepared.limit,
+                    })
+                    .await?;
+                }
+                if let Some((dropped_messages, shortened_results)) = prepared.trimmed {
+                    self.emit(AgentEvent::ContextTrimmed {
+                        iteration: self.iterations,
+                        dropped_messages,
+                        shortened_results,
+                    })
+                    .await?;
+                }
+                self.fire(attempt, None, || HookKind::BeforeModelCall {
+                    request: wire.unwrap_or_else(|| prepared.request.clone()),
                 })
                 .await?;
-            }
-            if let Some((dropped_messages, shortened_results)) = prepared.trimmed {
-                self.emit(AgentEvent::ContextTrimmed {
-                    iteration: self.iterations,
-                    dropped_messages,
-                    shortened_results,
-                })
-                .await?;
-            }
-            self.fire(attempt, None, || HookKind::BeforeModelCall {
-                request: wire.unwrap_or_else(|| prepared.request.clone()),
-            })
-            .await?;
+                if refits == 2 {
+                    break prepared;
+                }
+                match self
+                    .refit(&prepared, finalizing, extra, level, cap, refits > 0)
+                    .await?
+                {
+                    Refit::Smaller(next) => fitted = *next,
+                    Refit::Fits => break prepared,
+                    Refit::Cancelled => {
+                        cancelled = true;
+                        break prepared;
+                    }
+                }
+                refits += 1;
+            };
+            self.recall_inserted(prepared.inserted);
             let mut forwarded = false;
             // Usage of a reply that failed: the server still spent it.
             let mut wasted = Usage::default();
             // Checked again here: a sibling run may have spent while the hooks ran.
-            let call = if self.meter.exhausted() {
+            let call = if cancelled {
+                // Cancelled while counting: nothing was sent to the model.
+                Call::Cancelled
+            } else if self.meter.exhausted() {
                 Call::Limit { sent: attempt > 1 }
             } else {
                 self.summary.model_calls += 1;

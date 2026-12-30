@@ -10,8 +10,8 @@ use serde_json::{Map, Value, json};
 
 use super::dialect::Dialect;
 use super::stream::{BlockDelta, BlockStart, StreamEvent};
-use super::types::ServerTiming;
 use super::types::{ChatRequest, ChatResponse, FinishReason, ResponseFormat, ToolChoice};
+use super::types::{ModelInfo, ServerTiming};
 use super::wire::{StreamDecoder, Wire};
 use crate::error::ModelError;
 use crate::message::{
@@ -763,6 +763,22 @@ impl Wire for OpenAiWire {
                 }
             }
         }
+    }
+
+    fn count_path(&self) -> Option<&'static str> {
+        self.dialect.count_path()
+    }
+
+    fn read_count(&self, reply: &Value) -> Option<usize> {
+        self.dialect.read_count(reply)
+    }
+
+    fn facts_path(&self) -> Option<&'static str> {
+        self.dialect.facts_path()
+    }
+
+    fn read_facts(&self, reply: &Value) -> ModelInfo {
+        self.dialect.read_facts(reply)
     }
 
     fn sends_reasoning(&self) -> bool {

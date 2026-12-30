@@ -1,5 +1,6 @@
 //! Model middleware: code around every model call an agent makes.
 
+use super::estimate::{CharTokenEstimator, request_tokens};
 use super::types::{ModelInfo, TokenCount};
 use std::collections::VecDeque;
 use std::future::{Future, poll_fn};
@@ -224,8 +225,15 @@ impl Wrapped {
 
 #[async_trait]
 impl ChatModel for Wrapped {
+    /// Only ever an estimate, made here: a middleware may change or redact a request, so the
+    /// model behind it is not sent one that no middleware has seen.
     async fn count_tokens(&self, request: &ChatRequest) -> Result<TokenCount, ModelError> {
-        self.model.count_tokens(request).await
+        let wire = self.model.wire_request(request)?;
+        Ok(TokenCount::Estimated(request_tokens(
+            &CharTokenEstimator::default(),
+            &wire,
+            self.model.sends_reasoning(),
+        )))
     }
 
     async fn model_info(&self) -> Result<ModelInfo, ModelError> {
