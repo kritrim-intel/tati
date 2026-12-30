@@ -55,6 +55,37 @@ provider-specific type. The builder methods are `base_url`, `api_key`, `api_key_
   `tool_choice`, `reasoning`) and pass it in. A provider with a different wire format implements `ChatModel` instead. See the
   provider plan in the repository (`docs/roadmap/providers-plan.md`).
 
+## Ollama's own API
+
+`OpenAiCompatClient::ollama_native(model)` talks to Ollama's `/api/chat` instead of its
+OpenAI-compatible address. The client, the errors and the `ChatModel` interface are the same;
+only the wire format differs (`model/ollama_wire.rs`).
+
+```rust
+let client = OpenAiCompatClient::ollama_native("qwen3.5:4b")
+    .context_size(8_192)                       // required: `num_ctx`
+    .keep_alive(Duration::from_secs(600))      // optional
+    .build()?;
+```
+
+Use it when the window matters:
+
+- **The window is set by the client.** The compatible address has no field for it. Changing
+  the size makes Ollama load the model again, so it belongs to the client, not the request.
+- **Nothing is cut in silence.** Every request carries `truncate: false` and `shift: false`, so
+  a prompt that does not fit is `ModelError::ContextOverflow` and the agent loop can trim and
+  retry.
+- **`top_k` and `min_p` work.** The compatible address ignores them.
+- **`model_info`** reads `/api/show`: vision, thinking and tools, and as the window the size
+  you set, or the model's own limit if that is smaller.
+- **Counts** are estimates, corrected by what the server reports; Ollama has no count endpoint.
+
+Differences to know: the base URL has no `/v1` (`OLLAMA_NATIVE_URL`); images must be base64,
+not a URL; a forced tool choice is refused; `dialect` and `stream_usage` belong to the OpenAI
+format and are refused. Replies recorded from a real server, with its version, are in
+`tests/fixtures/ollama/`. Live tests use this client with `TATI_LIVE_OLLAMA_API=native`, the
+eval runner with `TATI_BACKEND=ollama-native`.
+
 ## Tool choice
 
 `ChatRequest::with_tool_choice` takes `ToolChoice::Auto` (the default), `Any` (call some tool)

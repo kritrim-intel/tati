@@ -7,7 +7,8 @@
 //! - `TATI_MODEL`: model name; unset runs offline against scripted `MockModel`s
 //! - `TATI_EVAL_RUNS`: runs per task and configuration (default 5)
 //! - `TATI_EVAL_SEEDS`: explicit comma-separated seeds (overrides `TATI_EVAL_RUNS`)
-//! - `TATI_BACKEND` (`ollama` or `llama-server`) and `TATI_BASE_URL`: the endpoint
+//! - `TATI_BACKEND` (`ollama`, `ollama-native` or `llama-server`) and `TATI_BASE_URL`: the
+//!   endpoint; `ollama-native` loads the model with `TATI_CTX` and takes a URL without `/v1`
 //! - `TATI_EVAL_CONFIG`: run only the configuration with this label
 //! - `TATI_EVAL_TASKS`: comma-separated task labels from the selected suite (e.g. `two tools`)
 //! - `TATI_EVAL_SUITE`: `baseline` (default) or `challenge`
@@ -645,6 +646,13 @@ fn live_model(
 ) -> Result<Arc<dyn ChatModel>, tati::Error> {
     let mut builder = match std::env::var("TATI_BACKEND").as_deref() {
         Ok("llama-server") => OpenAiCompatClient::llama_server(name),
+        // `main` has already refused a `TATI_CTX` that is not a number.
+        Ok("ollama-native") => OpenAiCompatClient::ollama_native(name).context_size(
+            std::env::var("TATI_CTX")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(32_768),
+        ),
         _ => OpenAiCompatClient::ollama(name),
     }
     .api_key_env("TATI_API_KEY")

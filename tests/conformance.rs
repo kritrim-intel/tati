@@ -138,6 +138,129 @@ async fn openai_wire_conforms_however_the_stream_is_cut() {
     }
 }
 
+/// The message and end of one scenario, spelled as Ollama's own API spells them.
+fn native(scenario: Scenario) -> Value {
+    let (mut message, finish, usage) = parts(scenario);
+    message["role"] = json!("assistant");
+    if let Some(reasoning) = message.get("reasoning_content").cloned() {
+        message["thinking"] = reasoning;
+    }
+    if let Some(calls) = message.get_mut("tool_calls").and_then(Value::as_array_mut) {
+        for call in calls {
+            // The server sends arguments as an object; a string here is one it could not read.
+            let raw = call["function"]["arguments"].as_str().unwrap_or_default();
+            if let Ok(object) = serde_json::from_str::<Value>(raw) {
+                call["function"]["arguments"] = object;
+            }
+        }
+    }
+    let mut end = json!({"model": "m", "message": message, "done": true,
+        "done_reason": if finish == "length" { "length" } else { "stop" }});
+    if let Some(usage) = usage {
+        for (from, to) in [
+            ("prompt_tokens", "prompt_eval_count"),
+            ("completion_tokens", "eval_count"),
+        ] {
+            if let Some(count) = usage.get(from) {
+                end[to] = count.clone();
+            }
+        }
+    }
+    end
+}
+
+fn native_whole(scenario: Scenario) -> StubReply {
+    if scenario == Scenario::PromptTooLong {
+        return native_too_long();
+    }
+    let mut body = native(scenario).to_string();
+    if scenario == Scenario::UnfinishedReply {
+        body.truncate(body.len() / 2);
+    }
+    StubReply::Body {
+        status: 200,
+        headers: Vec::new(),
+        body,
+    }
+}
+
+/// As JSON lines: the message first, then the line that ends the reply.
+fn native_streamed(scenario: Scenario, size: usize) -> StubReply {
+    if scenario == Scenario::PromptTooLong {
+        return native_too_long();
+    }
+    let mut end = native(scenario);
+    let first = json!({"model": "m", "message": end["message"].take(), "done": false});
+    let mut lines = format!("{first}\n");
+    if scenario != Scenario::UnfinishedReply {
+        end["message"] = json!({"role": "assistant", "content": ""});
+        lines += &format!("{end}\n");
+    }
+    StubReply::Sse {
+        packets: lines
+            .into_bytes()
+            .chunks(size)
+            .map(<[u8]>::to_vec)
+            .collect(),
+        gap: Duration::ZERO,
+    }
+}
+
+fn native_too_long() -> StubReply {
+    StubReply::status(
+        400,
+        json!({"error": "request (6012 tokens) exceeds the available context size (4096 tokens), try increasing it"}),
+    )
+}
+
+fn native_client(stub: &StubServer) -> OpenAiCompatClient {
+    OpenAiCompatClient::ollama_native("m")
+        .context_size(4_096)
+        .base_url(stub.base_url().trim_end_matches("/v1"))
+        .build()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn ollama_wire_conforms_however_the_stream_is_cut() {
+    for size in [usize::MAX, 7, 1] {
+        for scenario in Scenario::ALL {
+            let stub = StubServer::start(vec![
+                native_whole(scenario),
+                native_streamed(scenario, size),
+            ])
+            .await;
+            conformance::check(&native_client(&stub), scenario)
+                .await
+                .unwrap_or_else(|e| panic!("packets of {size}: {e}"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn ollama_wire_estimates_and_reads_facts() {
+    let show = include_str!("fixtures/ollama/show.json");
+    let show: Value = serde_json::from_str(show).unwrap();
+    let stub = StubServer::start(vec![StubReply::json(show.clone()), StubReply::json(show)]).await;
+    let client = native_client(&stub);
+    conformance::check_count_and_info(&client).await.unwrap();
+    let count = client.count_tokens(&conformance::request()).await.unwrap();
+    assert!(matches!(count, TokenCount::Estimated(_)));
+    let info = client.model_info().await.unwrap();
+    // The window is the size asked for, not the model's maximum.
+    assert_eq!(info.context_window, Some(4_096));
+    assert_eq!(
+        (info.vision, info.thinking, info.tools),
+        (Some(true), Some(true), Some(true))
+    );
+    let request = &stub.requests()[0];
+    assert_eq!(
+        (request.method.as_str(), request.path.as_str()),
+        ("POST", "/api/show")
+    );
+    assert_eq!(request.body, json!({"model": "m"}));
+}
+
 #[tokio::test]
 async fn openai_wire_estimates_and_knows_no_facts() {
     let stub = StubServer::start(Vec::new()).await;

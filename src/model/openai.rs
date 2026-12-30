@@ -14,6 +14,7 @@ use super::capabilities::ModelCapabilities;
 use super::correction::Correction;
 use super::dialect::{Dialect, GenericDialect, LlamaServerDialect, OllamaDialect};
 use super::estimate::{CharTokenEstimator, request_tokens};
+use super::ollama_wire::OllamaWire;
 use super::openai_wire::OpenAiWire;
 use super::prompt_tools;
 use super::stream::{
@@ -21,12 +22,14 @@ use super::stream::{
 };
 use super::transport::{Transport, pump};
 use super::types::{ChatRequest, ChatResponse, GenerationOptions, ModelInfo, Timing, TokenCount};
-use super::wire::Wire;
+use super::wire::{Facts, Wire};
 use crate::error::ModelError;
 use crate::message::{ContentBlock, Usage};
 
 /// Default base URL of a local Ollama server.
 pub const OLLAMA_URL: &str = "http://localhost:11434/v1";
+/// Default base URL of a local Ollama server's own API ([`OpenAiCompatClient::ollama_native`]).
+pub const OLLAMA_NATIVE_URL: &str = "http://localhost:11434";
 /// Default base URL of a local `llama-server` (llama.cpp).
 pub const LLAMA_SERVER_URL: &str = "http://localhost:8080/v1";
 
@@ -58,9 +61,13 @@ pub struct OpenAiCompatBuilder {
     timeout: Duration,
     http: Option<reqwest::Client>,
     tool_call_mode: ToolCallMode,
-    stream_usage: bool,
+    stream_usage: Option<bool>,
     capabilities: ModelCapabilities,
-    dialect: Arc<dyn Dialect>,
+    dialect: Option<Arc<dyn Dialect>>,
+    /// Speak Ollama's `/api/chat` instead of the OpenAI format.
+    native: bool,
+    context_size: Option<u32>,
+    keep_alive: Option<Duration>,
     defaults: GenerationOptions,
 }
 
@@ -74,9 +81,12 @@ impl OpenAiCompatBuilder {
             timeout: DEFAULT_TIMEOUT,
             http: None,
             tool_call_mode: ToolCallMode::default(),
-            stream_usage: true,
+            stream_usage: None,
             capabilities: ModelCapabilities::default(),
-            dialect: Arc::new(GenericDialect),
+            dialect: None,
+            native: false,
+            context_size: None,
+            keep_alive: None,
             defaults: GenerationOptions::default(),
         }
     }
@@ -123,7 +133,7 @@ impl OpenAiCompatBuilder {
     /// the server reports token usage. Turn it off for a server that rejects the field;
     /// usage is then zero unless the server sends it anyway.
     pub fn stream_usage(mut self, enabled: bool) -> Self {
-        self.stream_usage = enabled;
+        self.stream_usage = Some(enabled);
         self
     }
 
@@ -146,7 +156,23 @@ impl OpenAiCompatBuilder {
     /// llama-server presets set this; default [`GenericDialect`]. Pass your own
     /// [`Dialect`] for another compatible provider.
     pub fn dialect(mut self, dialect: impl Dialect + 'static) -> Self {
-        self.dialect = Arc::new(dialect);
+        self.dialect = Some(Arc::new(dialect));
+        self
+    }
+
+    /// The window, in tokens, Ollama loads the model with (`num_ctx`). Required by
+    /// [`ollama_native`](OpenAiCompatClient::ollama_native) and refused by every other preset,
+    /// whose servers cannot obey it. It belongs to the client: a different size makes Ollama
+    /// load the model again.
+    pub fn context_size(mut self, tokens: u32) -> Self {
+        self.context_size = Some(tokens);
+        self
+    }
+
+    /// How long Ollama keeps the model loaded after a call (`keep_alive`, whole seconds).
+    /// Only for [`ollama_native`](OpenAiCompatClient::ollama_native); default: the server's.
+    pub fn keep_alive(mut self, duration: Duration) -> Self {
+        self.keep_alive = Some(duration);
         self
     }
 
@@ -158,6 +184,41 @@ impl OpenAiCompatBuilder {
         if self.model.trim().is_empty() {
             return Err(ModelError::InvalidRequest("model name is empty".into()));
         }
+        let base_url = self.base_url.trim_end_matches('/').to_owned();
+        let wire: Arc<dyn Wire> = if self.native {
+            if let Some(root) = base_url.strip_suffix("/v1") {
+                return Err(ModelError::InvalidRequest(format!(
+                    "native Ollama takes the server's address without `/v1`: use `{root}`"
+                )));
+            }
+            if self.dialect.is_some() || self.stream_usage.is_some() {
+                return Err(ModelError::InvalidRequest(
+                    "`dialect` and `stream_usage` belong to the OpenAI format, not to native Ollama"
+                        .into(),
+                ));
+            }
+            let context_size = self.context_size.filter(|n| *n > 0).ok_or_else(|| {
+                ModelError::InvalidRequest(
+                    "native Ollama needs a window: set `context_size(tokens)`".into(),
+                )
+            })?;
+            Arc::new(OllamaWire {
+                context_size,
+                keep_alive: self.keep_alive,
+            })
+        } else {
+            if self.context_size.is_some() || self.keep_alive.is_some() {
+                return Err(ModelError::InvalidRequest(
+                    "`context_size` and `keep_alive` need `ollama_native`: this server cannot \
+                     obey them"
+                        .into(),
+                ));
+            }
+            Arc::new(OpenAiWire {
+                dialect: self.dialect.unwrap_or_else(|| Arc::new(GenericDialect)),
+                stream_usage: self.stream_usage.unwrap_or(true),
+            })
+        };
         let api_key = self.api_key.or_else(|| {
             let var = self.api_key_env?;
             std::env::var(var).ok().filter(|k| !k.is_empty())
@@ -171,17 +232,14 @@ impl OpenAiCompatBuilder {
         Ok(OpenAiCompatClient {
             transport: Transport {
                 client: http,
-                base_url: self.base_url.trim_end_matches('/').to_owned(),
+                base_url,
                 api_key,
                 timeout: self.timeout,
             },
             model: self.model,
             tool_call_mode: self.tool_call_mode,
             capabilities: self.capabilities,
-            wire: Arc::new(OpenAiWire {
-                dialect: self.dialect,
-                stream_usage: self.stream_usage,
-            }),
+            wire,
             defaults: self.defaults,
             correction: Correction::default(),
         })
@@ -223,6 +281,15 @@ impl OpenAiCompatClient {
     /// Preset for Ollama at [`OLLAMA_URL`].
     pub fn ollama(model: &str) -> OpenAiCompatBuilder {
         OpenAiCompatBuilder::new(OLLAMA_URL, model).dialect(OllamaDialect)
+    }
+
+    /// Preset for Ollama's own API (`/api/chat`) at [`OLLAMA_NATIVE_URL`]. Set
+    /// [`context_size`](OpenAiCompatBuilder::context_size). A prompt that does not fit is
+    /// [`ModelError::ContextOverflow`]; it is never cut to fit.
+    pub fn ollama_native(model: &str) -> OpenAiCompatBuilder {
+        let mut builder = OpenAiCompatBuilder::new(OLLAMA_NATIVE_URL, model);
+        builder.native = true;
+        builder
     }
 
     /// Preset for `llama-server` at [`LLAMA_SERVER_URL`].
@@ -341,12 +408,14 @@ impl ChatModel for OpenAiCompatClient {
             .ok_or_else(|| ModelError::Decode("the count reply holds no count".into()))
     }
 
-    /// Asks the server where it says (`llama-server`'s `/props`), else knows nothing.
+    /// Asks the server where it can (`llama-server`'s `/props`, Ollama's `/api/show`), else
+    /// knows nothing.
     async fn model_info(&self) -> Result<ModelInfo, ModelError> {
-        let Some(path) = self.wire.facts_path() else {
-            return Ok(ModelInfo::default());
+        let response = match self.wire.facts_request(&self.model) {
+            None => return Ok(ModelInfo::default()),
+            Some(Facts::Get(path)) => self.transport.get_root(path, &self.model).await?,
+            Some(Facts::Post(path, body)) => self.transport.post(path, &body).await?,
         };
-        let response = self.transport.get_root(path, &self.model).await?;
         Ok(self.wire.read_facts(&self.json(response).await?))
     }
 

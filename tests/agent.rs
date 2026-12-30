@@ -1158,7 +1158,7 @@ async fn live_ollama() {
     let Some(model) = live_client(
         "TATI_LIVE_OLLAMA_MODEL",
         "TATI_LIVE_OLLAMA_URL",
-        OpenAiCompatClient::ollama,
+        common::live_ollama,
     ) else {
         return;
     };

@@ -93,7 +93,7 @@ fn ollama() -> Option<Arc<dyn ChatModel>> {
     client(
         "TATI_LIVE_OLLAMA_MODEL",
         "TATI_LIVE_OLLAMA_URL",
-        OpenAiCompatClient::ollama,
+        common::live_ollama,
     )
 }
 

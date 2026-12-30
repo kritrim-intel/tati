@@ -844,7 +844,7 @@ async fn live_ollama_token_limit_stops_the_run() {
     live_token_limit(
         "TATI_LIVE_OLLAMA_MODEL",
         "TATI_LIVE_OLLAMA_URL",
-        tati::model::OpenAiCompatClient::ollama,
+        common::live_ollama,
     )
     .await;
 }

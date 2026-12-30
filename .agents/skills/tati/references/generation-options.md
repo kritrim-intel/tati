@@ -51,7 +51,8 @@ answer in `reasoning`; use `Thinking::Off` for 9B.
 ## Refusals
 
 - `top_k` and `min_p` work on `llama-server`; the Ollama dialect refuses them, because Ollama's
-  compatible endpoint ignores them. Set them only when the backend is `llama-server`.
+  compatible endpoint ignores them. Set them only when the backend is `llama-server` or the client
+  is `ollama_native`, which sends both.
 - A mode the dialect cannot express is refused, not dropped silently.
 - A typed field owns its wire key: the same key in `ChatRequest::with_extra` is refused.
 

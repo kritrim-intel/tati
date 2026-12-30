@@ -8,6 +8,7 @@ mod estimate;
 #[cfg(feature = "tracing")]
 mod logged;
 mod middleware;
+mod ollama_wire;
 mod openai;
 mod openai_wire;
 mod prompt_tools;
@@ -40,7 +41,8 @@ pub use logged::Logged;
 pub(crate) use middleware::Wrapped;
 pub use middleware::{ModelContext, ModelMiddleware, Next, map_reply, map_request, reply_stream};
 pub use openai::{
-    LLAMA_SERVER_URL, OLLAMA_URL, OpenAiCompatBuilder, OpenAiCompatClient, ToolCallMode,
+    LLAMA_SERVER_URL, OLLAMA_NATIVE_URL, OLLAMA_URL, OpenAiCompatBuilder, OpenAiCompatClient,
+    ToolCallMode,
 };
 pub(crate) use retry::Gate;
 pub use retry::{

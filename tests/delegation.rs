@@ -1491,7 +1491,7 @@ async fn live_ollama_delegation_reaches_both_specialists() {
     live_delegation(
         "TATI_LIVE_OLLAMA_MODEL",
         "TATI_LIVE_OLLAMA_URL",
-        tati::model::OpenAiCompatClient::ollama,
+        common::live_ollama,
     )
     .await;
 }
@@ -1604,7 +1604,7 @@ async fn live_ollama_nested_delegation_reaches_the_worker() {
     live_nested_delegation(
         "TATI_LIVE_OLLAMA_MODEL",
         "TATI_LIVE_OLLAMA_URL",
-        tati::model::OpenAiCompatClient::ollama,
+        common::live_ollama,
     )
     .await;
 }

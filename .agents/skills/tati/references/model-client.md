@@ -31,6 +31,16 @@ idle gap for streams), `http_client(reqwest::Client)`, `capabilities(ModelCapabi
 `model()`. `OpenAiCompatClient` is `Clone` and implements `ChatModel`, so hold it as
 `Arc<dyn ChatModel>`.
 
+## Ollama's own API
+
+`OpenAiCompatClient::ollama_native(model).context_size(8_192).build()?` uses `/api/chat` at
+`OLLAMA_NATIVE_URL` (no `/v1`). `context_size` is required; `keep_alive(Duration)` is
+optional. It always sends `truncate: false` and `shift: false`, so a prompt that does not fit
+is `ContextOverflow`, and it sends `top_k` and `min_p`. `model_info` reads `/api/show`.
+Refused: a `/v1` URL, `dialect`, `stream_usage`, a forced tool choice, an image given as a URL.
+Every other preset refuses `context_size` and `keep_alive`. Live tests:
+`TATI_LIVE_OLLAMA_API=native`; eval: `TATI_BACKEND=ollama-native`.
+
 ## Chat and stream
 
 - `client.chat(request).await` returns a `ChatResponse` (assistant message with
