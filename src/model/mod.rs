@@ -13,7 +13,9 @@ mod retry;
 mod retry_after;
 mod router;
 mod stream;
+mod transport;
 mod types;
+mod wire;
 
 use async_trait::async_trait;
 
