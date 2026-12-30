@@ -457,6 +457,17 @@ impl ScriptedStreams {
 
 #[async_trait]
 impl ChatModel for ScriptedStreams {
+    async fn count_tokens(
+        &self,
+        _request: &tati::model::ChatRequest,
+    ) -> Result<tati::model::TokenCount, tati::error::ModelError> {
+        Ok(tati::model::TokenCount::Estimated(0))
+    }
+
+    async fn model_info(&self) -> Result<tati::model::ModelInfo, tati::error::ModelError> {
+        Ok(tati::model::ModelInfo::default())
+    }
+
     async fn chat(&self, _request: ChatRequest) -> Result<ChatResponse, ModelError> {
         Err(ModelError::InvalidRequest("stream only".into()))
     }
@@ -671,6 +682,17 @@ struct StrictModel(
 
 #[async_trait]
 impl ChatModel for StrictModel {
+    async fn count_tokens(
+        &self,
+        _request: &tati::model::ChatRequest,
+    ) -> Result<tati::model::TokenCount, tati::error::ModelError> {
+        Ok(tati::model::TokenCount::Estimated(0))
+    }
+
+    async fn model_info(&self) -> Result<tati::model::ModelInfo, tati::error::ModelError> {
+        Ok(tati::model::ModelInfo::default())
+    }
+
     async fn chat(&self, _request: ChatRequest) -> Result<ChatResponse, ModelError> {
         Err(ModelError::InvalidRequest("stream only".into()))
     }

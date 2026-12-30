@@ -43,6 +43,8 @@ prices.
 #[async_trait]
 pub trait ChatModel: Send + Sync {
     async fn chat(&self, request: ChatRequest) -> Result<ChatResponse, ModelError>;
+    async fn count_tokens(&self, request: &ChatRequest) -> Result<TokenCount, ModelError>;
+    async fn model_info(&self) -> Result<ModelInfo, ModelError>;
     async fn chat_stream(&self, request: ChatRequest) -> Result<ChatStream, ModelError>; // default replays chat()
 }
 ```
@@ -51,6 +53,9 @@ pub trait ChatModel: Send + Sync {
   `.with_options(GenerationOptions)`, `.with_extra(key, json)`.
 - `ToolSpec { name, description, parameters }`; `ResponseFormat::{Text, JsonObject, JsonSchema{..}}`.
 - `ChatResponse { message, usage, model, finish_reason }`.
+- `count_tokens` returns `TokenCount::{Exact, Estimated}` (`.tokens()`); `model_info` returns
+  `ModelInfo { context_window, vision, thinking, tools }`, `None` when unknown. Both are
+  required methods: a wrapper forwards them. `OpenAiCompatClient` estimates and knows no facts.
 - `FinishReason` (non-exhaustive): `EndTurn, ToolUse, MaxTokens, Cancelled, IterationLimit,
   ContextWindowExceeded, Error, Other(String)`. Map provider text with `FinishReason::from_provider`.
 

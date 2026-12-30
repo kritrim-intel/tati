@@ -9,6 +9,10 @@ script of turns in order and records every `ChatRequest`.
   `with_usage`, `with_finish_reason`; `fail_mid_stream(err)` emits the content, then fails.
 - `MockModel::new(turns)`, `MockModel::from_texts(..)`, `with_name`.
 - Inspect with `requests()`, `call_count()`, `remaining()`.
+- `count_tokens` estimates and `model_info` knows nothing unless scripted with
+  `with_token_count(..)` and `with_model_info(..)`.
+- For your own `ChatModel`, `testing::conformance::run(|scenario| model)` returns what fails;
+  your server or stub must answer each `Scenario`.
 
 ## Behavior
 

@@ -5,71 +5,7 @@ use std::sync::Arc;
 
 use super::summary::SummaryPolicy;
 use crate::model::ChatModel;
-
-/// Counts the tokens a piece of text costs. Injectable so a caller with a real tokenizer
-/// can replace the default character-based guess.
-pub trait TokenEstimator: Send + Sync {
-    /// Estimated tokens of `text`.
-    fn count(&self, text: &str) -> usize;
-}
-
-/// The default estimator: a guess from the kind of each character, rounded up.
-///
-/// Letters and whitespace cost `1 / chars_per_token` of a token. Tokenizers split other text much
-/// finer, so with the default of 4 a digit, or a space before a digit, costs one token and ASCII
-/// punctuation or a non-ASCII character three quarters of one. It counts Unicode scalar values,
-/// not bytes.
-///
-/// The weights were checked against the Qwen3.5 tokenizer. It leans high on prose and code, and
-/// can still be low on text mixing digits and letters (hashes, ids), so keep a generation reserve
-/// and overflow recovery.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CharTokenEstimator {
-    chars_per_token: usize,
-}
-
-impl CharTokenEstimator {
-    /// `chars_per_token` letters make one token (at least 1). With 1, every character is a token.
-    pub const fn new(chars_per_token: usize) -> Self {
-        Self {
-            chars_per_token: if chars_per_token == 0 {
-                1
-            } else {
-                chars_per_token
-            },
-        }
-    }
-}
-
-impl Default for CharTokenEstimator {
-    fn default() -> Self {
-        Self::new(4)
-    }
-}
-
-impl TokenEstimator for CharTokenEstimator {
-    fn count(&self, text: &str) -> usize {
-        // In units of one token divided by four times `chars_per_token`.
-        let token = self.chars_per_token.saturating_mul(4);
-        let letter = 4;
-        let dense = self.chars_per_token.saturating_mul(3).max(letter);
-        let mut chars = text.chars().peekable();
-        let mut units = 0_usize;
-        while let Some(c) = chars.next() {
-            let cost = if c.is_ascii_digit()
-                || (c == ' ' && chars.peek().is_some_and(char::is_ascii_digit))
-            {
-                token
-            } else if c.is_ascii_alphabetic() || c.is_whitespace() {
-                letter
-            } else {
-                dense
-            };
-            units = units.saturating_add(cost);
-        }
-        units.div_ceil(token)
-    }
-}
+pub use crate::model::{CharTokenEstimator, TokenEstimator};
 
 /// The context window of the serving model and what to hold back from it.
 ///

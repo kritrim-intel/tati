@@ -16,6 +16,17 @@ struct ToolCaller;
 
 #[async_trait]
 impl ChatModel for ToolCaller {
+    async fn count_tokens(
+        &self,
+        _request: &tati::model::ChatRequest,
+    ) -> Result<tati::model::TokenCount, tati::error::ModelError> {
+        Ok(tati::model::TokenCount::Estimated(0))
+    }
+
+    async fn model_info(&self) -> Result<tati::model::ModelInfo, tati::error::ModelError> {
+        Ok(tati::model::ModelInfo::default())
+    }
+
     async fn chat(&self, _request: ChatRequest) -> Result<ChatResponse, ModelError> {
         let call = ToolCall::new("call_1", "add", serde_json::json!({"a": 2, "b": 3}));
         Ok(ChatResponse {

@@ -12,13 +12,14 @@ use serde_json::Value;
 use super::ChatModel;
 use super::capabilities::ModelCapabilities;
 use super::dialect::{Dialect, GenericDialect, LlamaServerDialect, OllamaDialect};
+use super::estimate::{CharTokenEstimator, request_tokens};
 use super::openai_wire::OpenAiWire;
 use super::prompt_tools;
 use super::stream::{
     ChannelStream, ChatStream, StreamAccumulator, StreamEvent, response_to_events,
 };
 use super::transport::{Transport, pump};
-use super::types::{ChatRequest, ChatResponse, GenerationOptions, Timing};
+use super::types::{ChatRequest, ChatResponse, GenerationOptions, ModelInfo, Timing, TokenCount};
 use super::wire::Wire;
 use crate::error::ModelError;
 use crate::message::Usage;
@@ -290,6 +291,23 @@ impl OpenAiCompatClient {
 
 #[async_trait]
 impl ChatModel for OpenAiCompatClient {
+    async fn count_tokens(&self, request: &ChatRequest) -> Result<TokenCount, ModelError> {
+        // What cannot be sent has no cost: refuse it as `chat` would.
+        let (prepared, _) = self.prepare(request.clone())?;
+        self.body(&prepared, false)?;
+        let wire = self.wire_request(request)?;
+        let estimator = CharTokenEstimator::default();
+        Ok(TokenCount::Estimated(request_tokens(
+            &estimator,
+            &wire,
+            self.sends_reasoning(),
+        )))
+    }
+
+    async fn model_info(&self) -> Result<ModelInfo, ModelError> {
+        Ok(ModelInfo::default())
+    }
+
     fn wire_request(&self, request: &ChatRequest) -> Result<ChatRequest, ModelError> {
         let (mut wire, _) = self.prepare(request.clone())?;
         self.wire.project(&self.model, &mut wire);

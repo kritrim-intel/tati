@@ -470,6 +470,17 @@ mod tests {
     struct PendingModel(tokio::sync::Notify);
     #[async_trait::async_trait]
     impl ChatModel for PendingModel {
+        async fn count_tokens(
+            &self,
+            _request: &crate::model::ChatRequest,
+        ) -> Result<crate::model::TokenCount, crate::error::ModelError> {
+            Ok(crate::model::TokenCount::Estimated(0))
+        }
+
+        async fn model_info(&self) -> Result<crate::model::ModelInfo, crate::error::ModelError> {
+            Ok(crate::model::ModelInfo::default())
+        }
+
         async fn chat(
             &self,
             _: crate::model::ChatRequest,

@@ -211,6 +211,17 @@ async fn named_forward_returns_the_senders_original_text() {
 
     #[async_trait::async_trait]
     impl ChatModel for Sender {
+        async fn count_tokens(
+            &self,
+            _request: &tati::model::ChatRequest,
+        ) -> Result<tati::model::TokenCount, tati::error::ModelError> {
+            Ok(tati::model::TokenCount::Estimated(0))
+        }
+
+        async fn model_info(&self) -> Result<tati::model::ModelInfo, tati::error::ModelError> {
+            Ok(tati::model::ModelInfo::default())
+        }
+
         async fn chat(&self, _: ChatRequest) -> Result<ChatResponse, ModelError> {
             let model = MockModel::new([hop("second")]);
             let mut response = model.chat(ChatRequest::default()).await?;

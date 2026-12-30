@@ -234,6 +234,17 @@ impl Streams {
 
 #[async_trait]
 impl ChatModel for Streams {
+    async fn count_tokens(
+        &self,
+        _request: &tati::model::ChatRequest,
+    ) -> Result<tati::model::TokenCount, tati::error::ModelError> {
+        Ok(tati::model::TokenCount::Estimated(0))
+    }
+
+    async fn model_info(&self) -> Result<tati::model::ModelInfo, tati::error::ModelError> {
+        Ok(tati::model::ModelInfo::default())
+    }
+
     async fn chat(&self, _: ChatRequest) -> Result<ChatResponse, ModelError> {
         unreachable!("only streams are used")
     }
@@ -316,6 +327,17 @@ struct Hangs(Mutex<usize>);
 
 #[async_trait]
 impl ChatModel for Hangs {
+    async fn count_tokens(
+        &self,
+        _request: &tati::model::ChatRequest,
+    ) -> Result<tati::model::TokenCount, tati::error::ModelError> {
+        Ok(tati::model::TokenCount::Estimated(0))
+    }
+
+    async fn model_info(&self) -> Result<tati::model::ModelInfo, tati::error::ModelError> {
+        Ok(tati::model::ModelInfo::default())
+    }
+
     async fn chat(&self, _: ChatRequest) -> Result<ChatResponse, ModelError> {
         *self.0.lock().unwrap() += 1;
         pending().await
@@ -344,6 +366,17 @@ struct Pads {
 
 #[async_trait]
 impl ChatModel for Pads {
+    async fn count_tokens(
+        &self,
+        _request: &tati::model::ChatRequest,
+    ) -> Result<tati::model::TokenCount, tati::error::ModelError> {
+        Ok(tati::model::TokenCount::Estimated(0))
+    }
+
+    async fn model_info(&self) -> Result<tati::model::ModelInfo, tati::error::ModelError> {
+        Ok(tati::model::ModelInfo::default())
+    }
+
     async fn chat(&self, _: ChatRequest) -> Result<ChatResponse, ModelError> {
         unreachable!()
     }

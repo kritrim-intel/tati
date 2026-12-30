@@ -1,5 +1,6 @@
 //! Model middleware: code around every model call an agent makes.
 
+use super::types::{ModelInfo, TokenCount};
 use std::collections::VecDeque;
 use std::future::{Future, poll_fn};
 use std::pin::Pin;
@@ -223,6 +224,14 @@ impl Wrapped {
 
 #[async_trait]
 impl ChatModel for Wrapped {
+    async fn count_tokens(&self, request: &ChatRequest) -> Result<TokenCount, ModelError> {
+        self.model.count_tokens(request).await
+    }
+
+    async fn model_info(&self) -> Result<ModelInfo, ModelError> {
+        self.model.model_info().await
+    }
+
     async fn chat(&self, request: ChatRequest) -> Result<ChatResponse, ModelError> {
         let mut stream = self.chat_stream(request).await?;
         let mut reply = StreamAccumulator::new();

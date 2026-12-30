@@ -6,6 +6,7 @@
 //! deterministic in tests. Cancellation needs no extra plumbing: the agent loop drops the
 //! model future when a run is cancelled, which drops the pending backoff sleep.
 
+use super::types::{ModelInfo, TokenCount};
 use std::future::{Future, poll_fn};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -888,6 +889,14 @@ async fn next(stream: &mut ChatStream) -> Option<StreamItem> {
 
 #[async_trait]
 impl ChatModel for Retry {
+    async fn count_tokens(&self, request: &ChatRequest) -> Result<TokenCount, ModelError> {
+        self.inner.count_tokens(request).await
+    }
+
+    async fn model_info(&self) -> Result<ModelInfo, ModelError> {
+        self.inner.model_info().await
+    }
+
     fn wire_request(&self, request: &ChatRequest) -> Result<ChatRequest, ModelError> {
         self.inner.wire_request(request)
     }
@@ -1054,6 +1063,17 @@ mod tests {
 
     #[async_trait]
     impl ChatModel for UsageThenFail {
+        async fn count_tokens(
+            &self,
+            _request: &crate::model::ChatRequest,
+        ) -> Result<crate::model::TokenCount, crate::error::ModelError> {
+            Ok(crate::model::TokenCount::Estimated(0))
+        }
+
+        async fn model_info(&self) -> Result<crate::model::ModelInfo, crate::error::ModelError> {
+            Ok(crate::model::ModelInfo::default())
+        }
+
         async fn chat(&self, _: ChatRequest) -> Result<ChatResponse, ModelError> {
             Err(ModelError::Transport("cut".into()))
         }
