@@ -57,8 +57,20 @@ next message and the reply, for example by acting at three quarters of the windo
 
 ## Estimates and exact counts
 
-`ChatModel::count_tokens` says what a request costs and how sure that is. `OpenAiCompatClient`
-answers `Estimated` for every server so far. Before a call, tati only estimates. `CharTokenEstimator` guesses from the kinds of characters and
+`ChatModel::count_tokens` says what a request costs and how sure that is. For `llama-server`,
+`OpenAiCompatClient` asks the server and answers `Exact`. For other servers it answers
+`Estimated`, multiplied by what the server's reported input tokens showed for earlier requests:
+the ratio rises at once, falls slowly and is shared by the clones of one client.
+
+The agent loop asks for a count only when a request is near the budget: the estimate, or the
+input tokens the server reported for the agent's last reply, above four fifths of it. It counts
+after the before-call hooks have allowed the request. An exact count over the window minus the
+generation reserve fits the request again, first without recall and then with a lower budget, at
+most twice, and the hooks see each smaller request. A count that fails changes nothing: the
+request goes out, and overflow recovery stays behind it. An agent with model middleware only
+estimates, because the model is not sent a request the middleware has not seen.
+
+Before a call, tati otherwise only estimates. `CharTokenEstimator` guesses from the kinds of characters and
 leans high on ordinary text. It can be low on text full of digits, hashes and ids, so keep a
 generation reserve.
 
@@ -67,7 +79,7 @@ For an exact count before sending you need the server's tokenizer, and servers d
 | Server | Count before sending | If the prompt does not fit |
 | --- | --- | --- |
 | Ollama | No endpoint (`/api/tokenize` answers 404) | **Cuts the prompt without an error** (below) |
-| `llama-server` | Has `/tokenize` and `/apply-template`, which would give exact counts. Tati does not call them yet | Should return an error, which tati's overflow recovery handles. Not measured here |
+| `llama-server` | Counts at `/v1/chat/completions/input_tokens`, which tati uses for exact counts | Should return an error, which tati's overflow recovery handles. Not measured here |
 
 Implement `TokenEstimator` yourself if you have a tokenizer, and pass it with
 `ContextPolicy::with_estimator`.

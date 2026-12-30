@@ -84,7 +84,8 @@ it, `TokenCount::Estimated` when the client did. A failure is an error, never a 
 `model_info` returns a `ModelInfo` with the window the server really uses and whether the model
 reads images, thinks and calls tools; an unknown fact is `None`. Both are required, so that a
 wrapper cannot forget to forward them and quietly turn an exact count into an estimate.
-`OpenAiCompatClient` estimates and knows no facts yet.
+`OpenAiCompatClient` counts and describes a `llama-server` model; for other servers it
+estimates and knows no facts. See [token counts](../3-context/04-token-counts.md).
 
 Anyone who writes a `ChatModel` can check it with `tati::testing::conformance`: give it a model
 whose server answers each `Scenario`, and it holds `chat` and `chat_stream` to the same result.

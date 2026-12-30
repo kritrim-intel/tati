@@ -55,7 +55,9 @@ pub trait ChatModel: Send + Sync {
 - `ChatResponse { message, usage, model, finish_reason }`.
 - `count_tokens` returns `TokenCount::{Exact, Estimated}` (`.tokens()`); `model_info` returns
   `ModelInfo { context_window, vision, thinking, tools }`, `None` when unknown. Both are
-  required methods: a wrapper forwards them. `OpenAiCompatClient` estimates and knows no facts.
+  required methods: a wrapper forwards them. `OpenAiCompatClient` counts exactly and reads `/props` for
+  `llama-server`; otherwise it estimates (corrected by reported usage) and knows no facts. A
+  `Dialect` adds this with `count_path`/`read_count` and `facts_path`/`read_facts`.
 - `FinishReason` (non-exhaustive): `EndTurn, ToolUse, MaxTokens, Cancelled, IterationLimit,
   ContextWindowExceeded, Error, Other(String)`. Map provider text with `FinishReason::from_provider`.
 

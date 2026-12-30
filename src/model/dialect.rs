@@ -4,7 +4,7 @@ use std::fmt;
 
 use serde_json::{Map, Value, json};
 
-use super::types::{GenerationOptions, Thinking, ToolChoice};
+use super::types::{GenerationOptions, ModelInfo, Thinking, ToolChoice};
 use crate::error::ModelError;
 
 /// How an OpenAI-compatible server spells [`GenerationOptions`] and which constraints it
@@ -55,6 +55,29 @@ pub trait Dialect: fmt::Debug + Send + Sync {
         Err(ModelError::InvalidRequest(format!(
             "{mode:?} is not supported by {self:?}; see Dialect on the client builder"
         )))
+    }
+
+    /// Path, after the base URL, that counts the tokens of a chat request sent to it as the
+    /// body. The default says the server has none, so the client estimates.
+    fn count_path(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// The count in the reply from [`count_path`](Self::count_path).
+    fn read_count(&self, _reply: &Value) -> Option<usize> {
+        None
+    }
+
+    /// Path, from the server's root (the base URL without a trailing `/v1`), that describes
+    /// the model being served. The default says the server has none.
+    fn facts_path(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// The facts in the reply from [`facts_path`](Self::facts_path). Leave what the server
+    /// does not say as `None`.
+    fn read_facts(&self, _reply: &Value) -> ModelInfo {
+        ModelInfo::default()
     }
 
     /// Write the fields for a forced `choice` (never [`ToolChoice::Auto`], which needs none)
@@ -139,6 +162,34 @@ impl Dialect for OllamaDialect {
 pub struct LlamaServerDialect;
 
 impl Dialect for LlamaServerDialect {
+    fn count_path(&self) -> Option<&'static str> {
+        Some("/chat/completions/input_tokens")
+    }
+
+    fn read_count(&self, reply: &Value) -> Option<usize> {
+        usize::try_from(reply.get("input_tokens")?.as_u64()?).ok()
+    }
+
+    fn facts_path(&self) -> Option<&'static str> {
+        Some("/props")
+    }
+
+    fn read_facts(&self, reply: &Value) -> ModelInfo {
+        let flag = |group: &str, name: &str| reply.get(group)?.get(name)?.as_bool();
+        ModelInfo {
+            context_window: reply
+                .get("default_generation_settings")
+                .and_then(|v| v.get("n_ctx"))
+                .and_then(Value::as_u64)
+                .and_then(|n| usize::try_from(n).ok())
+                .filter(|n| *n > 0),
+            vision: flag("modalities", "vision"),
+            // The server does not say whether the model can think.
+            thinking: None,
+            tools: flag("chat_template_caps", "supports_tools"),
+        }
+    }
+
     fn reasoning(&self, reasoning: &str, message: &mut Map<String, Value>) {
         message.insert("reasoning_content".into(), json!(reasoning));
     }

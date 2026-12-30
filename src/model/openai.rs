@@ -11,6 +11,7 @@ use serde_json::Value;
 
 use super::ChatModel;
 use super::capabilities::ModelCapabilities;
+use super::correction::Correction;
 use super::dialect::{Dialect, GenericDialect, LlamaServerDialect, OllamaDialect};
 use super::estimate::{CharTokenEstimator, request_tokens};
 use super::openai_wire::OpenAiWire;
@@ -22,7 +23,7 @@ use super::transport::{Transport, pump};
 use super::types::{ChatRequest, ChatResponse, GenerationOptions, ModelInfo, Timing, TokenCount};
 use super::wire::Wire;
 use crate::error::ModelError;
-use crate::message::Usage;
+use crate::message::{ContentBlock, Usage};
 
 /// Default base URL of a local Ollama server.
 pub const OLLAMA_URL: &str = "http://localhost:11434/v1";
@@ -182,6 +183,7 @@ impl OpenAiCompatBuilder {
                 stream_usage: self.stream_usage,
             }),
             defaults: self.defaults,
+            correction: Correction::default(),
         })
     }
 }
@@ -195,6 +197,7 @@ pub struct OpenAiCompatClient {
     capabilities: ModelCapabilities,
     wire: Arc<dyn Wire>,
     defaults: GenerationOptions,
+    correction: Correction,
 }
 
 impl fmt::Debug for OpenAiCompatClient {
@@ -261,6 +264,35 @@ impl OpenAiCompatClient {
         }
     }
 
+    async fn json(&self, response: reqwest::Response) -> Result<Value, ModelError> {
+        let text = self.transport.text(response).await?;
+        serde_json::from_str(&text).map_err(|e| ModelError::Decode(format!("not JSON: {e}")))
+    }
+
+    /// The raw estimate of a request as it goes on the wire.
+    fn estimate(&self, request: &ChatRequest) -> Result<usize, ModelError> {
+        let wire = self.wire_request(request)?;
+        Ok(request_tokens(
+            &CharTokenEstimator::default(),
+            &wire,
+            self.sends_reasoning(),
+        ))
+    }
+
+    /// The estimate a reply to `request` can be compared with: none where the server counts
+    /// for itself, or for images, whose cost the estimate only guesses.
+    fn learnable(&self, request: &ChatRequest) -> Option<usize> {
+        let images = request.messages.iter().any(|m| {
+            m.blocks()
+                .iter()
+                .any(|b| matches!(b, ContentBlock::Image { .. }))
+        });
+        if self.wire.count_path().is_some() || images {
+            return None;
+        }
+        self.estimate(request).ok()
+    }
+
     async fn raw_chat(&self, request: &ChatRequest) -> Result<ChatResponse, ModelError> {
         let body = self.body(request, false)?;
         let started = Instant::now();
@@ -291,21 +323,31 @@ impl OpenAiCompatClient {
 
 #[async_trait]
 impl ChatModel for OpenAiCompatClient {
+    /// `Exact` where the server counts (`llama-server`), else the client's estimate,
+    /// corrected by what the server reported for earlier requests.
     async fn count_tokens(&self, request: &ChatRequest) -> Result<TokenCount, ModelError> {
         // What cannot be sent has no cost: refuse it as `chat` would.
         let (prepared, _) = self.prepare(request.clone())?;
-        self.body(&prepared, false)?;
-        let wire = self.wire_request(request)?;
-        let estimator = CharTokenEstimator::default();
-        Ok(TokenCount::Estimated(request_tokens(
-            &estimator,
-            &wire,
-            self.sends_reasoning(),
-        )))
+        let body = self.body(&prepared, false)?;
+        let Some(path) = self.wire.count_path() else {
+            let estimate = self.estimate(request)?;
+            return Ok(TokenCount::Estimated(self.correction.apply(estimate)));
+        };
+        let response = self.transport.post(path, &body).await?;
+        let reply = self.json(response).await?;
+        self.wire
+            .read_count(&reply)
+            .map(TokenCount::Exact)
+            .ok_or_else(|| ModelError::Decode("the count reply holds no count".into()))
     }
 
+    /// Asks the server where it says (`llama-server`'s `/props`), else knows nothing.
     async fn model_info(&self) -> Result<ModelInfo, ModelError> {
-        Ok(ModelInfo::default())
+        let Some(path) = self.wire.facts_path() else {
+            return Ok(ModelInfo::default());
+        };
+        let response = self.transport.get_root(path, &self.model).await?;
+        Ok(self.wire.read_facts(&self.json(response).await?))
     }
 
     fn wire_request(&self, request: &ChatRequest) -> Result<ChatRequest, ModelError> {
@@ -320,8 +362,18 @@ impl ChatModel for OpenAiCompatClient {
     }
 
     async fn chat(&self, request: ChatRequest) -> Result<ChatResponse, ModelError> {
+        let estimated = self.learnable(&request);
         let (request, decode) = self.prepare(request)?;
         let response = self.raw_chat(&request).await?;
+        if let Some(estimated) = estimated
+            && matches!(
+                &response.message,
+                crate::message::Message::Assistant { usage: Some(_), .. }
+            )
+        {
+            self.correction
+                .observe(estimated, response.usage.input_tokens);
+        }
         if decode {
             prompt_tools::decode(response)
         } else {
@@ -330,8 +382,12 @@ impl ChatModel for OpenAiCompatClient {
     }
 
     async fn chat_stream(&self, request: ChatRequest) -> Result<ChatStream, ModelError> {
+        let estimated = self.learnable(&request);
         let (request, decode) = self.prepare(request)?;
         let mut stream = self.raw_stream(&request).await?;
+        if let Some(estimated) = estimated {
+            stream = self.correction.watch(stream, estimated);
+        }
         if !decode {
             return Ok(stream);
         }

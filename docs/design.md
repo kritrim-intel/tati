@@ -224,11 +224,16 @@ pub struct ChatResponse {
 
 `count_tokens` and `model_info` are required: a defaulted method would let a wrapper hide an
 exact count behind an estimate. `TokenCount` is `Exact` or `Estimated`; unknown `ModelInfo`
-facts are `None`. `Retry`, `Logged` and middleware forward both (middleware does not run for
-them, so a count is of the request before it). `Router` gives the largest count among the
+facts are `None`. `Retry` and `Logged` forward both. Model middleware forwards `model_info`, but its count is
+always a local estimate, so that the model is never sent a request no middleware has seen. `Router` gives the largest count among the
 candidates that may serve the request, `Exact` only if all are, the smallest window (unknown if
 any is) and a feature only if every candidate has it. The token estimator and request counting
-live in `model/` and are re-exported from `runtime/`. `testing::conformance` holds any
+live in `model/` and are re-exported from `runtime/`. `llama-server`
+counts exactly through `POST /v1/chat/completions/input_tokens` and gives its facts at
+`GET /props`; other compatible servers estimate, with a ratio learned from reported input
+tokens. The loop counts after the before-call hooks, only near the budget (four fifths, by estimate or the last reported
+input tokens), refits at most twice on an exact count over the window less the reserve, and
+ignores a failed count. `testing::conformance` holds any
 `ChatModel` to the same replies through `chat` and `chat_stream`.
 
 `ChatRequest` replaces agentbyte's `**kwargs` plus `config` dict with typed fields.

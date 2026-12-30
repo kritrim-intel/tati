@@ -6,7 +6,7 @@ use std::fmt;
 use serde_json::Value;
 
 use super::stream::StreamEvent;
-use super::types::{ChatRequest, ChatResponse, ServerTiming};
+use super::types::{ChatRequest, ChatResponse, ModelInfo, ServerTiming};
 use crate::error::ModelError;
 
 /// One wire format. Pure: no I/O.
@@ -28,6 +28,18 @@ pub(super) trait Wire: fmt::Debug + Send + Sync {
 
     /// Remove from `request` what this format would not send.
     fn project(&self, model: &str, request: &mut ChatRequest);
+
+    /// Path that counts a request's tokens, if this server can.
+    fn count_path(&self) -> Option<&'static str>;
+
+    /// The count in the reply from that path.
+    fn read_count(&self, reply: &Value) -> Option<usize>;
+
+    /// Path, from the server's root, that describes the model, if there is one.
+    fn facts_path(&self) -> Option<&'static str>;
+
+    /// The facts in the reply from that path.
+    fn read_facts(&self, reply: &Value) -> ModelInfo;
 
     /// Whether the reasoning of earlier turns can go back to the server.
     fn sends_reasoning(&self) -> bool;

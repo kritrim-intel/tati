@@ -1,6 +1,7 @@
 //! Model layer: the [`ChatModel`] trait and its request, response and stream types.
 
 mod capabilities;
+mod correction;
 mod dialect;
 mod embedding;
 mod estimate;
