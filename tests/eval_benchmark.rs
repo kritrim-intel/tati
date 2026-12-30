@@ -339,6 +339,17 @@ struct GatedModel {
 
 #[async_trait]
 impl ChatModel for GatedModel {
+    async fn count_tokens(
+        &self,
+        _request: &tati::model::ChatRequest,
+    ) -> Result<tati::model::TokenCount, tati::error::ModelError> {
+        Ok(tati::model::TokenCount::Estimated(0))
+    }
+
+    async fn model_info(&self) -> Result<tati::model::ModelInfo, tati::error::ModelError> {
+        Ok(tati::model::ModelInfo::default())
+    }
+
     async fn chat(&self, request: ChatRequest) -> Result<ChatResponse, ModelError> {
         self.entered.send(self.label.clone()).unwrap();
         let permit = self.gate.acquire().await.unwrap();
@@ -457,6 +468,17 @@ impl Drop for CallGuard {
 
 #[async_trait]
 impl ChatModel for PendingModel {
+    async fn count_tokens(
+        &self,
+        _request: &tati::model::ChatRequest,
+    ) -> Result<tati::model::TokenCount, tati::error::ModelError> {
+        Ok(tati::model::TokenCount::Estimated(0))
+    }
+
+    async fn model_info(&self) -> Result<tati::model::ModelInfo, tati::error::ModelError> {
+        Ok(tati::model::ModelInfo::default())
+    }
+
     async fn chat(&self, _: ChatRequest) -> Result<ChatResponse, ModelError> {
         let _guard = CallGuard(self.dropped.clone());
         self.entered.notify_one();
@@ -551,6 +573,17 @@ struct PanicsOnChat;
 
 #[async_trait]
 impl ChatModel for PanicsOnChat {
+    async fn count_tokens(
+        &self,
+        _request: &tati::model::ChatRequest,
+    ) -> Result<tati::model::TokenCount, tati::error::ModelError> {
+        Ok(tati::model::TokenCount::Estimated(0))
+    }
+
+    async fn model_info(&self) -> Result<tati::model::ModelInfo, tati::error::ModelError> {
+        Ok(tati::model::ModelInfo::default())
+    }
+
     async fn chat(&self, _: ChatRequest) -> Result<ChatResponse, ModelError> {
         panic!("test pairwise judge panic")
     }

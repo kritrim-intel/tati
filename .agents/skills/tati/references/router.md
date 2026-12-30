@@ -15,5 +15,7 @@ RouteEvent}`. No feature. A `Router` is a `ChatModel`.
   first item; committed from the first event. Dropping stops the router.
 - `wire_request` = largest view among eligible candidates; `sends_reasoning` = any. Give the context
   policy the window of the smallest candidate.
+- `count_tokens` = largest among eligible candidates, `Exact` only if all are; `model_info` =
+  smallest window (unknown if any is) and a feature only if every candidate has it.
 - Wrap each candidate with `Retry` etc. before adding. Example `examples/router.rs`; guide
   `docs/guide/2-models/07-routing.md`.

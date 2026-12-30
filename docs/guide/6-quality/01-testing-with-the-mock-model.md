@@ -20,6 +20,8 @@ Run the companion program with `cargo run --example mock_model`
 | `MockModel::from_texts(["a", "b"])` | shorthand for text-only scripts |
 | `.with_name(n)` | the `model` reported in responses (default `mock`) |
 | `.requests()`, `.call_count()`, `.remaining()` | inspect what the code under test sent and what is left |
+| `.with_token_count(c)`, `.with_model_info(i)` | what `count_tokens` and `model_info` answer (default: an estimate, and nothing known) |
+| `conformance::run(model_for)` | hold a `ChatModel` of your own to every `Scenario`, and get back what failed |
 
 ```rust
 let model = MockModel::new([

@@ -199,6 +199,8 @@ Differences from agentbyte:
 #[async_trait]
 pub trait ChatModel: Send + Sync {
     async fn chat(&self, request: ChatRequest) -> Result<ChatResponse, ModelError>;
+    async fn count_tokens(&self, request: &ChatRequest) -> Result<TokenCount, ModelError>;
+    async fn model_info(&self) -> Result<ModelInfo, ModelError>;
     async fn chat_stream(&self, request: ChatRequest) -> Result<ChatStream, ModelError>;
     // default replays chat() as events
 }
@@ -219,6 +221,15 @@ pub struct ChatResponse {
 
 // ChatStream = Pin<Box<dyn Stream<Item = Result<StreamEvent, ModelError>> + Send>>
 ```
+
+`count_tokens` and `model_info` are required: a defaulted method would let a wrapper hide an
+exact count behind an estimate. `TokenCount` is `Exact` or `Estimated`; unknown `ModelInfo`
+facts are `None`. `Retry`, `Logged` and middleware forward both (middleware does not run for
+them, so a count is of the request before it). `Router` gives the largest count among the
+candidates that may serve the request, `Exact` only if all are, the smallest window (unknown if
+any is) and a feature only if every candidate has it. The token estimator and request counting
+live in `model/` and are re-exported from `runtime/`. `testing::conformance` holds any
+`ChatModel` to the same replies through `chat` and `chat_stream`.
 
 `ChatRequest` replaces agentbyte's `**kwargs` plus `config` dict with typed fields.
 Unknown provider-specific options go in a `extra: serde_json::Map` passed through.

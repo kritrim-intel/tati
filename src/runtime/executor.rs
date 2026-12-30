@@ -20,7 +20,7 @@ use tokio::task::{Id, JoinHandle, JoinSet};
 use tokio_util::sync::CancellationToken;
 
 use super::hook::{MAX_CONTRIBUTION_CHARS, ParentRef, next_run_id};
-use super::projection::{Preflight, fixed_tokens, history_tokens, project};
+use super::projection::{Preflight, fixed_tokens, project};
 use super::summary;
 use super::{
     AgentEvent, AgentResponse, BackgroundPolicy, CharTokenEstimator, Context, ContextPolicy,
@@ -31,6 +31,7 @@ use super::{
 use crate::error::ModelError;
 use crate::memory::{MemoryEntry, Recall, render};
 use crate::message::{Message, ToolCall, Usage, call_note, reply_text};
+use crate::model::request_tokens;
 use crate::model::{
     ChatModel, ChatRequest, ChatResponse, FinishReason, Gate as LimitGate, ResponseFormat,
     RetryControl, RetryEvent, RetryObserver, StreamAccumulator, StreamEvent, Thinking, ToolSpec,
@@ -3026,22 +3027,6 @@ fn join_block(instructions: String, block: Option<String>) -> String {
         Some(block) if instructions.is_empty() => block,
         Some(block) => format!("{instructions}\n\n{block}"),
     }
-}
-
-/// Estimated tokens of a whole request: messages, tool schemas and response format.
-pub(crate) fn request_tokens(
-    estimator: &dyn super::TokenEstimator,
-    request: &ChatRequest,
-    reasoning: bool,
-) -> usize {
-    let all = 0..request.messages.len();
-    history_tokens(estimator, &request.messages, all, reasoning)
-        + fixed_tokens(
-            estimator,
-            "",
-            &request.tools,
-            request.response_format.as_ref(),
-        )
 }
 
 /// A rejected reply as history keeps it: its text plus a note per call, and no tool calls,

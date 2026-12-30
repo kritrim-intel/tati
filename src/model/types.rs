@@ -377,6 +377,39 @@ impl PartialEq for ChatResponse {
     }
 }
 
+/// What a request costs in tokens, and how the figure was found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TokenCount {
+    /// Counted by the server with the model's own tokenizer and template.
+    Exact(usize),
+    /// Estimated by the client. Not a guarantee that the request fits.
+    Estimated(usize),
+}
+
+impl TokenCount {
+    /// The number of tokens, however it was found.
+    pub fn tokens(self) -> usize {
+        match self {
+            TokenCount::Exact(n) | TokenCount::Estimated(n) => n,
+        }
+    }
+}
+
+/// What the server says about the model. An unknown fact is `None`, never a guess.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ModelInfo {
+    /// The window the server will really use, not the model's maximum.
+    pub context_window: Option<usize>,
+    /// Whether the model reads images.
+    pub vision: Option<bool>,
+    /// Whether the model can think before answering.
+    pub thinking: Option<bool>,
+    /// Whether the model calls tools natively.
+    pub tools: Option<bool>,
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;

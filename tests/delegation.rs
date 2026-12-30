@@ -411,6 +411,17 @@ struct Gated {
 
 #[async_trait]
 impl ChatModel for Gated {
+    async fn count_tokens(
+        &self,
+        _request: &tati::model::ChatRequest,
+    ) -> Result<tati::model::TokenCount, tati::error::ModelError> {
+        Ok(tati::model::TokenCount::Estimated(0))
+    }
+
+    async fn model_info(&self) -> Result<tati::model::ModelInfo, tati::error::ModelError> {
+        Ok(tati::model::ModelInfo::default())
+    }
+
     async fn chat(&self, _request: ChatRequest) -> Result<ChatResponse, ModelError> {
         self.started.fetch_add(1, Ordering::SeqCst);
         while !self.open.load(Ordering::SeqCst) {
@@ -540,6 +551,17 @@ impl Drop for DropFlag {
 
 #[async_trait]
 impl ChatModel for Hang {
+    async fn count_tokens(
+        &self,
+        _request: &tati::model::ChatRequest,
+    ) -> Result<tati::model::TokenCount, tati::error::ModelError> {
+        Ok(tati::model::TokenCount::Estimated(0))
+    }
+
+    async fn model_info(&self) -> Result<tati::model::ModelInfo, tati::error::ModelError> {
+        Ok(tati::model::ModelInfo::default())
+    }
+
     async fn chat(&self, _request: ChatRequest) -> Result<ChatResponse, ModelError> {
         let _flag = DropFlag(self.dropped.clone());
         self.started.notify_one();
@@ -1210,6 +1232,17 @@ struct Blocking;
 
 #[async_trait]
 impl ChatModel for Blocking {
+    async fn count_tokens(
+        &self,
+        _request: &tati::model::ChatRequest,
+    ) -> Result<tati::model::TokenCount, tati::error::ModelError> {
+        Ok(tati::model::TokenCount::Estimated(0))
+    }
+
+    async fn model_info(&self) -> Result<tati::model::ModelInfo, tati::error::ModelError> {
+        Ok(tati::model::ModelInfo::default())
+    }
+
     async fn chat(&self, _request: ChatRequest) -> Result<ChatResponse, ModelError> {
         tokio::task::block_in_place(|| std::thread::sleep(Duration::from_millis(400)));
         Ok(ChatResponse {

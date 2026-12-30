@@ -3,6 +3,7 @@
 mod capabilities;
 mod dialect;
 mod embedding;
+mod estimate;
 #[cfg(feature = "tracing")]
 mod logged;
 mod middleware;
@@ -27,6 +28,12 @@ pub use dialect::{
 pub use embedding::{
     EmbeddingModel, EmbeddingResponse, OpenAiCompatEmbedder, OpenAiCompatEmbedderBuilder,
 };
+#[cfg(test)]
+pub(crate) use estimate::IMAGE_TOKENS;
+pub use estimate::{CharTokenEstimator, TokenEstimator};
+pub(crate) use estimate::{
+    block_tokens, fixed_tokens, history_tokens, message_tokens, request_tokens,
+};
 #[cfg(feature = "tracing")]
 pub use logged::Logged;
 pub(crate) use middleware::Wrapped;
@@ -49,8 +56,8 @@ pub use stream::{
     response_to_events,
 };
 pub use types::{
-    ChatRequest, ChatResponse, FinishReason, GenerationOptions, ResponseFormat, ServerTiming,
-    Thinking, Timing, ToolChoice, ToolSpec,
+    ChatRequest, ChatResponse, FinishReason, GenerationOptions, ModelInfo, ResponseFormat,
+    ServerTiming, Thinking, Timing, TokenCount, ToolChoice, ToolSpec,
 };
 
 use crate::error::ModelError;
@@ -61,6 +68,16 @@ use crate::error::ModelError;
 pub trait ChatModel: Send + Sync {
     /// Send a request and wait for the complete reply.
     async fn chat(&self, request: ChatRequest) -> Result<ChatResponse, ModelError>;
+
+    /// Tokens this request costs as sent: system prompt, tools, history and template. The
+    /// answer says whether the server counted it ([`TokenCount::Exact`]) or the client
+    /// estimated it. A failure is an error, never a zero. A wrapper forwards to the model it
+    /// wraps.
+    async fn count_tokens(&self, request: &ChatRequest) -> Result<TokenCount, ModelError>;
+
+    /// What the server says about the model; facts it does not give are `None`. A wrapper
+    /// forwards to the model it wraps.
+    async fn model_info(&self) -> Result<ModelInfo, ModelError>;
 
     /// The request as this model puts it on the wire, at message level: a client that
     /// carries tools in the prompt returns the request with the protocol text added and the
@@ -121,6 +138,17 @@ mod tests {
 
     #[async_trait]
     impl ChatModel for Fixed {
+        async fn count_tokens(
+            &self,
+            _request: &crate::model::ChatRequest,
+        ) -> Result<crate::model::TokenCount, crate::error::ModelError> {
+            Ok(crate::model::TokenCount::Estimated(0))
+        }
+
+        async fn model_info(&self) -> Result<crate::model::ModelInfo, crate::error::ModelError> {
+            Ok(crate::model::ModelInfo::default())
+        }
+
         async fn chat(&self, request: ChatRequest) -> Result<ChatResponse, ModelError> {
             if request.messages.is_empty() {
                 return Err(ModelError::InvalidRequest("no messages".into()));

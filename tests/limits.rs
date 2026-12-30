@@ -272,6 +272,17 @@ struct Malformed(std::sync::atomic::AtomicUsize);
 
 #[async_trait::async_trait]
 impl ChatModel for Malformed {
+    async fn count_tokens(
+        &self,
+        _request: &tati::model::ChatRequest,
+    ) -> Result<tati::model::TokenCount, tati::error::ModelError> {
+        Ok(tati::model::TokenCount::Estimated(0))
+    }
+
+    async fn model_info(&self) -> Result<tati::model::ModelInfo, tati::error::ModelError> {
+        Ok(tati::model::ModelInfo::default())
+    }
+
     async fn chat(&self, _: ChatRequest) -> Result<ChatResponse, ModelError> {
         Err(ModelError::InvalidRequest("streaming only".into()))
     }
@@ -537,6 +548,17 @@ struct Hangs;
 
 #[async_trait::async_trait]
 impl ChatModel for Hangs {
+    async fn count_tokens(
+        &self,
+        _request: &tati::model::ChatRequest,
+    ) -> Result<tati::model::TokenCount, tati::error::ModelError> {
+        Ok(tati::model::TokenCount::Estimated(0))
+    }
+
+    async fn model_info(&self) -> Result<tati::model::ModelInfo, tati::error::ModelError> {
+        Ok(tati::model::ModelInfo::default())
+    }
+
     async fn chat(&self, _: ChatRequest) -> Result<ChatResponse, ModelError> {
         unreachable!("the loop streams")
     }
@@ -580,6 +602,17 @@ struct Slowly {
 
 #[async_trait::async_trait]
 impl ChatModel for Slowly {
+    async fn count_tokens(
+        &self,
+        _request: &tati::model::ChatRequest,
+    ) -> Result<tati::model::TokenCount, tati::error::ModelError> {
+        Ok(tati::model::TokenCount::Estimated(0))
+    }
+
+    async fn model_info(&self) -> Result<tati::model::ModelInfo, tati::error::ModelError> {
+        Ok(tati::model::ModelInfo::default())
+    }
+
     async fn chat(&self, _: ChatRequest) -> Result<ChatResponse, ModelError> {
         unreachable!("the loop streams")
     }
@@ -685,6 +718,17 @@ struct UsageThenSilence;
 
 #[async_trait::async_trait]
 impl ChatModel for UsageThenSilence {
+    async fn count_tokens(
+        &self,
+        _request: &tati::model::ChatRequest,
+    ) -> Result<tati::model::TokenCount, tati::error::ModelError> {
+        Ok(tati::model::TokenCount::Estimated(0))
+    }
+
+    async fn model_info(&self) -> Result<tati::model::ModelInfo, tati::error::ModelError> {
+        Ok(tati::model::ModelInfo::default())
+    }
+
     async fn chat(&self, _: ChatRequest) -> Result<ChatResponse, ModelError> {
         unreachable!("the loop streams")
     }

@@ -2624,6 +2624,17 @@ async fn missing_usage_is_an_error_and_comparison_rejects_it() {
     struct MissingUsage;
     #[async_trait::async_trait]
     impl ChatModel for MissingUsage {
+        async fn count_tokens(
+            &self,
+            _request: &tati::model::ChatRequest,
+        ) -> Result<tati::model::TokenCount, tati::error::ModelError> {
+            Ok(tati::model::TokenCount::Estimated(0))
+        }
+
+        async fn model_info(&self) -> Result<tati::model::ModelInfo, tati::error::ModelError> {
+            Ok(tati::model::ModelInfo::default())
+        }
+
         async fn chat(&self, _: ChatRequest) -> Result<ChatResponse, ModelError> {
             Ok(ChatResponse {
                 message: Message::assistant("done"),
@@ -2722,6 +2733,17 @@ async fn dropped_child_run_makes_usage_incomplete() {
     struct PendingModel;
     #[async_trait::async_trait]
     impl ChatModel for PendingModel {
+        async fn count_tokens(
+            &self,
+            _request: &tati::model::ChatRequest,
+        ) -> Result<tati::model::TokenCount, tati::error::ModelError> {
+            Ok(tati::model::TokenCount::Estimated(0))
+        }
+
+        async fn model_info(&self) -> Result<tati::model::ModelInfo, tati::error::ModelError> {
+            Ok(tati::model::ModelInfo::default())
+        }
+
         async fn chat(&self, _: ChatRequest) -> Result<ChatResponse, ModelError> {
             std::future::pending().await
         }

@@ -57,7 +57,8 @@ next message and the reply, for example by acting at three quarters of the windo
 
 ## Estimates and exact counts
 
-Before a call, tati only estimates. `CharTokenEstimator` guesses from the kinds of characters and
+`ChatModel::count_tokens` says what a request costs and how sure that is. `OpenAiCompatClient`
+answers `Estimated` for every server so far. Before a call, tati only estimates. `CharTokenEstimator` guesses from the kinds of characters and
 leans high on ordinary text. It can be low on text full of digits, hashes and ids, so keep a
 generation reserve.
 
