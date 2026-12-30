@@ -4,25 +4,22 @@
 use std::fmt;
 use std::future::poll_fn;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use reqwest::header::RETRY_AFTER;
 use serde_json::Value;
 
 use super::ChatModel;
 use super::capabilities::ModelCapabilities;
 use super::dialect::{Dialect, GenericDialect, LlamaServerDialect, OllamaDialect};
-use super::openai_wire::{
-    ChunkTranslator, SseDecoder, opaque_reasoning_survives_projection, parse_response,
-    parse_server_timing, request_body,
-};
+use super::openai_wire::OpenAiWire;
 use super::prompt_tools;
 use super::stream::{
-    BlockDelta, BlockStart, ChannelStream, ChatStream, EventSender, StreamAccumulator, StreamEvent,
-    response_to_events,
+    ChannelStream, ChatStream, StreamAccumulator, StreamEvent, response_to_events,
 };
+use super::transport::{Transport, pump};
 use super::types::{ChatRequest, ChatResponse, GenerationOptions, Timing};
+use super::wire::Wire;
 use crate::error::ModelError;
 use crate::message::Usage;
 
@@ -170,15 +167,19 @@ impl OpenAiCompatBuilder {
                 .map_err(|e| ModelError::Transport(format!("cannot build HTTP client: {e}")))?,
         };
         Ok(OpenAiCompatClient {
-            http,
-            base_url: self.base_url.trim_end_matches('/').to_owned(),
+            transport: Transport {
+                client: http,
+                base_url: self.base_url.trim_end_matches('/').to_owned(),
+                api_key,
+                timeout: self.timeout,
+            },
             model: self.model,
-            api_key,
-            timeout: self.timeout,
             tool_call_mode: self.tool_call_mode,
-            stream_usage: self.stream_usage,
             capabilities: self.capabilities,
-            dialect: self.dialect,
+            wire: Arc::new(OpenAiWire {
+                dialect: self.dialect,
+                stream_usage: self.stream_usage,
+            }),
             defaults: self.defaults,
         })
     }
@@ -187,25 +188,24 @@ impl OpenAiCompatBuilder {
 /// A [`ChatModel`] for any OpenAI-compatible `/chat/completions` server.
 #[derive(Clone)]
 pub struct OpenAiCompatClient {
-    http: reqwest::Client,
-    base_url: String,
+    transport: Transport,
     model: String,
-    api_key: Option<String>,
-    timeout: Duration,
     tool_call_mode: ToolCallMode,
-    stream_usage: bool,
     capabilities: ModelCapabilities,
-    dialect: Arc<dyn Dialect>,
+    wire: Arc<dyn Wire>,
     defaults: GenerationOptions,
 }
 
 impl fmt::Debug for OpenAiCompatClient {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("OpenAiCompatClient")
-            .field("base_url", &self.base_url)
+            .field("base_url", &self.transport.base_url)
             .field("model", &self.model)
-            .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
-            .field("timeout", &self.timeout)
+            .field(
+                "api_key",
+                &self.transport.api_key.as_ref().map(|_| "<redacted>"),
+            )
+            .field("timeout", &self.transport.timeout)
             .finish_non_exhaustive()
     }
 }
@@ -228,7 +228,7 @@ impl OpenAiCompatClient {
 
     /// The base URL requests go to, without a trailing slash.
     pub fn base_url(&self) -> &str {
-        &self.base_url
+        &self.transport.base_url
     }
 
     /// The model name sent in every request.
@@ -243,13 +243,7 @@ impl OpenAiCompatClient {
 
     fn body(&self, request: &ChatRequest, stream: bool) -> Result<Value, ModelError> {
         self.capabilities.check(request)?;
-        request_body(
-            &self.model,
-            request,
-            stream,
-            stream && self.stream_usage,
-            self.dialect.as_ref(),
-        )
+        self.wire.body(&self.model, request, stream)
     }
 
     /// The request as it goes on the wire, and whether the reply is a prompt-JSON envelope
@@ -269,16 +263,11 @@ impl OpenAiCompatClient {
     async fn raw_chat(&self, request: &ChatRequest) -> Result<ChatResponse, ModelError> {
         let body = self.body(request, false)?;
         let started = Instant::now();
-        let response = self.post(&body).await?;
-        let text = tokio::time::timeout(self.timeout, response.text())
-            .await
-            .map_err(|_| ModelError::Transport("timed out reading the response".into()))?
-            .map_err(|e| ModelError::Transport(e.to_string()))?;
+        let response = self.transport.post(self.wire.path(), &body).await?;
+        let text = self.transport.text(response).await?;
         let mut timing = Timing::new(started.elapsed());
-        let mut reply = parse_response(&text, &self.model, self.dialect.as_ref())?;
-        timing.server = serde_json::from_str(&text)
-            .ok()
-            .and_then(|v| parse_server_timing(&v));
+        let mut reply = self.wire.reply(&text, &self.model)?;
+        timing.server = self.wire.reply_timing(&text);
         reply.timing = Some(timing);
         Ok(reply)
     }
@@ -286,45 +275,16 @@ impl OpenAiCompatClient {
     async fn raw_stream(&self, request: &ChatRequest) -> Result<ChatStream, ModelError> {
         let body = self.body(request, true)?;
         let started = Instant::now();
-        let response = self.post(&body).await?;
+        let response = self.transport.post(self.wire.path(), &body).await?;
         let (tx, stream) = ChannelStream::channel(STREAM_BUFFER);
         tokio::spawn(pump(
             response,
             tx,
-            self.timeout,
+            self.transport.timeout,
             started,
-            self.model.clone(),
-            self.dialect.clone(),
+            self.wire.decoder(&self.model),
         ));
         Ok(stream.boxed())
-    }
-
-    async fn post(&self, body: &Value) -> Result<reqwest::Response, ModelError> {
-        let mut req = self
-            .http
-            .post(format!("{}/chat/completions", self.base_url))
-            .json(body);
-        if let Some(key) = &self.api_key {
-            req = req.bearer_auth(key);
-        }
-        let response = tokio::time::timeout(self.timeout, req.send())
-            .await
-            .map_err(|_| ModelError::Transport("timed out waiting for the response".into()))?
-            .map_err(|e| ModelError::Transport(e.to_string()))?;
-        let status = response.status();
-        if status.is_success() {
-            return Ok(response);
-        }
-        let retry_after = response
-            .headers()
-            .get(RETRY_AFTER)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| super::retry_after::parse(v, SystemTime::now()));
-        let text = response
-            .text()
-            .await
-            .map_err(|e| ModelError::Transport(e.to_string()))?;
-        Err(ModelError::from_http(status.as_u16(), &text, retry_after))
     }
 }
 
@@ -332,39 +292,13 @@ impl OpenAiCompatClient {
 impl ChatModel for OpenAiCompatClient {
     fn wire_request(&self, request: &ChatRequest) -> Result<ChatRequest, ModelError> {
         let (mut wire, _) = self.prepare(request.clone())?;
-        let provider = self.dialect.provider_id();
-        for message in &mut wire.messages {
-            let keep_reasoning =
-                opaque_reasoning_survives_projection(message, self.dialect.as_ref());
-            if let crate::message::Message::Assistant {
-                reasoning,
-                opaque_reasoning,
-                ..
-            } = message
-            {
-                if !keep_reasoning {
-                    *reasoning = None;
-                    *opaque_reasoning = None;
-                }
-                if opaque_reasoning.as_ref().is_some_and(|opaque| {
-                    provider
-                        .is_none_or(|provider| opaque.for_origin(provider, &self.model).is_none())
-                }) {
-                    *opaque_reasoning = None;
-                }
-            }
-        }
+        self.wire.project(&self.model, &mut wire);
         Ok(wire)
     }
 
     fn sends_reasoning(&self) -> bool {
         // The prompt protocol rewrites the history without it.
-        if matches!(self.tool_call_mode, ToolCallMode::PromptJson) {
-            return false;
-        }
-        let mut probe = serde_json::Map::new();
-        self.dialect.reasoning("probe", &mut probe);
-        !probe.is_empty() || self.dialect.provider_id().is_some()
+        !matches!(self.tool_call_mode, ToolCallMode::PromptJson) && self.wire.sends_reasoning()
     }
 
     async fn chat(&self, request: ChatRequest) -> Result<ChatResponse, ModelError> {
@@ -431,124 +365,5 @@ impl ChatModel for OpenAiCompatClient {
             let _ = tx.try_send(Ok(event));
         }
         Ok(replay.boxed())
-    }
-}
-
-/// Whether this event carries something the model generated.
-fn is_output(event: &StreamEvent) -> bool {
-    matches!(
-        event,
-        StreamEvent::ContentDelta {
-            delta: BlockDelta::Text(_) | BlockDelta::Reasoning(_) | BlockDelta::ToolArguments(_),
-            ..
-        } | StreamEvent::ContentStart {
-            block: BlockStart::ToolCall { .. },
-            ..
-        }
-    )
-}
-
-/// Send events; `false` means the consumer dropped the stream and the pump should stop.
-async fn emit(tx: &EventSender, events: Vec<StreamEvent>) -> bool {
-    for event in events {
-        if tx.send(Ok(event)).await.is_err() {
-            return false;
-        }
-    }
-    true
-}
-
-/// Read the SSE body and feed translated events into the channel until the stream ends,
-/// fails, stalls past `idle`, or the consumer drops it.
-async fn pump(
-    mut response: reqwest::Response,
-    tx: EventSender,
-    idle: Duration,
-    started: Instant,
-    model: String,
-    dialect: Arc<dyn Dialect>,
-) {
-    let mut first_token = None;
-    let mut decoder = SseDecoder::default();
-    let mut translator = ChunkTranslator::default();
-    let mut done = false;
-    while !done {
-        // Select against the receiver closing, so a consumer that drops the stream aborts
-        // a request stalled between chunks instead of waiting out the idle timeout.
-        let next = tokio::select! {
-            () = tx.closed() => return,
-            next = tokio::time::timeout(idle, response.chunk()) => next,
-        };
-        let bytes = match next {
-            Err(_) => {
-                let _ = tx
-                    .send(Err(ModelError::Transport("stream stalled".into())))
-                    .await;
-                return;
-            }
-            Ok(Err(e)) => {
-                let _ = tx.send(Err(ModelError::Transport(e.to_string()))).await;
-                return;
-            }
-            Ok(Ok(None)) => break,
-            Ok(Ok(Some(bytes))) => bytes,
-        };
-        for payload in decoder.feed(&bytes) {
-            if payload == "[DONE]" {
-                done = true;
-                break;
-            }
-            match translator.push_with_dialect(&payload, &model, dialect.as_ref()) {
-                Ok(events) => {
-                    if first_token.is_none() && events.iter().any(is_output) {
-                        first_token = Some(started.elapsed());
-                    }
-                    if !emit(&tx, events).await {
-                        return;
-                    }
-                }
-                Err(e) => {
-                    if emit(&tx, translator.take_usage_events()).await {
-                        let _ = tx.send(Err(e)).await;
-                    }
-                    return;
-                }
-            }
-        }
-    }
-    if !done
-        && let Some(payload) = decoder.finish()
-        && payload != "[DONE]"
-    {
-        match translator.push_with_dialect(&payload, &model, dialect.as_ref()) {
-            Ok(events) => {
-                if first_token.is_none() && events.iter().any(is_output) {
-                    first_token = Some(started.elapsed());
-                }
-                if !emit(&tx, events).await {
-                    return;
-                }
-            }
-            Err(e) => {
-                if emit(&tx, translator.take_usage_events()).await {
-                    let _ = tx.send(Err(e)).await;
-                }
-                return;
-            }
-        }
-    }
-    let mut timing = Timing::new(started.elapsed());
-    timing.time_to_first_token = first_token;
-    timing.server = translator.server_timing();
-    match translator.finish() {
-        Ok(mut events) => {
-            // Before the message stop, which ends the reply.
-            let end = events.len().saturating_sub(1);
-            events.insert(end, StreamEvent::Timing(timing));
-            emit(&tx, events).await;
-        }
-        Err(e) => {
-            let _ = tx.send(Err(e)).await;
-        }
     }
 }
