@@ -168,7 +168,16 @@ Approved set: `tokio`, `reqwest`, `serde`, `serde_json`, `thiserror`, `async-tra
 
 ## Repository Rules
 
-- Do not create or switch branches unless the user asks.
+- Branches and worktrees follow the size of the work (below). There are no release branches:
+  `main` is what gets released, by tagging it (`docs/releasing.md`).
+  - One ticket (feature, bug or task): work on `main`. Use a short branch and a pull request
+    into `main` when the user asks for one or a skill's flow calls for it.
+  - A spec with several tickets (for example the `implement-spec` skill): one integration
+    branch off `main`, one worktree and branch per ticket merged into it, then one pull
+    request into `main`.
+  - Prototypes and research go on `prototype/<name>` or `research/<name>` branches.
+  - After a branch is merged, remove its worktree and delete it. Check first for uncommitted
+    changes and unpushed commits.
 - Every ticket (feature, bug or task) is finished by this cycle, in this order. The ticket
   counts as complete only after the last step:
   1. Write the code and tests (the ticket exists first).
@@ -176,7 +185,7 @@ Approved set: `tokio`, `reqwest`, `serde`, `serde_json`, `thiserror`, `async-tra
      Re-review when the fixes were large.
   3. Update the docs and skills the change touches: guide, `docs/design.md`, `README.md`, the
      repo skill and its references, an example.
-  4. Commit and push to `main`.
+  4. Commit, push and get it into `main`, directly or by the branch flow above.
   5. Close the completed ticket in its issue tracker.
   Starting a ticket means the user wants this cycle: commit, push and close then need no
   separate ask. Without a ticket or a go-ahead, commit only when asked.
