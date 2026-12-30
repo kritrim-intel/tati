@@ -1,0 +1,11 @@
+{
+ "capabilities": [
+  "completion",
+  "vision",
+  "tools",
+  "thinking"
+ ],
+ "model_info": {
+  "qwen35.context_length": 262144
+ }
+}

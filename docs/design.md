@@ -273,7 +273,10 @@ impl OpenAiCompatClient {
 ```
 
 Presets only set the default `base_url` and any provider quirks; there is no
-provider-specific client type. The builder accepts a caller-supplied `reqwest::Client`
+provider-specific client type. `ollama_native` selects the second wire format,
+`model/ollama_wire.rs` (Ollama's `/api/chat`, JSON lines), behind the same client: the caller
+sets the window (`context_size`, required), `truncate` and `shift` are always off, and facts
+come from `/api/show`. The builder accepts a caller-supplied `reqwest::Client`
 (agentbyte's dependency injection, translated). It posts to `/chat/completions` and
 converts `Message` to and from the wire format in one place (`model/openai_wire.rs`).
 Implemented: `OpenAiCompatClient` with `ollama`/`llama_server` presets, API key (explicit or

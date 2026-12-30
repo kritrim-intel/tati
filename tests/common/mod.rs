@@ -25,6 +25,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use tati::model::{OpenAiCompatBuilder, OpenAiCompatClient};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
@@ -41,6 +42,17 @@ pub fn assert_only_live_backend(model_var: &str) {
         !std::env::var(other_var).is_ok_and(|v| !v.is_empty()),
         "set only one of {model_var} and {other_var} at a time; run backend phases sequentially"
     );
+}
+
+/// The Ollama client of a live test: the OpenAI-compatible address, or Ollama's own API when
+/// `TATI_LIVE_OLLAMA_API=native`, with the window from `TATI_CTX` (default 8192).
+/// `TATI_LIVE_OLLAMA_URL` then has no `/v1`.
+pub fn live_ollama(model: &str) -> OpenAiCompatBuilder {
+    if std::env::var("TATI_LIVE_OLLAMA_API").as_deref() != Ok("native") {
+        return OpenAiCompatClient::ollama(model);
+    }
+    let window = std::env::var("TATI_CTX").map_or(8_192, |v| v.parse().expect("TATI_CTX"));
+    OpenAiCompatClient::ollama_native(model).context_size(window)
 }
 
 /// A request the stub received.

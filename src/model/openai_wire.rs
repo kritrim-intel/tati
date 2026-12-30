@@ -12,7 +12,7 @@ use super::dialect::Dialect;
 use super::stream::{BlockDelta, BlockStart, StreamEvent};
 use super::types::{ChatRequest, ChatResponse, FinishReason, ResponseFormat, ToolChoice};
 use super::types::{ModelInfo, ServerTiming};
-use super::wire::{StreamDecoder, Wire};
+use super::wire::{Facts, StreamDecoder, Wire};
 use crate::error::ModelError;
 use crate::message::{
     ContentBlock, ImageSource, Message, OpaqueReasoning, ToolCall, Usage, call_note,
@@ -98,7 +98,7 @@ fn request_body(
 }
 
 /// The choice the server has to enforce, if any, checked against the offered tools.
-fn forced_choice(request: &ChatRequest) -> Result<Option<&ToolChoice>, ModelError> {
+pub(super) fn forced_choice(request: &ChatRequest) -> Result<Option<&ToolChoice>, ModelError> {
     let problem = match &request.tool_choice {
         None | Some(ToolChoice::Auto) => return Ok(None),
         Some(ToolChoice::Any) if request.tools.is_empty() => "no tool is offered".to_owned(),
@@ -249,7 +249,7 @@ fn message_to_wire(message: &Message, images: &mut Vec<Value>) -> Result<Value, 
 }
 
 /// A server that says `stop` while returning tool calls still means "tool use".
-fn finish_reason(raw: Option<&str>, has_tool_calls: bool) -> FinishReason {
+pub(super) fn finish_reason(raw: Option<&str>, has_tool_calls: bool) -> FinishReason {
     let reason = raw.map_or(FinishReason::EndTurn, FinishReason::from_provider);
     if has_tool_calls && reason == FinishReason::EndTurn {
         FinishReason::ToolUse
@@ -300,7 +300,7 @@ fn parse_server_timing(v: &Value) -> Option<ServerTiming> {
 }
 
 /// Arguments arrive as a JSON string (OpenAI) or occasionally an object (some servers).
-fn parse_arguments(name: &str, raw: &Value) -> Result<Value, String> {
+pub(super) fn parse_arguments(name: &str, raw: &Value) -> Result<Value, String> {
     match raw {
         Value::String(s) if s.trim().is_empty() => Ok(json!({})),
         Value::String(s) => serde_json::from_str(s)
@@ -432,7 +432,7 @@ fn parse_response(
     })
 }
 
-fn generated_id(index: usize) -> String {
+pub(super) fn generated_id(index: usize) -> String {
     format!("call_{index}")
 }
 
@@ -773,8 +773,8 @@ impl Wire for OpenAiWire {
         self.dialect.read_count(reply)
     }
 
-    fn facts_path(&self) -> Option<&'static str> {
-        self.dialect.facts_path()
+    fn facts_request(&self, _model: &str) -> Option<Facts> {
+        self.dialect.facts_path().map(Facts::Get)
     }
 
     fn read_facts(&self, reply: &Value) -> ModelInfo {

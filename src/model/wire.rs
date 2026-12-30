@@ -35,14 +35,22 @@ pub(super) trait Wire: fmt::Debug + Send + Sync {
     /// The count in the reply from that path.
     fn read_count(&self, reply: &Value) -> Option<usize>;
 
-    /// Path, from the server's root, that describes the model, if there is one.
-    fn facts_path(&self) -> Option<&'static str>;
+    /// How to ask the server about the model, if it can be asked.
+    fn facts_request(&self, model: &str) -> Option<Facts>;
 
     /// The facts in the reply from that path.
     fn read_facts(&self, reply: &Value) -> ModelInfo;
 
     /// Whether the reasoning of earlier turns can go back to the server.
     fn sends_reasoning(&self) -> bool;
+}
+
+/// The request that describes a model.
+pub(super) enum Facts {
+    /// `GET` this path from the server's root.
+    Get(&'static str),
+    /// `POST` this body to this path, after the base URL.
+    Post(&'static str, Value),
 }
 
 /// Turns the bytes of one streamed reply into events. A frame is one unit of the format,
