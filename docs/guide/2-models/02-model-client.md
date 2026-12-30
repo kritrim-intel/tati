@@ -161,7 +161,8 @@ that matches your server. `ToolCallMode::PromptJson` sends none either.
 
 Nothing from `reqwest` escapes. A non-2xx status goes through
 `ModelError::from_http(status, body, retry_after)` (the `Retry-After` header in seconds is
-kept on `RateLimit`), which sorts the response into `RateLimit`, `ContextOverflow`, `Auth`,
+kept on `RateLimit`), which sorts the response into `RateLimit`, `ContextOverflow`,
+`OutOfMemory` (read from the error text, also in an error inside a stream), `Auth`,
 `InvalidRequest` or `Api`. Connection failures, timeouts and stalled streams are
 `Transport`; unparseable bodies, bad tool arguments and streams that end without a finish
 reason are `Decode`. For `chat_stream`, failures before the first event come back as the

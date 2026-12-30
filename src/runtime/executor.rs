@@ -1016,15 +1016,20 @@ impl Run {
                     response.finish_reason,
                     FinishReason::EndTurn | FinishReason::ToolUse
                 );
-                if !cut_short && ended && message.content().trim().is_empty() {
-                    let reasoned = matches!(
-                        &message,
-                        Message::Assistant { reasoning: Some(r), .. } if !r.trim().is_empty()
-                    );
-                    if self.empty_replies < self.config.empty_reply_retries
+                let empty = !cut_short && message.content().trim().is_empty();
+                let reasoned = matches!(
+                    &message,
+                    Message::Assistant { reasoning: Some(r), .. } if !r.trim().is_empty()
+                );
+                // Thinking that used the whole reply limit leaves no answer either.
+                let thought_out = reasoned && response.finish_reason == FinishReason::MaxTokens;
+                if empty && (ended || thought_out) {
+                    let retry = self.empty_replies < self.config.empty_reply_retries
                         && iteration < max
                         && self.link.remaining() > 0
-                    {
+                        // A cut reply is kept when no tokens are left to ask again.
+                        && !(thought_out && self.meter.exhausted());
+                    if retry {
                         // The empty reply stays out of the history: the same request is made
                         // again, without thinking when that is where the answer went.
                         self.empty_replies += 1;
@@ -1032,6 +1037,9 @@ impl Run {
                         self.emit(AgentEvent::EmptyReply { iteration }).await?;
                         continue;
                     }
+                }
+                // A cut reply that cannot be asked again stays `MaxTokens`, the more useful fact.
+                if empty && ended {
                     let error = ModelError::EmptyReply { reasoned };
                     self.emit(AgentEvent::Error(error.clone())).await?;
                     return Ok(Finish {

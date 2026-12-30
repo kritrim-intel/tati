@@ -1037,6 +1037,9 @@ mod tests {
         assert!(RetryPolicy::is_retryable(&api(503)));
         assert!(RetryPolicy::is_retryable(&api(408)));
         assert!(!RetryPolicy::is_retryable(&api(418)));
+        assert!(!RetryPolicy::is_retryable(&ModelError::OutOfMemory(
+            "x".into()
+        )));
         assert!(!RetryPolicy::is_retryable(&ModelError::Auth("x".into())));
         assert!(!RetryPolicy::is_retryable(&ModelError::ContextOverflow(
             "x".into()
