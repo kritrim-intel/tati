@@ -203,6 +203,10 @@ impl Dialect for LlamaServerDialect {
             "chat_template_kwargs".into(),
             json!({"enable_thinking": on}),
         );
+        // Some chat templates read the effort instead of the switch.
+        if !on {
+            body.insert("reasoning_effort".into(), json!("none"));
+        }
         Ok(())
     }
 }

@@ -15,6 +15,10 @@ reply held reasoning. The retry uses an iteration. `empty_reply_retries(n)` sets
 (default 1); when they run out the run ends with `FinishReason::Error` and
 `ModelError::EmptyReply`, and a [delegated agent](../5-multi-agent/01-agent-as-a-tool.md) reports an error result.
 
+Thinking can also use the whole reply limit, leaving reasoning, no text and
+`FinishReason::MaxTokens`. That turn gets the same retry without thinking. When the retry
+cannot run, or is cut again, the run ends with `MaxTokens`, not `EmptyReply`.
+
 ## Token limits
 
 `max_iterations` bounds how many model calls a run makes. `limits` bounds what it spends:

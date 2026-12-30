@@ -273,6 +273,7 @@ pub(crate) fn error_kind(error: &ModelError) -> &'static str {
         ModelError::RateLimit { .. } => "rate_limit",
         ModelError::ContextOverflow(_) => "context_overflow",
         ModelError::ContextBudgetExceeded { .. } => "context_budget_exceeded",
+        ModelError::OutOfMemory(_) => "out_of_memory",
         ModelError::Auth(_) => "auth",
         ModelError::InvalidRequest(_) => "invalid_request",
         ModelError::Api { .. } => "api",

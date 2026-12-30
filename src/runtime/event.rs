@@ -88,8 +88,8 @@ pub enum AgentEvent {
         /// What the model will see.
         output: ToolOutput,
     },
-    /// The reply ended with no answer and no tool call; it is dropped and the next model call
-    /// asks again.
+    /// The reply ended with no answer and no tool call, or thinking used the whole reply
+    /// limit; it is dropped and the next model call asks again.
     EmptyReply {
         /// Iteration whose reply was empty.
         iteration: usize,

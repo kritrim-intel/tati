@@ -5,8 +5,9 @@ use std::sync::Arc;
 use serde_json::json;
 use tati::agent::{Agent, Context};
 use tati::error::ModelError;
-use tati::message::{Message, ToolCall};
+use tati::message::{Message, ToolCall, Usage};
 use tati::model::{FinishReason, Thinking};
+use tati::runtime::RunLimits;
 use tati::testing::{MockModel, Turn};
 
 fn empty() -> Turn {
@@ -59,6 +60,83 @@ async fn a_reply_that_stays_empty_is_an_error_not_a_success() {
         assert_eq!(model.call_count(), calls);
         assert_eq!(response.context.messages, [Message::user("go")]);
     }
+}
+
+/// A turn where thinking used the whole reply limit.
+fn cut() -> Turn {
+    empty().with_finish_reason(FinishReason::MaxTokens)
+}
+
+#[tokio::test]
+async fn thinking_that_used_the_whole_reply_is_asked_again_without_it() {
+    let model = Arc::new(MockModel::new([cut(), Turn::text("35")]));
+
+    let response = agent(&model)
+        .build()
+        .unwrap()
+        .run("go", Context::new())
+        .await
+        .unwrap();
+
+    assert_eq!(response.text(), "35");
+    assert_eq!(response.finish_reason, FinishReason::EndTurn);
+    assert_eq!(model.requests()[1].options.thinking, Some(Thinking::Off));
+    assert_eq!(response.context.messages.len(), 2);
+}
+
+#[tokio::test]
+async fn a_cut_reply_is_asked_again_only_once_and_stays_cut() {
+    for (retries, calls) in [(1, 2), (0, 1)] {
+        let model = Arc::new(MockModel::new([cut(), cut()]));
+
+        let response = agent(&model)
+            .empty_reply_retries(retries)
+            .build()
+            .unwrap()
+            .run("go", Context::new())
+            .await
+            .unwrap();
+
+        assert_eq!(response.finish_reason, FinishReason::MaxTokens);
+        assert_eq!(response.error, None);
+        assert_eq!(model.call_count(), calls);
+    }
+}
+
+#[tokio::test]
+async fn a_cut_reply_that_spent_the_token_budget_stays_cut() {
+    let model = Arc::new(MockModel::new([cut().with_usage(Usage {
+        input_tokens: 10,
+        output_tokens: 90,
+        cached_tokens: 0,
+    })]));
+
+    let response = agent(&model)
+        .limits(RunLimits::default().total_tokens(100))
+        .build()
+        .unwrap()
+        .run("go", Context::new())
+        .await
+        .unwrap();
+
+    assert_eq!(response.finish_reason, FinishReason::MaxTokens);
+    assert_eq!(model.call_count(), 1);
+}
+
+#[tokio::test]
+async fn a_cut_reply_without_reasoning_is_not_asked_again() {
+    let turn = Turn::text("").with_finish_reason(FinishReason::MaxTokens);
+    let model = Arc::new(MockModel::new([turn]));
+
+    let response = agent(&model)
+        .build()
+        .unwrap()
+        .run("go", Context::new())
+        .await
+        .unwrap();
+
+    assert_eq!(response.finish_reason, FinishReason::MaxTokens);
+    assert_eq!(model.call_count(), 1);
 }
 
 #[tokio::test]

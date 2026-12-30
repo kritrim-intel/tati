@@ -63,7 +63,7 @@ overrides the client's. `thinking` is a `Thinking`: `Off` or `On`. Providers spe
 | Dialect | `Off` / `On` |
 |---|---|
 | `OllamaDialect` (`OpenAiCompatClient::ollama`) | `reasoning_effort` `none` / `medium` |
-| `LlamaServerDialect` (`llama_server`) | `chat_template_kwargs.enable_thinking` |
+| `LlamaServerDialect` (`llama_server`) | `chat_template_kwargs.enable_thinking`; for `Off` also `reasoning_effort` `none` |
 | `GenericDialect` (`builder`) | refused |
 
 There are no `low`/`medium`/`high` levels and no token budget: on Qwen3.5 4B (same prompt,

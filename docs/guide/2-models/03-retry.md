@@ -32,7 +32,8 @@ let agent = Agent::builder("a", Arc::new(model)).instructions("...").build()?;
 
 `RetryPolicy::is_retryable` is fixed: `Transport` errors, `RateLimit`, and `Api` with a 5xx
 status (overload, a model still loading) or 408 (request timeout). Auth, `InvalidRequest`, `ContextOverflow` and
-`Decode` fail the same way every time, so they return at once. Context overflow is a
+`Decode` fail the same way every time, so they return at once, and so does `OutOfMemory`,
+even though a server reports it as a 500. Context overflow is a
 request-rewrite problem, handled by context budgeting in a later part, not by waiting.
 
 ## How the wait is chosen

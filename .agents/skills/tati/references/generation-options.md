@@ -44,7 +44,8 @@ bundled; choose values for your model.
 
 `thinking: Some(Thinking::Off | Thinking::On)`; `None` leaves the server default. The client's
 dialect spells it: Ollama sends `reasoning_effort`, `llama-server` sends
-`chat_template_kwargs.enable_thinking`, the generic dialect refuses. There are no effort levels
+`chat_template_kwargs.enable_thinking` (and, for `Off`, also `reasoning_effort: none`), the
+generic dialect refuses. There are no effort levels
 and no token budget. Qwen3.5 9B with thinking on often ends a turn with empty content and the
 answer in `reasoning`; use `Thinking::Off` for 9B.
 

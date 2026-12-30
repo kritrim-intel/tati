@@ -146,6 +146,15 @@ async fn recorded_refusals_are_typed_errors() {
 }
 
 #[tokio::test]
+async fn running_out_of_memory_is_typed_in_a_body_and_in_a_stream() {
+    let line = r#"{"error":"llama runner process has terminated: out of memory"}"#;
+    let error = whole(500, line).await.unwrap_err();
+    assert!(matches!(error, ModelError::OutOfMemory(_)), "{error}");
+    let error = streamed(&format!("{line}\n")).await.unwrap_err();
+    assert!(matches!(error, ModelError::OutOfMemory(_)), "{error}");
+}
+
+#[tokio::test]
 async fn an_error_line_or_a_missing_end_is_never_a_reply() {
     let text = include_str!("fixtures/ollama/text.ndjson");
     let first = text.lines().next().unwrap();

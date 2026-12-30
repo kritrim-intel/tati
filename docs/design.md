@@ -357,7 +357,7 @@ and with no retry or iteration left the run ends `Error` with `ModelError::Inval
 `docs/guide/2-models/04-constrained-output.md`.
 
 **Errors** are a `thiserror` enum from the start, covering the cases agentbyte only
-documents: `RateLimit { retry_after, message }`, `ContextOverflow`, `Auth`, `InvalidRequest`,
+documents: `RateLimit { retry_after, message }`, `ContextOverflow`, `OutOfMemory`, `Auth`, `InvalidRequest`,
 `Api { status, body, retry_after }`, `Transport`, `Decode`, `InvalidToolCall { message, reply }`, `InvalidOutput { message, reply }`. `ModelError::classify` (pure) and
 `ModelError::from_http` (reads the `{"error": {..}}` envelope) do the classification;
 `tati::Error::Model` wraps `ModelError`. Implemented.
@@ -568,7 +568,11 @@ let response = agent.run("task", &mut ctx).await?;
   immutable `ToolSet` snapshot; a run takes one per model call and uses it for that reply's batch.
 - **Empty replies.** A final reply without text or tool call is never reported as success: one
   retry with thinking off, then `ModelError::EmptyReply`. The reasoning text is not promoted to
-  the answer, since it is the model's working, not what it chose to say.
+  the answer, since it is the model's working, not what it chose to say. A turn where thinking
+  used the whole reply limit gets the same retry; if that cannot run or is cut again, the run
+  stays `MaxTokens`.
+- **Out of memory.** `ModelError::OutOfMemory` is read from the server's error text and is never
+  retried or routed to the next candidate by default.
 - **Approval and interrupts.** Tools (`Approval::Always`, `ToolContext::interrupt`) and
   before-call hooks (`HookOutcome::Interrupt`) pause a run, as Strands interrupts do. The paused
   batch is a versioned record in `Context::pause`, outside the history, holding finished sibling

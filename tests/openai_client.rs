@@ -234,7 +234,11 @@ async fn each_dialect_spells_thinking_its_own_way() {
             llama["chat_template_kwargs"],
             json!({"enable_thinking": enabled})
         );
-        assert!(llama.get("reasoning_effort").is_none());
+        // Off is also said as an effort, which some chat templates read instead.
+        assert_eq!(
+            llama.get("reasoning_effort"),
+            (!enabled).then(|| json!("none")).as_ref()
+        );
     }
 }
 

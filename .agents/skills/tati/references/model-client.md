@@ -58,7 +58,7 @@ Every other preset refuses `context_size` and `keep_alive`. Live tests:
 
 ## Errors
 
-`ModelError`: `RateLimit { retry_after, .. }` (from `Retry-After`), `ContextOverflow`,
+`ModelError`: `RateLimit { retry_after, .. }` (from `Retry-After`), `ContextOverflow`, `OutOfMemory` (not retried),
 `Auth`, `InvalidRequest`, `Api { status, body, retry_after }`, `Transport` (connect, timeout, stalled
 stream), `Decode` (bad body, bad tool arguments, stream without a finish reason).
 `chat_stream` returns pre-stream failures from the call and later ones as an `Err` item

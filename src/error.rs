@@ -35,6 +35,10 @@ pub enum ModelError {
         /// Tokens the budget allows for a request.
         available: usize,
     },
+    /// The server could not get the memory to load or run the model. It is not retried: the
+    /// same request needs the same memory. Use a smaller model or window, or free memory.
+    #[error("out of memory: {0}")]
+    OutOfMemory(String),
     /// Missing or rejected credentials.
     #[error("authentication failed: {0}")]
     Auth(String),
@@ -112,6 +116,16 @@ const OVERFLOW_TEXT: &[&str] = &[
     "is too large to process",
 ];
 
+/// Message fragments that mean the server had no memory for the model. Collected from Ollama
+/// and llama-server error text.
+const OUT_OF_MEMORY_TEXT: &[&str] = &[
+    "requires more system memory",
+    "out of memory",
+    "unable to allocate",
+    "failed to allocate",
+    "resource limitations",
+];
+
 impl ModelError {
     /// Classify a failed HTTP response. Pure: it looks only at the status, the provider
     /// error code (or type), the message text and an optional retry-after hint.
@@ -135,6 +149,11 @@ impl ModelError {
                 body: message.to_owned(),
                 retry_after,
             };
+        }
+        // Before overflow and rate limits: a failed load can name the context size.
+        // A throttled server stays retryable, whatever it says it ran short of.
+        if status != 429 && OUT_OF_MEMORY_TEXT.iter().any(|p| text.contains(p)) {
+            return ModelError::OutOfMemory(message.to_owned());
         }
         if status == 413
             || OVERFLOW_TEXT
@@ -226,6 +245,31 @@ mod tests {
     use super::*;
 
     const WAIT: Option<Duration> = Some(Duration::from_secs(7));
+
+    #[test]
+    fn a_throttled_reply_that_names_memory_stays_a_rate_limit() {
+        let error = ModelError::classify(429, None, "rate limited: resource limitations", None);
+        assert!(matches!(error, ModelError::RateLimit { .. }), "{error}");
+    }
+
+    #[test]
+    fn out_of_memory_is_read_from_the_server_text() {
+        for body in [
+            r#"{"error":"model requires more system memory (5.1 GiB) than is available (2.0 GiB)"}"#,
+            r#"{"error":"llama runner process has terminated: cudaMalloc failed: out of memory"}"#,
+            r#"{"error":{"message":"unable to allocate CUDA0 buffer"}}"#,
+            r#"{"error":{"message":"failed to allocate compute buffers"}}"#,
+            r#"{"error":"model failed to load, this may be due to resource limitations"}"#,
+        ] {
+            assert!(
+                matches!(
+                    ModelError::from_http(500, body, None),
+                    ModelError::OutOfMemory(_)
+                ),
+                "{body}"
+            );
+        }
+    }
 
     #[test]
     fn classify_table() {
