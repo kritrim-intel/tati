@@ -1,5 +1,97 @@
 # Small-model qualification
 
+## Model client 0.5.0: live benchmark (2026-12-31)
+
+Result: **every mark passes by the majority rule**, set before the run: a mark passes when more
+than half of its cells pass, and every failed cell is listed here. A cut prompt answered
+normally is never allowed, on any number of cells.
+
+Setup: RTX 4060 laptop GPU (8,188 MiB), Ollama 0.40.26 on its own port with
+`OLLAMA_NUM_PARALLEL=1`, `OLLAMA_KV_CACHE_TYPE=q8_0` and `OLLAMA_FLASH_ATTENTION=1`;
+`llama-server` build 12993 (`0570c9701`) with `--parallel 1 --jinja`, default GPU offload and
+no vision projector. An Ollama system service stayed running with no model loaded while
+`llama-server` was measured. Qwen3.5 4B (`d8b0f5e9760c` and `ggml-org` GGUF, both Q4_K_M) and
+9B (`6488c96fa5fa`, Q4_K_M; `unsloth` GGUF, UD-Q4_K_XL), windows 4,096 and 8,192, thinking off.
+9B differs in quantisation between servers, so compare setups there, not servers.
+
+"Old path" is `OpenAiCompatClient` on Ollama's `/v1`, run the same day on the same server.
+
+### Tasks
+
+Seeds 0 to 19, native tool calls with repair, 1,024-token reserve. Each cell is tool call /
+two tools / verdict / delegation; 18 of 20 passes.
+
+| Model and window | `OllamaClient` | Old path | `LlamaServerClient` |
+| --- | --- | --- | --- |
+| 4B, 4096 and 8192 | 20 / 20 / 20 / 20 | 20 / 20 / 20 / 20 | 20 / 20 / 20 / 20 |
+| 9B, 4096 and 8192 | 20 / 20 / 20 / **17** | 20 / 20 / 20 / **17** | 20 / 20 / 20 / 19 |
+
+Failed: 9B delegation on `OllamaClient`, at both windows (30 of 32 task cells pass). The old
+path gives the same figure, so the model and server set it, not the new client.
+
+### Overflow
+
+A code word first, then more text than the window holds, at about 1.2, 2 and 4 times the window
+as one message (direct and through an agent) and 1.5 and 3 times as many turns.
+
+| Path | One long message | Many turns |
+| --- | --- | --- |
+| `OllamaClient`, `LlamaServerClient` | `ContextOverflow` every time | `ContextOverflow` every time |
+| Old path, 4B | `ContextOverflow` | **answered**: the server dropped more than half of the prompt |
+| Old path, 9B | **answered** from 2,050 (4096) or 4,098 (8192) input tokens | **answered** |
+
+An agent with a `ContextPolicy` for the window trimmed its history and reported
+`ContextTrimmed`; its answer about the dropped code word was then made up, so an application
+that must keep early facts needs summaries or memory, not trimming alone.
+
+**The old path cuts prompts without an error.** Use `OllamaClient` for Ollama.
+
+### Counting
+
+20 invented texts per row, against the input tokens the server then reported.
+
+- `LlamaServerClient`: `Exact` matched on all 220 texts in each of the four cells.
+- `OllamaClient` only estimates. Its figures were the same in all four cells. Error is
+  (estimate - reported) / reported; "after" is once the client has seen those 20 replies.
+
+| Text | Before: median, worst | After: median, worst | After: below the real count |
+| --- | --- | --- | --- |
+| English | +26%, 28% | +6%, 25% | 3 of 20 |
+| Czech | -15%, 28% | 0%, 12% | 8 of 20 |
+| German | +9%, 15% | +2%, 18% | 6 of 20 |
+| Spanish | +5%, 18% | +1%, 21% | 6 of 20 |
+| French | +11%, 18% | +2%, 24% | 4 of 20 |
+| Chinese | +8%, 21% | +2%, 24% | 4 of 20 |
+| Bengali | +39%, 40% | +6%, 22% | 2 of 20 |
+| Polish | -10%, 28% | 0%, 19% | 9 of 20 |
+| Code | +17%, 18% | +3%, 15% | 4 of 20 |
+| Digits | -4%, 13% | 0%, 9% | 7 of 20 |
+| Emoji | -63%, 64% | +2%, 38% | 0 of 20 |
+
+There is no pass mark for estimates. An estimate can be below the real count, so keep a reply
+reserve; on Ollama the server still refuses an oversized prompt.
+
+### Streaming, reload and speed
+
+- 50 agent replies per cell on both new clients: streamed text equalled the final text in all
+  400, none empty. Median time to first text: 72 to 140 ms on Ollama, 98 to 125 ms on
+  `llama-server`.
+- Ten calls and then two agents sharing one `OllamaClient` loaded the model once, in every cell.
+  `llama-server` holds one model for the life of its process.
+- Speed, median of 50 requests, old path then `OllamaClient` (ms), at most 5% slower:
+
+| 4B, 4096 | 4B, 8192 | 9B, 4096 | 9B, 8192 |
+| --- | --- | --- | --- |
+| 1,068 / 1,026 | 1,061 / 1,041 | 1,497 / **1,609** (+7.5%) | 1,477 / 1,444 |
+
+The 9B 4096 cell failed; the other three passed. A diagnostic rerun of that cell, three rounds
+in alternating order, gave 1,464 / 1,444, 1,465 / 1,434 and 1,473 / 1,438 ms, so the slowdown
+did not repeat. The cell stays recorded as failed.
+
+Not run: images, concurrent load beyond two agents, windows above 8,192, models other than
+Qwen3.5. The runner for overflow, counting, streaming, speed and reload is a local script and
+is not in the repository.
+
 ## Matched 4K and 8K Ollama runs
 
 Use the same Qwen3.5 4B and 9B model builds at 4,096 and 8,192 tokens. Pin thinking off, native
