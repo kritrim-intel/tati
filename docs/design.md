@@ -12,9 +12,9 @@ and workflows into intelligent systems. Goals: lightweight, local-first, modular
 developer-friendly.
 
 Primary inference targets are Ollama and llama.cpp (`llama-server`), serving small models:
-Qwen3.5 4B and 9B, with a configurable context window (32k by default). Both expose
-OpenAI-compatible HTTP endpoints, so Tati has one shared OpenAI-compatible client, not
-one implementation per provider.
+Qwen3.5 4B and 9B, with a configurable context window (32k by default). Each backend has its
+own public client (`OllamaClient` for Ollama's own API, `LlamaServerClient`, and
+`OpenAiCompatClient` for other compatible servers) over shared transport and wire code.
 
 Dependencies are a small set of established crates: `tokio`, `reqwest`, `serde`,
 `serde_json`, `thiserror`. Anything beyond these is listed under "Open decisions".

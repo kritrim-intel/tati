@@ -44,6 +44,10 @@ An agent with a `ContextPolicy` for the window trimmed its history and reported
 `ContextTrimmed`; its answer about the dropped code word was then made up, so an application
 that must keep early facts needs summaries or memory, not trimming alone.
 
+Counted apart from errors: in all 12 history cells (both new clients and the old path, both
+models and windows) the last turn was **trimmed and answered wrong**, naming an invented code
+word, and none ended in an error. No pass mark covers this; the cut was reported each time.
+
 **The old path cuts prompts without an error.** Use `OllamaClient` for Ollama.
 
 ### Counting
@@ -87,6 +91,13 @@ reserve; on Ollama the server still refuses an oversized prompt.
 The 9B 4096 cell failed; the other three passed. A diagnostic rerun of that cell, three rounds
 in alternating order, gave 1,464 / 1,444, 1,465 / 1,434 and 1,473 / 1,438 ms, so the slowdown
 did not repeat. The cell stays recorded as failed.
+
+Calls over five times the median: the first call of each Ollama reload cell (3.1 to 6.0 s,
+loading the model), and one `llama-server` stream on 4B at 4,096 (1.7 s to first text, median
+0.12 s; the server log shows no slow prompt step, cause unknown). The pilot had one more: the
+fourth call of the Ollama 4B 4,096 reload part took 16 s with no reload, because the server took
+15.5 s to read a 31-token prompt that it usually reads in 50 ms. Tati sent nothing different, and
+it did not happen again; the cause inside the server is unknown.
 
 Not run: images, concurrent load beyond two agents, windows above 8,192, models other than
 Qwen3.5. The runner for overflow, counting, streaming, speed and reload is a local script and

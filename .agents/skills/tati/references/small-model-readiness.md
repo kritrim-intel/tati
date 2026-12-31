@@ -43,8 +43,8 @@ on llama-server only; `OllamaDialect` refuses them with `ModelError::InvalidRequ
 ## Known limits at 32k
 
 Measured on Qwen3.5: a 32k near-limit request stays inside the window less the reserve on both
-backends. Ollama truncates an oversized request
-without an error; `llama-server` returns `ContextOverflow`. With thinking on, 9B
+backends. Ollama's `/v1` can truncate an oversized
+request without an error; `llama-server` returns `ContextOverflow`. With thinking on, 9B
 often ends a turn with empty content and the answer in `reasoning`; use `Thinking::Off` for 9B.
 
 ## The evaluation harness

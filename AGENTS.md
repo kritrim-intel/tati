@@ -8,9 +8,7 @@ agent instructions: put every repo rule here.
 Tati (তাঁতি, "weaver") is a lightweight, local-first, modular AI agent library in Rust. It
 weaves models, tools, agents and workflows into intelligent systems.
 
-- Primary inference targets: Ollama and llama.cpp (`llama-server`). Each backend has its own
-  public client (`OllamaClient`, `LlamaServerClient`, `OpenAiCompatClient`) over shared
-  transport and wire code; do not copy that code into a client.
+- Primary inference targets: Ollama and llama.cpp (`llama-server`).
 - `docs/design.md` is the design reference: interfaces, module layout, build order and
   approved dependencies. Read it before changing public API, and update it in the same
   change when the design moves.
