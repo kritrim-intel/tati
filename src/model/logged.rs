@@ -21,7 +21,7 @@ use crate::telemetry::Span;
 /// use std::sync::Arc;
 /// use tati::model::{Logged, OpenAiCompatClient};
 ///
-/// let client = OpenAiCompatClient::ollama("qwen3.5:4b").build()?;
+/// let client = OpenAiCompatClient::ollama_openai("qwen3.5:4b").build()?;
 /// let model = Logged::new(Arc::new(client));
 /// # Ok::<(), tati::error::ModelError>(())
 /// ```

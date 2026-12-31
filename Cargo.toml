@@ -1,13 +1,13 @@
 [package]
 name = "tati"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.89"
 description = "TaTi (তাঁতি) is a lightweight, local-first Rust library for building agent harnesses around local LLMs."
 readme = "README.md"
 license = "MIT"
 repository = "https://github.com/kritrim-intel/tati"
-include = ["/src/**", "/examples/*.rs", "!/examples/skills.rs", "/tests/**", "/README.md", "/LICENSE", "/CHANGELOG.md", "/docs/guide/**", "/assets/tati-logo.png", "/tools/eval-viewer/dist/**", "/tools/eval-viewer/README.md"]
+include = ["/src/**", "/examples/*.rs", "/examples/common/*.rs", "!/examples/skills.rs", "/tests/**", "/README.md", "/LICENSE", "/CHANGELOG.md", "/docs/guide/**", "/assets/tati-logo.png", "/tools/eval-viewer/dist/**", "/tools/eval-viewer/README.md"]
 keywords = ["ai", "agent", "llm", "local-first", "workflow"]
 categories = ["asynchronous", "development-tools"]
 
@@ -116,7 +116,7 @@ rusqlite = { version = "0.44.0", features = ["bundled"], optional = true }
 schemars = "1.2.3"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
-tati-macros = { version = "0.4.0", path = "tati-macros", optional = true }
+tati-macros = { version = "0.5.0", path = "tati-macros", optional = true }
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util"] }
 tokio-util = "0.7.20"

@@ -15,7 +15,7 @@ Read this when a model has no native tool calling (the server rejects or ignores
 ## Enable it
 
 ```rust
-let model = OpenAiCompatClient::ollama("some-model")
+let model = OpenAiCompatClient::ollama_openai("some-model")
     .tool_call_mode(ToolCallMode::PromptJson)   // default is ToolCallMode::Native
     .build()?;
 let agent = Agent::builder("helper", Arc::new(model)).instructions("..").tool(Add).build()?;

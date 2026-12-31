@@ -38,8 +38,7 @@ fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
     move |name: &str| map.get(name).cloned()
 }
 
-const MINIMAL: &str =
-    r#"{"instructions": "Be brief.", "model": {"provider": "ollama", "name": "qwen3.5:4b"}}"#;
+const MINIMAL: &str = r#"{"instructions": "Be brief.", "model": {"provider": "ollama", "name": "qwen3.5:4b", "context_size": 4096}}"#;
 
 /// The error from a call that must fail. Panics with a clear message otherwise.
 fn error_of<T>(result: Result<T, ConfigError>) -> ConfigError {
@@ -76,9 +75,9 @@ fn minimal_document_gets_documented_defaults() {
 
 #[test]
 fn empty_or_missing_instructions_are_rejected() {
-    let blank = r#"{"instructions": " ", "model": {"provider": "ollama", "name": "m"}}"#;
+    let blank = r#"{"instructions": " ", "model": {"provider": "ollama", "name": "m", "context_size": 4096}}"#;
     assert!(invalid(blank).starts_with("instructions"));
-    let missing = r#"{"model": {"provider": "ollama", "name": "m"}}"#;
+    let missing = r#"{"model": {"provider": "ollama", "name": "m", "context_size": 4096}}"#;
     assert!(matches!(
         AgentConfig::from_json(missing),
         Err(ConfigError::Parse(_))
@@ -87,17 +86,17 @@ fn empty_or_missing_instructions_are_rejected() {
 
 #[test]
 fn unknown_fields_and_secrets_in_the_document_are_rejected() {
-    let unknown = r#"{"instructions": "Be brief.", "model": {"provider": "ollama", "name": "m", "temperature": 0}}"#;
+    let unknown = r#"{"instructions": "Be brief.", "model": {"provider": "ollama", "name": "m", "context_size": 4096, "temperature": 0}}"#;
     assert!(matches!(
         AgentConfig::from_json(unknown),
         Err(ConfigError::Parse(_))
     ));
-    let secret = r#"{"instructions": "Be brief.", "model": {"provider": "ollama", "name": "m", "api_key": "sk-test"}}"#;
+    let secret = r#"{"instructions": "Be brief.", "model": {"provider": "ollama", "name": "m", "context_size": 4096, "api_key": "sk-test"}}"#;
     assert!(matches!(
         AgentConfig::from_json(secret),
         Err(ConfigError::SecretInDocument)
     ));
-    let top_level = r#"{"instructions": "Be brief.", "model": {"provider": "ollama", "name": "m"}, "stream": true}"#;
+    let top_level = r#"{"instructions": "Be brief.", "model": {"provider": "ollama", "name": "m", "context_size": 4096}, "stream": true}"#;
     assert!(matches!(
         AgentConfig::from_json(top_level),
         Err(ConfigError::Parse(_))
@@ -108,15 +107,15 @@ fn unknown_fields_and_secrets_in_the_document_are_rejected() {
 fn invalid_values_name_their_field() {
     let cases = [
         (
-            r#"{"name": " ", "instructions": "Be brief.", "model": {"provider": "ollama", "name": "m"}}"#,
+            r#"{"name": " ", "instructions": "Be brief.", "model": {"provider": "ollama", "name": "m", "context_size": 4096}}"#,
             "name",
         ),
         (
-            r#"{"instructions": "Be brief.", "model": {"provider": "ollama", "name": ""}}"#,
+            r#"{"instructions": "Be brief.", "model": {"provider": "ollama", "name": "", "context_size": 4096}}"#,
             "model.name",
         ),
         (
-            r#"{"instructions": "Be brief.", "model": {"provider": "ollama", "name": "m", "base_url": "localhost:11434"}}"#,
+            r#"{"instructions": "Be brief.", "model": {"provider": "ollama", "name": "m", "context_size": 4096, "base_url": "localhost:11434"}}"#,
             "model.base_url",
         ),
         (
@@ -124,19 +123,19 @@ fn invalid_values_name_their_field() {
             "model.base_url",
         ),
         (
-            r#"{"instructions": "Be brief.", "model": {"provider": "ollama", "name": "m", "timeout_secs": 0}}"#,
+            r#"{"instructions": "Be brief.", "model": {"provider": "ollama", "name": "m", "context_size": 4096, "timeout_secs": 0}}"#,
             "model.timeout_secs",
         ),
         (
-            r#"{"instructions": "Be brief.", "model": {"provider": "ollama", "name": "m"}, "max_iterations": 0}"#,
+            r#"{"instructions": "Be brief.", "model": {"provider": "ollama", "name": "m", "context_size": 4096}, "max_iterations": 0}"#,
             "max_iterations",
         ),
         (
-            r#"{"instructions": "Be brief.", "model": {"provider": "ollama", "name": "m"}, "limits": {"total_tokens": 0}}"#,
+            r#"{"instructions": "Be brief.", "model": {"provider": "ollama", "name": "m", "context_size": 4096}, "limits": {"total_tokens": 0}}"#,
             "limits.total_tokens",
         ),
         (
-            r#"{"instructions": "Be brief.", "model": {"provider": "ollama", "name": "m", "api_key_env": ""}}"#,
+            r#"{"instructions": "Be brief.", "model": {"provider": "ollama", "name": "m", "context_size": 4096, "api_key_env": ""}}"#,
             "model.api_key_env",
         ),
     ];
@@ -149,8 +148,8 @@ fn invalid_values_name_their_field() {
 #[test]
 fn duplicate_model_objects_cannot_hide_a_secret() {
     let json = r#"{"instructions": "Be brief.",
-        "model": {"provider": "ollama", "name": "m", "api_key": "sk-test"},
-        "model": {"provider": "ollama", "name": "m"}}"#;
+        "model": {"provider": "ollama", "name": "m", "context_size": 4096, "api_key": "sk-test"},
+        "model": {"provider": "ollama", "name": "m", "context_size": 4096}}"#;
     assert!(matches!(
         AgentConfig::from_json(json),
         Err(ConfigError::Parse(_))
@@ -169,7 +168,7 @@ fn urls_must_be_absolute_http_endpoints_with_a_host() {
         "https://api.example.test/v1#frag",
     ] {
         let json = format!(
-            r#"{{"instructions": "Be brief.", "model": {{"provider": "ollama", "name": "m", "base_url": "{url}"}}}}"#
+            r#"{{"instructions": "Be brief.", "model": {{"provider": "ollama", "name": "m", "context_size": 4096, "base_url": "{url}"}}}}"#
         );
         assert!(invalid(&json).starts_with("model.base_url"), "{url}");
     }
@@ -177,7 +176,7 @@ fn urls_must_be_absolute_http_endpoints_with_a_host() {
 
 #[test]
 fn duplicate_tool_names_are_rejected() {
-    let json = r#"{"instructions": "Be brief.", "model": {"provider": "ollama", "name": "m"}, "tools": ["lookup", "lookup"]}"#;
+    let json = r#"{"instructions": "Be brief.", "model": {"provider": "ollama", "name": "m", "context_size": 4096}, "tools": ["lookup", "lookup"]}"#;
     assert!(matches!(
         AgentConfig::from_json(json),
         Err(ConfigError::DuplicateTool(name)) if name == "lookup"
@@ -186,7 +185,7 @@ fn duplicate_tool_names_are_rejected() {
 
 #[test]
 fn unknown_tool_names_fail_at_build_and_known_ones_are_selected() {
-    let json = r#"{"instructions": "Be brief.", "model": {"provider": "ollama", "name": "m"}, "tools": ["missing"]}"#;
+    let json = r#"{"instructions": "Be brief.", "model": {"provider": "ollama", "name": "m", "context_size": 4096}, "tools": ["missing"]}"#;
     let config = AgentConfig::from_json(json).unwrap();
     let model = Arc::new(MockModel::new([Turn::text("ok")]));
     assert!(matches!(
@@ -194,7 +193,7 @@ fn unknown_tool_names_fail_at_build_and_known_ones_are_selected() {
         Err(ConfigError::UnknownTool(name)) if name == "missing"
     ));
 
-    let json = r#"{"instructions": "Be brief.", "model": {"provider": "ollama", "name": "m"}, "tools": ["lookup"]}"#;
+    let json = r#"{"instructions": "Be brief.", "model": {"provider": "ollama", "name": "m", "context_size": 4096}, "tools": ["lookup"]}"#;
     let config = AgentConfig::from_json(json).unwrap();
     let model = Arc::new(MockModel::new([Turn::text("ok")]));
     assert!(config.build_with_model(&env(&[]), model, &tools()).is_ok());
@@ -205,7 +204,7 @@ async fn injected_model_runs_with_the_configured_instructions_and_limits() {
     let json = r#"{
         "name": "support",
         "instructions": "Answer briefly.",
-        "model": {"provider": "ollama", "name": "unused"},
+        "model": {"provider": "ollama", "name": "unused", "context_size": 4096},
         "tools": ["lookup"],
         "max_iterations": 3,
         "limits": {"output_tokens": 500}
@@ -220,7 +219,7 @@ async fn injected_model_runs_with_the_configured_instructions_and_limits() {
 #[test]
 fn environment_overrides_the_document_and_empty_values_count_as_unset() {
     let config = AgentConfig::from_json(
-        r#"{"instructions": "Be brief.", "model": {"provider": "ollama", "name": "from-file", "base_url": "http://file:1"}}"#,
+        r#"{"instructions": "Be brief.", "model": {"provider": "ollama", "name": "from-file", "context_size": 4096, "base_url": "http://file:1"}}"#,
     )
     .unwrap();
     let client = config
@@ -242,7 +241,7 @@ fn environment_overrides_the_document_and_empty_values_count_as_unset() {
 #[test]
 fn environment_overrides_the_iteration_cap() {
     let config = AgentConfig::from_json(
-        r#"{"instructions": "Be brief.", "model": {"provider": "ollama", "name": "m"}, "max_iterations": 5}"#,
+        r#"{"instructions": "Be brief.", "model": {"provider": "ollama", "name": "m", "context_size": 4096}, "max_iterations": 5}"#,
     )
     .unwrap();
     // A non-empty variable must parse; an empty one falls back to the document.
@@ -329,9 +328,12 @@ fn loads_from_a_file_and_reports_io_errors() {
 
 #[test]
 fn provider_presets_build_without_a_server() {
-    for provider in ["ollama", "llama_server"] {
+    for (provider, window) in [
+        ("ollama", r#", "context_size": 4096"#),
+        ("llama_server", ""),
+    ] {
         let json = format!(
-            r#"{{"instructions": "Be brief.", "model": {{"provider": "{provider}", "name": "m"}}}}"#
+            r#"{{"instructions": "Be brief.", "model": {{"provider": "{provider}", "name": "m"{window}}}}}"#
         );
         let config = AgentConfig::from_json(&json).unwrap();
         assert!(config.build_with(&env(&[]), &tools()).is_ok(), "{provider}");
@@ -352,7 +354,7 @@ fn environment_repairs_document_values_it_overrides() {
     assert!(missing.model_client(&env(&[])).is_err());
 
     let bad = AgentConfig::from_json(
-        r#"{"instructions": "Be brief.", "model": {"provider": "ollama", "name": "m", "base_url": "not a url"}}"#,
+        r#"{"instructions": "Be brief.", "model": {"provider": "ollama", "name": "m", "context_size": 4096, "base_url": "not a url"}}"#,
     )
     .unwrap();
     assert!(
@@ -381,5 +383,26 @@ fn checks_apply_to_a_configuration_changed_in_code() {
     ));
 }
 
-const MINIMAL_WITH_INSTRUCTIONS: &str =
-    r#"{"instructions": "Be brief.", "model": {"provider": "ollama", "name": "m"}}"#;
+const MINIMAL_WITH_INSTRUCTIONS: &str = r#"{"instructions": "Be brief.", "model": {"provider": "ollama", "name": "m", "context_size": 4096}}"#;
+
+#[test]
+fn context_size_is_required_for_ollama_and_refused_elsewhere() {
+    for (model, needs) in [
+        (r#"{"provider": "ollama", "name": "m"}"#, "is required"),
+        (
+            r#"{"provider": "ollama", "name": "m", "context_size": 0}"#,
+            "is required",
+        ),
+        (
+            r#"{"provider": "llama_server", "name": "m", "context_size": 4096}"#,
+            "only applies",
+        ),
+    ] {
+        let json = format!(r#"{{"instructions": "Be brief.", "model": {model}}}"#);
+        let error = AgentConfig::from_json(&json).unwrap_err().to_string();
+        assert!(
+            error.contains("model.context_size") && error.contains(needs),
+            "{error}"
+        );
+    }
+}

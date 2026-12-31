@@ -5,11 +5,13 @@
 //! that is not disabled is connected. Set `TATI_MODEL` (and optionally `TATI_URL`) to use an
 //! Ollama model; without it a scripted model answers, so the example runs with no model.
 
+mod common;
+
 use std::sync::Arc;
 
 use tati::agent::{Agent, Context};
 use tati::mcp::{McpClient, McpConfig, McpOptions};
-use tati::model::{ChatModel, OpenAiCompatClient};
+use tati::model::ChatModel;
 use tati::testing::{MockModel, Turn};
 
 const HELP: &str = "usage: mcp_client <mcp.json> [question]\n\
@@ -42,11 +44,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let model: Arc<dyn ChatModel> = match std::env::var("TATI_MODEL") {
         Ok(name) if !name.is_empty() => {
-            let mut builder = OpenAiCompatClient::ollama(&name);
+            let mut builder = common::ollama(&name);
             if let Ok(url) = std::env::var("TATI_URL") {
                 builder = builder.base_url(url);
             }
-            Arc::new(builder.build()?)
+            builder.build()?
         }
         _ => Arc::new(MockModel::new([Turn::text(
             "(scripted) I can use the tools above.",

@@ -4,12 +4,14 @@
 //! tools, so no server is needed. With `TATI_MODEL=qwen3.5:9b` (a local Ollama; `TATI_BACKEND` and
 //! `TATI_BASE_URL` as in `small_model_eval`) a real model chooses the calls. Pass `--help` for this text.
 
+mod common;
+
 use std::sync::Arc;
 
 use serde_json::json;
 use tati::agent::{Agent, Context};
 use tati::message::ToolCall;
-use tati::model::{ChatModel, OpenAiCompatClient};
+use tati::model::ChatModel;
 use tati::testing::{MockModel, Turn};
 use tati::tool;
 use tati::tool::{Tool, ToolContext, ToolError};
@@ -67,14 +69,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let model: Arc<dyn ChatModel> = match std::env::var("TATI_MODEL") {
         Ok(name) => {
             let mut builder = match std::env::var("TATI_BACKEND").as_deref() {
-                Ok("llama-server") => OpenAiCompatClient::llama_server(&name),
-                _ => OpenAiCompatClient::ollama(&name),
+                Ok("llama-server") => common::llama_server(&name),
+                _ => common::ollama(&name),
             }
             .api_key_env("TATI_API_KEY");
             if let Ok(url) = std::env::var("TATI_BASE_URL") {
                 builder = builder.base_url(url);
             }
-            Arc::new(builder.build()?)
+            builder.build()?
         }
         Err(_) => Arc::new(MockModel::new([
             Turn::tool_calls(vec![ToolCall::new("1", "add", json!({"a": 17, "b": 25}))]),

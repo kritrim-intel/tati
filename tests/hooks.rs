@@ -1334,7 +1334,8 @@ async fn the_request_event_carries_the_clients_default_options_even_through_retr
 
     for wrap in [false, true] {
         let stub = StubServer::start(vec![answer()]).await;
-        let client = OpenAiCompatClient::llama_server("m")
+        let client = OpenAiCompatClient::builder(tati::model::LLAMA_SERVER_URL, "m")
+            .dialect(tati::model::LlamaServerDialect)
             .base_url(stub.base_url())
             .default_options(GenerationOptions {
                 temperature: Some(0.7),

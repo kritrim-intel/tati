@@ -139,6 +139,64 @@ async fn a_cut_reply_without_reasoning_is_not_asked_again() {
     assert_eq!(model.call_count(), 1);
 }
 
+/// A client that cannot switch thinking off refuses the retry.
+fn refused() -> Turn {
+    Turn::error(ModelError::InvalidRequest(
+        "Off is not supported by GenericDialect".into(),
+    ))
+}
+
+#[tokio::test]
+async fn a_cut_reply_is_kept_when_the_client_cannot_switch_thinking_off() {
+    let model = Arc::new(MockModel::new([cut(), refused()]));
+
+    let response = agent(&model)
+        .build()
+        .unwrap()
+        .run("go", Context::new())
+        .await
+        .unwrap();
+
+    assert_eq!(response.finish_reason, FinishReason::MaxTokens);
+    assert_eq!(response.error, None);
+    assert_eq!(response.context.messages.len(), 2);
+    // Nothing was sent for the refused retry, so the usage is all there.
+    assert!(!response.summary.usage_incomplete);
+}
+
+#[tokio::test]
+async fn any_other_refusal_of_the_retry_is_still_an_error() {
+    let gone = ModelError::InvalidRequest("model 'm' not found".into());
+    let model = Arc::new(MockModel::new([cut(), Turn::error(gone.clone())]));
+
+    let response = agent(&model)
+        .build()
+        .unwrap()
+        .run("go", Context::new())
+        .await
+        .unwrap();
+
+    assert_eq!(response.finish_reason, FinishReason::Error);
+    assert_eq!(response.error, Some(gone));
+}
+
+#[tokio::test]
+async fn an_empty_reply_stays_empty_when_the_retry_is_refused() {
+    let model = Arc::new(MockModel::new([empty(), refused()]));
+
+    let response = agent(&model)
+        .build()
+        .unwrap()
+        .run("go", Context::new())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        response.error,
+        Some(ModelError::EmptyReply { reasoned: true })
+    );
+}
+
 #[tokio::test]
 async fn thinking_is_left_alone_when_there_was_no_reasoning_and_after_the_retry() {
     let call = ToolCall::new("c1", "missing", json!({}));

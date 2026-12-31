@@ -16,7 +16,7 @@ use tati::tool::{Tool, ToolContext, ToolError, ToolOutput};
 const EMBEDDED: &str = r#"{
   "name": "support",
   "instructions": "Answer order questions with the lookup tool.",
-  "model": { "provider": "ollama", "name": "qwen3.5:4b", "api_key_env": "EXAMPLE_API_KEY" },
+  "model": { "provider": "ollama", "name": "qwen3.5:4b", "context_size": 8192, "api_key_env": "EXAMPLE_API_KEY" },
   "tools": ["lookup_order"],
   "max_iterations": 4,
   "limits": { "total_tokens": 20000 }

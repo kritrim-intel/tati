@@ -5,6 +5,8 @@
 //! scripted `MockModel` plays a model whose first call has the wrong argument type. The
 //! counter shows the rejected call never ran.
 
+mod common;
+
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -12,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use tati::{
     agent::{Agent, AgentEvent, Context, ToolRepairPolicy},
     message::ToolCall,
-    model::{ChatModel, OpenAiCompatClient},
+    model::ChatModel,
     testing::{MockModel, Turn},
     tool::{Tool, ToolContext, ToolError, ToolOutput},
 };
@@ -52,14 +54,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let model: Arc<dyn ChatModel> = match std::env::var("TATI_MODEL") {
         Ok(name) => {
             let mut builder = match std::env::var("TATI_BACKEND").as_deref() {
-                Ok("llama-server") => OpenAiCompatClient::llama_server(&name),
-                _ => OpenAiCompatClient::ollama(&name),
+                Ok("llama-server") => common::llama_server(&name),
+                _ => common::ollama(&name),
             }
             .api_key_env("TATI_API_KEY");
             if let Ok(url) = std::env::var("TATI_BASE_URL") {
                 builder = builder.base_url(url);
             }
-            Arc::new(builder.build()?)
+            builder.build()?
         }
         Err(_) => {
             eprintln!("(no TATI_MODEL set: using a scripted MockModel)");

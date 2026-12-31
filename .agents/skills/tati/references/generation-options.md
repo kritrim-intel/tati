@@ -12,7 +12,7 @@ or when a request fails with `ModelError::InvalidRequest` before any call.
 
 ## Where options live
 
-- Client-wide defaults: `OpenAiCompatClient::ollama(model).default_options(GenerationOptions { .. })`.
+- Client-wide defaults: `OpenAiCompatClient::ollama_openai(model).default_options(GenerationOptions { .. })`.
 - Per request: `ChatRequest::new(messages).with_options(GenerationOptions { .. })`. A field the
   request sets wins; the rest comes from the client. `stop` counts as set when non-empty.
 - Agents have no sampling options of their own; set them on the client.
@@ -22,7 +22,7 @@ or when a request fails with `ModelError::InvalidRequest` before any call.
 ```rust
 use tati::model::{GenerationOptions, OpenAiCompatClient, Thinking};
 
-let client = OpenAiCompatClient::llama_server("qwen3.5-4b")
+let client = LlamaServerClient::builder("qwen3.5-4b")
     .default_options(GenerationOptions {
         temperature: Some(0.7),
         top_p: Some(0.8),
@@ -53,7 +53,7 @@ answer in `reasoning`; use `Thinking::Off` for 9B.
 
 - `top_k` and `min_p` work on `llama-server`; the Ollama dialect refuses them, because Ollama's
   compatible endpoint ignores them. Set them only when the backend is `llama-server` or the client
-  is `ollama_native`, which sends both.
+  is `OllamaClient`, which sends both.
 - A mode the dialect cannot express is refused, not dropped silently.
 - A typed field owns its wire key: the same key in `ChatRequest::with_extra` is refused.
 

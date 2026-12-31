@@ -94,7 +94,7 @@ let agent = Agent::builder("reviewer", model)
 Servers differ, and tati cannot probe them reliably, so you declare what yours supports:
 
 ```rust
-let client = OpenAiCompatClient::llama_server("my-model")
+let client = LlamaServerClient::builder("my-model")
     .capabilities(ModelCapabilities { json_schema: false, ..ModelCapabilities::default() })
     .build()?;
 ```

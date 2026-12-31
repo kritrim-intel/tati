@@ -25,7 +25,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tati::model::{OpenAiCompatBuilder, OpenAiCompatClient};
+use tati::{
+    error::ModelError,
+    model::{
+        ChatModel, GenerationOptions, LlamaServerBuilder, LlamaServerClient, OllamaBuilder,
+        OllamaClient, OpenAiCompatBuilder, OpenAiCompatClient,
+    },
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
@@ -44,15 +50,59 @@ pub fn assert_only_live_backend(model_var: &str) {
     );
 }
 
+/// The builder of a live test's client: each server has its own client type.
+pub enum LiveBuilder {
+    Compat(OpenAiCompatBuilder),
+    LlamaServer(LlamaServerBuilder),
+    Ollama(OllamaBuilder),
+}
+
+macro_rules! each {
+    ($self:ident, $builder:ident => $call:expr) => {
+        match $self {
+            LiveBuilder::Compat($builder) => LiveBuilder::Compat($call),
+            LiveBuilder::LlamaServer($builder) => LiveBuilder::LlamaServer($call),
+            LiveBuilder::Ollama($builder) => LiveBuilder::Ollama($call),
+        }
+    };
+}
+
+impl LiveBuilder {
+    pub fn base_url(self, url: String) -> Self {
+        each!(self, b => b.base_url(url))
+    }
+
+    pub fn timeout(self, timeout: Duration) -> Self {
+        each!(self, b => b.timeout(timeout))
+    }
+
+    pub fn default_options(self, options: GenerationOptions) -> Self {
+        each!(self, b => b.default_options(options))
+    }
+
+    pub fn build(self) -> Result<Arc<dyn ChatModel>, ModelError> {
+        Ok(match self {
+            Self::Compat(b) => Arc::new(b.build()?),
+            Self::LlamaServer(b) => Arc::new(b.build()?),
+            Self::Ollama(b) => Arc::new(b.build()?),
+        })
+    }
+}
+
 /// The Ollama client of a live test: the OpenAI-compatible address, or Ollama's own API when
 /// `TATI_LIVE_OLLAMA_API=native`, with the window from `TATI_CTX` (default 8192).
 /// `TATI_LIVE_OLLAMA_URL` then has no `/v1`.
-pub fn live_ollama(model: &str) -> OpenAiCompatBuilder {
+pub fn live_ollama(model: &str) -> LiveBuilder {
     if std::env::var("TATI_LIVE_OLLAMA_API").as_deref() != Ok("native") {
-        return OpenAiCompatClient::ollama(model);
+        return LiveBuilder::Compat(OpenAiCompatClient::ollama_openai(model));
     }
     let window = std::env::var("TATI_CTX").map_or(8_192, |v| v.parse().expect("TATI_CTX"));
-    OpenAiCompatClient::ollama_native(model).context_size(window)
+    LiveBuilder::Ollama(OllamaClient::builder(model).context_size(window))
+}
+
+/// The `llama-server` client of a live test.
+pub fn live_llama_server(model: &str) -> LiveBuilder {
+    LiveBuilder::LlamaServer(LlamaServerClient::builder(model))
 }
 
 /// A request the stub received.

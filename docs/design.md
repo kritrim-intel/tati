@@ -260,29 +260,22 @@ out of the window.
 forced choice unless it says the server enforces it: Ollama ignores the field and `llama-server`
 does not reliably apply it to Qwen3.5, and a silently ignored constraint looks obeyed. See [the provider plan](roadmap/providers-plan.md).
 
-**One OpenAI-compatible client.**
+**One client per server.** `OllamaClient` (Ollama's `/api/chat`, `model/ollama_wire.rs`),
+`LlamaServerClient` and `OpenAiCompatClient` (`/chat/completions`, `model/openai_wire.rs`).
 
 ```rust
-pub struct OpenAiCompatClient { /* base_url, api_key: Option<String>, model, reqwest::Client, timeout */ }
-
-impl OpenAiCompatClient {
-    pub fn builder(base_url: &str, model: &str) -> OpenAiCompatBuilder;
-    pub fn ollama(model: &str) -> OpenAiCompatBuilder;        // http://localhost:11434/v1
-    pub fn llama_server(model: &str) -> OpenAiCompatBuilder;  // http://localhost:8080/v1
-}
+OllamaClient::builder(model).context_size(8_192)     // http://localhost:11434
+LlamaServerClient::builder(model)                    // http://localhost:8080/v1
+OpenAiCompatClient::builder(base_url, model)         // plus `dialect`, `stream_usage`
+OpenAiCompatClient::ollama_openai(model)             // http://localhost:11434/v1
 ```
 
-Presets only set the default `base_url` and any provider quirks; there is no
-provider-specific client type. `ollama_native` selects the second wire format,
-`model/ollama_wire.rs` (Ollama's `/api/chat`, JSON lines), behind the same client: the caller
-sets the window (`context_size`, required), `truncate` and `shift` are always off, and facts
-come from `/api/show`. The builder accepts a caller-supplied `reqwest::Client`
-(agentbyte's dependency injection, translated). It posts to `/chat/completions` and
-converts `Message` to and from the wire format in one place (`model/openai_wire.rs`).
-Implemented: `OpenAiCompatClient` with `ollama`/`llama_server` presets, API key (explicit or
-from an environment variable), one timeout (whole call, and idle gap for streams), SSE
-streaming with fragment merging by index, and `ToolCallMode` (`Native`, and `PromptJson` for
-models without native tool calling, Milestone 2). See `docs/guide/2-models/02-model-client.md`.
+All three are thin public types over one private core (`model/client.rs`): HTTP, API key, one
+timeout (whole call, and idle gap for streams), error mapping, capability check, default
+options, prompted tools and timing. A private `Wire` holds what differs between formats, and a
+public `Dialect` the small differences between OpenAI-compatible servers. A builder offers only
+what its server can obey. `AgentConfig` builds a `ConfiguredClient`, whichever of the three its
+`provider` names. Guide: `docs/guide/2-models/02-model-client.md`.
 
 **Prompt tool protocol** (`model/prompt_tools.rs`, implemented, Milestone 2): with
 `ToolCallMode::PromptJson` the client sends no `tools` field. `project` appends a small

@@ -353,7 +353,8 @@ async fn live_llama_server_constrained_output() {
         return;
     };
     common::assert_only_live_backend("TATI_LIVE_LLAMA_SERVER_MODEL");
-    let mut b = OpenAiCompatClient::llama_server(&model);
+    let mut b = OpenAiCompatClient::builder(tati::model::LLAMA_SERVER_URL, &model)
+        .dialect(tati::model::LlamaServerDialect);
     if let Ok(url) = std::env::var("TATI_LIVE_LLAMA_SERVER_URL")
         && !url.is_empty()
     {

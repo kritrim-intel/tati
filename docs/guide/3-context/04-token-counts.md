@@ -91,7 +91,7 @@ With a 2,048-token window, a prompt of 6,012 tokens was answered normally with a
 dropped. Overflow recovery cannot help, because it waits for
 an error.
 
-`OpenAiCompatClient::ollama_native` avoids this: it sets the window itself and sends
+`OllamaClient` avoids this: it sets the window itself and sends
 `truncate: false`, so an oversized prompt is `ContextOverflow`. See
 [the model client](../2-models/02-model-client.md#ollamas-own-api).
 
