@@ -103,6 +103,55 @@ Not run: images, concurrent load beyond two agents, windows above 8,192, models 
 Qwen3.5. The runner for overflow, counting, streaming, speed and reload is a local script and
 is not in the repository.
 
+## Structured summary case (2026-12-31)
+
+A common background job: after each exchange, one call writes a short JSON summary of it
+(`summary`, `topics`). One system prompt, one user message with the two texts fenced as data, no
+tools, thinking off, temperature 0, seed 7, a 300-token reply limit, window 4,096. The case is
+[`examples/summary_case.rs`](../../../examples/summary_case.rs) with 320 invented exchanges, 40
+for each of en, cs, de, es, fr, zh, bn and pl; how it handles each kind of reply is in
+`tests/summary_case.rs`. Same machine and server builds as the live benchmark above.
+
+```bash
+TATI_MODEL=qwen3.5:4b TATI_BACKEND=ollama TATI_OUT=replies.jsonl \
+  cargo run --release --example summary_case
+TATI_GRADE=replies.jsonl cargo run --release --example summary_case  # count them again
+```
+
+**Gate: passed.** `OllamaClient` may have at most one more unreadable reply per language and
+model than the worse of two runs on `/v1`. All 16 cells are within it. No call failed.
+
+Unreadable replies (not the asked-for JSON), of 40 per language; languages not listed had none:
+
+| Model and path | cs | zh | pl |
+| --- | ---: | ---: | ---: |
+| 4B, `OllamaClient` | 2 | 1 | 1 |
+| 4B, `/v1`, both runs | 1 | 1 | 1 |
+| 4B, `LlamaServerClient` | 2 | 0 | 0 |
+| 9B, all paths | 0 | 0 | 0 |
+
+Summaries in the wrong language, of 40 (no pass mark, reported):
+
+| Model and path | en | cs | de | es | fr | zh | bn | pl |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4B, `OllamaClient` | 1 | 3 | 1 | 0 | 1 | 4 | 4 | 2 |
+| 4B, `/v1`, first run | 0 | 4 | 1 | 0 | 1 | 4 | 4 | 2 |
+| 4B, `/v1`, second run | 0 | 3 | 1 | 0 | 1 | 4 | 4 | 2 |
+| 4B, `LlamaServerClient` | 0 | 6 | 1 | 0 | 1 | **15** | **33** | 5 |
+| 9B, `OllamaClient` | 0 | 2 | 1 | 0 | 1 | 4 | 0 | 1 |
+| 9B, `/v1`, both runs | 0 | 2 | 1 | 0 | 1 | 4 | 0 | 1 |
+| 9B, `LlamaServerClient` | 0 | 1 | 1 | 0 | 1 | 5 | 0 | 1 |
+
+- Most wrong-language summaries are English ones for very short exchanges, or follow the foreign
+  phrase of an exchange that uses two languages.
+- **4B on `llama-server` often writes English for Bengali and Chinese exchanges.** Ollama's
+  build of the same model at the same quantisation did not. The cause was not investigated.
+- One 9B Polish reply per Ollama path was too short to tell its language.
+- Topics of a few words cannot be told apart between Latin-script languages and were not judged.
+  Chinese and Bengali summaries often carry a topic in another script.
+- The language is guessed from script and common words. **No person read these replies**, in
+  any language, and whether a summary is correct was not judged.
+
 ## Matched 4K and 8K Ollama runs
 
 Use the same Qwen3.5 4B and 9B model builds at 4,096 and 8,192 tokens. Pin thinking off, native

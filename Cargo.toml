@@ -7,7 +7,7 @@ description = "TaTi (তাঁতি) is a lightweight, local-first Rust library
 readme = "README.md"
 license = "MIT"
 repository = "https://github.com/kritrim-intel/tati"
-include = ["/src/**", "/examples/*.rs", "/examples/common/*.rs", "!/examples/skills.rs", "/tests/**", "/README.md", "/LICENSE", "/CHANGELOG.md", "/docs/guide/**", "/assets/tati-logo.png", "/tools/eval-viewer/dist/**", "/tools/eval-viewer/README.md"]
+include = ["/src/**", "/examples/*.rs", "/examples/common/*.rs", "/examples/summary/*", "!/examples/skills.rs", "/tests/**", "/README.md", "/LICENSE", "/CHANGELOG.md", "/docs/guide/**", "/assets/tati-logo.png", "/tools/eval-viewer/dist/**", "/tools/eval-viewer/README.md"]
 keywords = ["ai", "agent", "llm", "local-first", "workflow"]
 categories = ["asynchronous", "development-tools"]
 
