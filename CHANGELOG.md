@@ -4,6 +4,9 @@
 
 - One client per server: `OllamaClient` (Ollama's own API, with the window set by the client),
   `LlamaServerClient` (exact token counts and model facts) and `OpenAiCompatClient`.
+- Ollama's `/v1` (`ollama_openai`) can still cut an oversized prompt without an error: seen on
+  0.40.16, and on 0.40.26 for long histories and, with Qwen3.5 9B, one long message. Qwen3.5 4B
+  refused one long message on 0.40.26. `OllamaClient` returns `ContextOverflow`.
 - `ChatModel::count_tokens` and `ChatModel::model_info`.
 - `ModelError::OutOfMemory`, not retried. A turn where thinking used the whole reply limit is
   asked again without thinking.

@@ -76,8 +76,9 @@ impl OpenAiCompatClient {
     }
 
     /// Preset for Ollama's OpenAI-compatible API at [`OLLAMA_URL`]. Ollama cannot be given a
-    /// window there and cuts a long prompt without an error; prefer
-    /// [`OllamaClient`](crate::model::OllamaClient).
+    /// window there, and it can cut a long prompt without an error: seen on 0.40.16, and on
+    /// 0.40.26 for long histories and for one long message to some models (others are
+    /// refused). Prefer [`OllamaClient`](crate::model::OllamaClient).
     pub fn ollama_openai(model: &str) -> OpenAiCompatBuilder {
         OpenAiCompatBuilder::new(OLLAMA_URL, model).dialect(OllamaDialect)
     }
