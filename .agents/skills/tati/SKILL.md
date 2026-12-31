@@ -13,14 +13,14 @@ serves Ollama and `llama-server`. Everything is `async` on tokio.
 ```rust
 use std::sync::Arc;
 use tati::agent::{Agent, Context};
-use tati::model::OpenAiCompatClient;
+use tati::model::OllamaClient;
 use tati::tool::{FunctionTool, ToolContext, ToolOutput};
 
 #[derive(schemars::JsonSchema, serde::Deserialize)]
 struct AddArgs { a: i64, b: i64 }
 
 # async fn run() -> Result<(), Box<dyn std::error::Error>> {
-let model = Arc::new(OpenAiCompatClient::ollama("qwen3.5:4b").build()?);
+let model = Arc::new(OllamaClient::builder("qwen3.5:4b").context_size(8_192).build()?);
 let add = FunctionTool::new("add", "Add two integers.", |args: AddArgs, _: ToolContext| async move {
     Ok(ToolOutput::new((args.a + args.b).to_string()))
 });
@@ -33,7 +33,7 @@ Dependencies of a binary: `tati`, `tokio` (features `macros`, `rt-multi-thread`)
 and `schemars`; add `serde_json` for `json!`. Wrap the body in `#[tokio::main] async fn main()`.
 
 For a test, pass `Arc::new(MockModel::new([Turn::tool_calls(..), Turn::text("42")]))` as the model
-([testing](references/testing.md)). `OpenAiCompatClient::llama_server(name)` targets `llama-server`;
+([testing](references/testing.md)). `LlamaServerClient::builder(name)` targets `llama-server`;
 `.base_url(..)` points elsewhere.
 
 ## Cargo features

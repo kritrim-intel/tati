@@ -4,13 +4,15 @@
 //! local Ollama (`TATI_BACKEND=llama-server` or `TATI_BASE_URL` change the endpoint);
 //! without it a scripted `MockModel` plays the model (it bypasses the codec, so the loop is shown).
 
+mod common;
+
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use tati::{
     agent::{Agent, Context},
     message::{Message, ToolCall},
-    model::{ChatModel, OpenAiCompatClient, ToolCallMode},
+    model::{ChatModel, ToolCallMode},
     testing::{MockModel, Turn},
     tool::{Tool, ToolContext, ToolError, ToolOutput},
 };
@@ -46,8 +48,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let model: Arc<dyn ChatModel> = match std::env::var("TATI_MODEL") {
         Ok(name) => {
             let mut builder = match std::env::var("TATI_BACKEND").as_deref() {
-                Ok("llama-server") => OpenAiCompatClient::llama_server(&name),
-                _ => OpenAiCompatClient::ollama(&name),
+                Ok("llama-server") => common::llama_server(&name),
+                _ => common::ollama(&name),
             }
             .api_key_env("TATI_API_KEY")
             // The one switch: tools travel in the prompt, calls come back as JSON text.
@@ -55,7 +57,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let Ok(url) = std::env::var("TATI_BASE_URL") {
                 builder = builder.base_url(url);
             }
-            Arc::new(builder.build()?)
+            builder.build()?
         }
         Err(_) => {
             eprintln!("(no TATI_MODEL set: using a scripted MockModel, which skips the codec)");

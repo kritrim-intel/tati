@@ -31,6 +31,7 @@ use super::{
 use crate::error::ModelError;
 use crate::memory::{MemoryEntry, Recall, render};
 use crate::message::{Message, ToolCall, Usage, call_note, reply_text};
+use crate::model::refuses_thinking_off;
 use crate::model::request_tokens;
 use crate::model::{
     ChatModel, ChatRequest, ChatResponse, FinishReason, Gate as LimitGate, ResponseFormat,
@@ -316,6 +317,7 @@ fn spawn_run(
             config,
             empty_replies: 0,
             without_thinking: false,
+            unasked: None,
             task_index: 0,
             direct: false,
             parent,
@@ -566,6 +568,9 @@ struct Run {
     empty_replies: usize,
     /// Ask the next reply without thinking, after one that held no answer.
     without_thinking: bool,
+    /// The reply being asked again without thinking, and whether it was cut: what the run
+    /// keeps if the client refuses to switch thinking off.
+    unasked: Option<(Message, bool)>,
     /// Index in the history of the message that started this run.
     task_index: usize,
     /// The run is one call the application asked for, and ends with its result.
@@ -910,6 +915,26 @@ impl Run {
                         .await?;
                     continue;
                 }
+                Call::Failed(error)
+                    if self.without_thinking
+                        && self.unasked.is_some()
+                        && refuses_thinking_off(&error) =>
+                {
+                    let Some((kept, cut)) = self.unasked.take() else {
+                        unreachable!("checked by the guard");
+                    };
+                    if cut {
+                        self.ctx.messages.push(kept.clone());
+                        return Ok(Finish::new(FinishReason::MaxTokens, Some(kept)));
+                    }
+                    let error = ModelError::EmptyReply { reasoned: true };
+                    self.emit(AgentEvent::Error(error.clone())).await?;
+                    return Ok(Finish {
+                        reason: FinishReason::Error,
+                        message: None,
+                        error: Some(error),
+                    });
+                }
                 Call::Failed(error) => {
                     self.emit(AgentEvent::Error(error.clone())).await?;
                     let reason = match error {
@@ -930,6 +955,7 @@ impl Run {
                 Call::Done(response) => *response,
             };
             self.without_thinking = false;
+            self.unasked = None;
             let saved = (live && self.durable.is_some()).then(|| response.clone());
             let mut message = response.message;
             if let Message::Assistant {
@@ -1034,6 +1060,7 @@ impl Run {
                         // again, without thinking when that is where the answer went.
                         self.empty_replies += 1;
                         self.without_thinking = reasoned;
+                        self.unasked = reasoned.then(|| (message.clone(), thought_out));
                         self.emit(AgentEvent::EmptyReply { iteration }).await?;
                         continue;
                     }
@@ -2170,7 +2197,10 @@ impl Run {
         let mut stream = match opened {
             Ok(stream) => stream,
             Err(error) => {
-                self.meter.mark_incomplete();
+                // A client that refuses the setting has sent nothing.
+                if !refuses_thinking_off(&error) {
+                    self.meter.mark_incomplete();
+                }
                 return Ok(Call::Failed(error));
             }
         };

@@ -18,12 +18,12 @@ context window to 8,192 tokens to match the agent's context policy.
 use std::sync::Arc;
 use tati::{
     agent::{Agent, Context, ContextBudget, ContextPolicy, RunLimits},
-    model::OpenAiCompatClient,
+    model::OllamaClient,
 };
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let model = Arc::new(OpenAiCompatClient::ollama("qwen3.5:4b").build()?);
+    let model = Arc::new(OllamaClient::builder("qwen3.5:4b").context_size(8_192).build()?);
     let agent = Agent::builder("notes", model)
         .instructions("Summarize notes in one sentence and preserve deadlines.")
         .context_policy(ContextPolicy::new(

@@ -32,7 +32,8 @@ fn completion(prompt_tokens: u64) -> Value {
 }
 
 fn llama(stub: &StubServer) -> OpenAiCompatClient {
-    OpenAiCompatClient::llama_server("m")
+    OpenAiCompatClient::builder(tati::model::LLAMA_SERVER_URL, "m")
+        .dialect(tati::model::LlamaServerDialect)
         .base_url(stub.base_url())
         .build()
         .unwrap()
@@ -168,7 +169,8 @@ async fn a_small_request_is_not_counted() {
 
 #[tokio::test]
 async fn an_unreachable_server_has_no_facts() {
-    let client = OpenAiCompatClient::llama_server("m")
+    let client = OpenAiCompatClient::builder(tati::model::LLAMA_SERVER_URL, "m")
+        .dialect(tati::model::LlamaServerDialect)
         .base_url("http://127.0.0.1:1/v1")
         .build()
         .unwrap();

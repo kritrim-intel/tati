@@ -18,7 +18,8 @@ const PAUSE: Duration = Duration::from_millis(30);
 
 fn client(stub: &StubServer) -> Arc<dyn ChatModel> {
     Arc::new(
-        OpenAiCompatClient::llama_server("m")
+        OpenAiCompatClient::builder(tati::model::LLAMA_SERVER_URL, "m")
+            .dialect(tati::model::LlamaServerDialect)
             .base_url(stub.base_url())
             .build()
             .unwrap(),

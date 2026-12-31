@@ -7,13 +7,15 @@
 //! `TATI_CTX` sets the window you serve it with (default 32768); without it a scripted
 //! `MockModel` plays the server, including one context-overflow error.
 
+mod common;
+
 use std::sync::Arc;
 
 use tati::{
     agent::{Agent, AgentEvent, Context, ContextBudget, ContextPolicy},
     error::ModelError,
     message::Message,
-    model::{ChatModel, OpenAiCompatClient},
+    model::ChatModel,
     testing::{MockModel, Turn},
 };
 
@@ -26,8 +28,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (model, window): (Arc<dyn ChatModel>, usize) = match std::env::var("TATI_MODEL") {
         Ok(name) => {
             let mut builder = match std::env::var("TATI_BACKEND").as_deref() {
-                Ok("llama-server") => OpenAiCompatClient::llama_server(&name),
-                _ => OpenAiCompatClient::ollama(&name),
+                Ok("llama-server") => common::llama_server(&name),
+                _ => common::ollama(&name),
             }
             .api_key_env("TATI_API_KEY");
             if let Ok(url) = std::env::var("TATI_BASE_URL") {
@@ -38,7 +40,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(ContextBudget::MIN_CONTEXT_WINDOW);
-            (Arc::new(builder.build()?), window)
+            (builder.build()?, window)
         }
         Err(_) => {
             eprintln!("(no TATI_MODEL set: using a scripted MockModel, window 1000)");

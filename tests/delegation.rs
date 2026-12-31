@@ -1400,11 +1400,7 @@ impl Tool for Fact {
     }
 }
 
-async fn live_delegation(
-    model_var: &str,
-    url_var: &str,
-    preset: fn(&str) -> tati::model::OpenAiCompatBuilder,
-) {
+async fn live_delegation(model_var: &str, url_var: &str, preset: fn(&str) -> common::LiveBuilder) {
     let Some(model) = std::env::var(model_var).ok().filter(|m| !m.is_empty()) else {
         return;
     };
@@ -1422,8 +1418,7 @@ async fn live_delegation(
         {
             builder = builder.base_url(url);
         }
-        let client: Arc<dyn ChatModel> =
-            Arc::new(builder.timeout(Duration::from_secs(180)).build().unwrap());
+        let client: Arc<dyn ChatModel> = builder.timeout(Duration::from_secs(180)).build().unwrap();
         let stock = Agent::builder("stock", client.clone())
             .instructions("Call the stock_level tool, then reply with its value only.")
             .tool(Fact {
@@ -1501,7 +1496,7 @@ async fn live_llama_server_delegation_reaches_both_specialists() {
     live_delegation(
         "TATI_LIVE_LLAMA_SERVER_MODEL",
         "TATI_LIVE_LLAMA_SERVER_URL",
-        tati::model::OpenAiCompatClient::llama_server,
+        common::live_llama_server,
     )
     .await;
 }
@@ -1512,7 +1507,7 @@ async fn live_llama_server_delegation_reaches_both_specialists() {
 async fn live_nested_delegation(
     model_var: &str,
     url_var: &str,
-    preset: fn(&str) -> tati::model::OpenAiCompatBuilder,
+    preset: fn(&str) -> common::LiveBuilder,
 ) {
     let Some(model) = std::env::var(model_var).ok().filter(|m| !m.is_empty()) else {
         return;
@@ -1529,12 +1524,10 @@ async fn live_nested_delegation(
         {
             builder = builder.base_url(url);
         }
-        Arc::new(
-            builder
-                .timeout(std::time::Duration::from_secs(180))
-                .build()
-                .unwrap(),
-        ) as Arc<dyn ChatModel>
+        builder
+            .timeout(std::time::Duration::from_secs(180))
+            .build()
+            .unwrap()
     };
     let mut reached_worker = 0;
     let mut answered = 0;
@@ -1614,7 +1607,7 @@ async fn live_llama_server_nested_delegation_reaches_the_worker() {
     live_nested_delegation(
         "TATI_LIVE_LLAMA_SERVER_MODEL",
         "TATI_LIVE_LLAMA_SERVER_URL",
-        tati::model::OpenAiCompatClient::llama_server,
+        common::live_llama_server,
     )
     .await;
 }

@@ -20,7 +20,7 @@
 //! {
 //!   "name": "support",
 //!   "instructions": "Answer order questions with the lookup tool.",
-//!   "model": { "provider": "ollama", "name": "qwen3.5:4b" },
+//!   "model": { "provider": "ollama", "name": "qwen3.5:4b", "context_size": 8192 },
 //!   "tools": ["lookup_order"],
 //!   "max_iterations": 8,
 //!   "limits": { "total_tokens": 20000 }
@@ -33,7 +33,9 @@ use serde::Deserialize;
 
 use crate::agent::{Agent, AgentBuildError};
 use crate::error::ModelError;
-use crate::model::{ChatModel, OpenAiCompatClient};
+use crate::model::{
+    ChatModel, ConfiguredClient, LlamaServerClient, OllamaClient, OpenAiCompatClient,
+};
 use crate::runtime::RunLimits;
 use crate::tool::Tool;
 
@@ -134,7 +136,8 @@ fn default_name() -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Provider {
-    /// Ollama at its default address. `base_url` may override it.
+    /// Ollama's own API at its default address. Needs `context_size`; `base_url` may override
+    /// the address, which takes no `/v1`.
     Ollama,
     /// `llama-server` at its default address. `base_url` may override it.
     LlamaServer,
@@ -161,6 +164,10 @@ pub struct ModelConfig {
     /// Time limit for one call, in seconds. Default: the client's own default.
     #[serde(default)]
     pub timeout_secs: Option<u64>,
+    /// The window in tokens Ollama loads the model with. Required for provider `ollama` and
+    /// refused for the others, whose servers set it themselves.
+    #[serde(default)]
+    pub context_size: Option<u32>,
     /// Present only to reject a secret written in the document; never read.
     #[serde(default, rename = "api_key")]
     api_key: Option<serde::de::IgnoredAny>,
@@ -200,32 +207,44 @@ impl AgentConfig {
     }
 
     /// The model client the `model` section and the environment describe, without an agent.
-    pub fn model_client(&self, env: &dyn Environment) -> Result<OpenAiCompatClient, ConfigError> {
+    pub fn model_client(&self, env: &dyn Environment) -> Result<ConfiguredClient, ConfigError> {
         self.check_document()?;
         let resolved = self.resolve(env)?;
-        let mut builder = match self.model.provider {
-            Provider::Ollama => OpenAiCompatClient::ollama(&resolved.model_name),
-            Provider::LlamaServer => OpenAiCompatClient::llama_server(&resolved.model_name),
-            Provider::OpenAiCompatible => {
-                let url = resolved.base_url.clone().unwrap_or_default();
-                OpenAiCompatClient::builder(&url, &resolved.model_name)
-            }
-        };
-        if let Some(url) = resolved.base_url {
-            builder = builder.base_url(url);
-        }
-        if let Some(key) = self
+        let key = self
             .model
             .api_key_env
             .as_deref()
-            .and_then(|var| env_value(env, var))
-        {
-            builder = builder.api_key(key);
+            .and_then(|var| env_value(env, var));
+        let timeout = self.model.timeout_secs.map(Duration::from_secs);
+        // The three builders share their setters by name, not by type.
+        macro_rules! connect {
+            ($builder:expr) => {{
+                let mut builder = $builder;
+                if let Some(url) = resolved.base_url.clone() {
+                    builder = builder.base_url(url);
+                }
+                if let Some(key) = key {
+                    builder = builder.api_key(key);
+                }
+                if let Some(timeout) = timeout {
+                    builder = builder.timeout(timeout);
+                }
+                ConfiguredClient::from(builder.build()?)
+            }};
         }
-        if let Some(secs) = self.model.timeout_secs {
-            builder = builder.timeout(Duration::from_secs(secs));
-        }
-        Ok(builder.build()?)
+        let name = &resolved.model_name;
+        Ok(match self.model.provider {
+            Provider::Ollama => {
+                // `check_document` made sure it is there.
+                let size = self.model.context_size.unwrap_or_default();
+                connect!(OllamaClient::builder(name).context_size(size))
+            }
+            Provider::LlamaServer => connect!(LlamaServerClient::builder(name)),
+            Provider::OpenAiCompatible => {
+                let url = resolved.base_url.clone().unwrap_or_default();
+                connect!(OpenAiCompatClient::builder(&url, name))
+            }
+        })
     }
 
     /// Build an agent, reading environment values from the process, and connect to the model the
@@ -277,6 +296,19 @@ impl AgentConfig {
         }
         if let Some(secs) = self.model.timeout_secs {
             require(secs > 0, "model.timeout_secs", "must be at least 1")?;
+        }
+        if self.model.provider == Provider::Ollama {
+            require(
+                self.model.context_size.is_some_and(|n| n > 0),
+                "model.context_size",
+                "is required for provider `ollama` (the window in tokens, at least 1)",
+            )?;
+        } else {
+            require(
+                self.model.context_size.is_none(),
+                "model.context_size",
+                "only applies to provider `ollama`; this server sets its own window",
+            )?;
         }
         require(
             self.limits.output_tokens != Some(0),

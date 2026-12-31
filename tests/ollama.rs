@@ -13,18 +13,18 @@ use tati::{
     message::{ContentBlock, ImageFormat, ImageSource, Message, ToolCall},
     model::{
         ChatModel, ChatRequest, ChatResponse, FinishReason, GenerationOptions, ModelInfo,
-        OpenAiCompatBuilder, OpenAiCompatClient, ResponseFormat, StreamAccumulator, Thinking,
-        ToolChoice, ToolSpec,
+        OllamaBuilder, OllamaClient, ResponseFormat, StreamAccumulator, Thinking, ToolChoice,
+        ToolSpec,
     },
 };
 
-fn builder(stub: &StubServer) -> OpenAiCompatBuilder {
-    OpenAiCompatClient::ollama_native("qwen3.5:4b")
+fn builder(stub: &StubServer) -> OllamaBuilder {
+    OllamaClient::builder("qwen3.5:4b")
         .context_size(4_096)
         .base_url(stub.base_url().trim_end_matches("/v1"))
 }
 
-fn client(stub: &StubServer) -> OpenAiCompatClient {
+fn client(stub: &StubServer) -> OllamaClient {
     builder(stub).build().unwrap()
 }
 
@@ -171,7 +171,7 @@ async fn an_error_line_or_a_missing_end_is_never_a_reply() {
 }
 
 /// The body of one call.
-async fn sent(client: OpenAiCompatClient, stub: &StubServer, request: ChatRequest) -> Value {
+async fn sent(client: OllamaClient, stub: &StubServer, request: ChatRequest) -> Value {
     client.chat(request).await.unwrap();
     assert_eq!(stub.requests()[0].path, "/api/chat");
     stub.requests()[0].body.clone()
@@ -312,31 +312,18 @@ async fn what_cannot_be_sent_is_refused_before_any_call() {
 }
 
 #[test]
-fn a_setting_the_server_cannot_obey_fails_at_build() {
-    let native = || OpenAiCompatClient::ollama_native("m").context_size(4_096);
+fn a_missing_window_or_a_v1_address_fails_at_build() {
+    let native = || OllamaClient::builder("m").context_size(4_096);
     assert_eq!(
         native().build().unwrap().base_url(),
         "http://localhost:11434"
     );
     for (builder, names) in [
-        (OpenAiCompatClient::ollama_native("m"), "context_size"),
-        (
-            OpenAiCompatClient::ollama_native("m").context_size(0),
-            "context_size",
-        ),
+        (OllamaClient::builder("m"), "context_size"),
+        (OllamaClient::builder("m").context_size(0), "context_size"),
         (
             native().base_url("http://host:11434/v1/"),
             "`http://host:11434`",
-        ),
-        (native().stream_usage(false), "stream_usage"),
-        (native().dialect(tati::model::OllamaDialect), "dialect"),
-        (
-            OpenAiCompatClient::ollama("m").context_size(4_096),
-            "context_size",
-        ),
-        (
-            OpenAiCompatClient::llama_server("m").keep_alive(Duration::from_secs(1)),
-            "keep_alive",
         ),
     ] {
         let error = builder.build().unwrap_err().to_string();

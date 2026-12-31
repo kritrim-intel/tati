@@ -5,13 +5,15 @@
 //! `MockModel` answers. Either way the example prints the system prompt the model received,
 //! which holds the recalled block, and shows that the history does not.
 
+mod common;
+
 use std::sync::Arc;
 
 use tati::{
     agent::{Agent, Context},
     memory::{InMemoryStore, Memory, MemoryScope, RecallPolicy},
     message::Message,
-    model::{ChatModel, OpenAiCompatClient},
+    model::ChatModel,
     testing::MockModel,
 };
 
@@ -21,14 +23,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let model: Arc<dyn ChatModel> = match std::env::var("TATI_MODEL") {
         Ok(name) => {
             let mut builder = match std::env::var("TATI_BACKEND").as_deref() {
-                Ok("llama-server") => OpenAiCompatClient::llama_server(&name),
-                _ => OpenAiCompatClient::ollama(&name),
+                Ok("llama-server") => common::llama_server(&name),
+                _ => common::ollama(&name),
             }
             .api_key_env("TATI_API_KEY");
             if let Ok(url) = std::env::var("TATI_BASE_URL") {
                 builder = builder.base_url(url);
             }
-            Arc::new(builder.build()?)
+            builder.build()?
         }
         Err(_) => {
             eprintln!("(no TATI_MODEL set: using a scripted MockModel)");

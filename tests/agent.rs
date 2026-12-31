@@ -1114,7 +1114,7 @@ async fn dropping_the_stream_aborts_tool_calls_in_flight() {
 fn live_client(
     model_var: &str,
     url_var: &str,
-    preset: fn(&str) -> tati::model::OpenAiCompatBuilder,
+    preset: fn(&str) -> common::LiveBuilder,
 ) -> Option<Arc<dyn ChatModel>> {
     let model = std::env::var(model_var).ok().filter(|m| !m.is_empty())?;
     common::assert_only_live_backend(model_var);
@@ -1124,9 +1124,7 @@ fn live_client(
     {
         builder = builder.base_url(url);
     }
-    Some(Arc::new(
-        builder.timeout(Duration::from_secs(180)).build().unwrap(),
-    ))
+    Some(builder.timeout(Duration::from_secs(180)).build().unwrap())
 }
 
 async fn live_checks(model: Arc<dyn ChatModel>) {
@@ -1170,7 +1168,7 @@ async fn live_llama_server() {
     let Some(model) = live_client(
         "TATI_LIVE_LLAMA_SERVER_MODEL",
         "TATI_LIVE_LLAMA_SERVER_URL",
-        OpenAiCompatClient::llama_server,
+        common::live_llama_server,
     ) else {
         return;
     };

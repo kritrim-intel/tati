@@ -53,7 +53,7 @@ pub trait Dialect: fmt::Debug + Send + Sync {
     /// Write the fields for `thinking` into `body`. The default refuses every mode.
     fn thinking(&self, mode: Thinking, _body: &mut Map<String, Value>) -> Result<(), ModelError> {
         Err(ModelError::InvalidRequest(format!(
-            "{mode:?} is not supported by {self:?}; see Dialect on the client builder"
+            "{mode:?} {NOT_SUPPORTED} {self:?}; see Dialect on the client builder"
         )))
     }
 
@@ -111,6 +111,15 @@ pub fn standard_tool_choice(choice: &ToolChoice, body: &mut Map<String, Value>) 
 pub struct GenericDialect;
 
 impl Dialect for GenericDialect {}
+
+const NOT_SUPPORTED: &str = "is not supported by";
+
+/// Whether `error` is a client refusing to switch thinking off, before anything is sent, in
+/// the words of the default [`Dialect::thinking`]. A server's own errors are not.
+pub(crate) fn refuses_thinking_off(error: &ModelError) -> bool {
+    matches!(error, ModelError::InvalidRequest(message)
+        if message.starts_with(&format!("{:?} {NOT_SUPPORTED}", Thinking::Off)))
+}
 
 /// Ollama: `reasoning_effort` as a switch, `none` for `Off` and `medium` for `On`. Qwen3.5
 /// treats `low`, `medium` and `high` the same, so there are no levels.

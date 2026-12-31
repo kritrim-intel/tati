@@ -4,9 +4,11 @@
 //! `TATI_BACKEND` (`ollama`, the default, or `llama-server`) and `TATI_BASE_URL`.
 //! `top_k` is set for llama-server only; tati refuses it for Ollama, which ignores it.
 
+mod common;
+
 use tati::{
     message::Message,
-    model::{ChatModel, ChatRequest, GenerationOptions, OpenAiCompatClient, Thinking},
+    model::{ChatRequest, GenerationOptions, Thinking},
 };
 
 #[tokio::main]
@@ -16,8 +18,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     };
     let mut builder = match std::env::var("TATI_BACKEND").as_deref() {
-        Ok("llama-server") => OpenAiCompatClient::llama_server(&model),
-        _ => OpenAiCompatClient::ollama(&model),
+        Ok("llama-server") => common::llama_server(&model),
+        _ => common::ollama(&model),
     };
     if let Ok(url) = std::env::var("TATI_BASE_URL") {
         builder = builder.base_url(url);

@@ -5,11 +5,13 @@
 //! `TATI_BACKEND` (`ollama`, the default, or `llama-server`), `TATI_BASE_URL` to override
 //! the preset URL and `TATI_API_KEY` for servers that need one.
 
+mod common;
+
 use std::future::poll_fn;
 
 use tati::{
     message::Message,
-    model::{BlockDelta, ChatModel, ChatRequest, OpenAiCompatClient, StreamEvent},
+    model::{BlockDelta, ChatRequest, StreamEvent},
 };
 
 #[tokio::main]
@@ -19,15 +21,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     };
     let mut builder = match std::env::var("TATI_BACKEND").as_deref() {
-        Ok("llama-server") => OpenAiCompatClient::llama_server(&model),
-        _ => OpenAiCompatClient::ollama(&model),
+        Ok("llama-server") => common::llama_server(&model),
+        _ => common::ollama(&model),
     }
     .api_key_env("TATI_API_KEY");
     if let Ok(url) = std::env::var("TATI_BASE_URL") {
         builder = builder.base_url(url);
     }
     let client = builder.build()?;
-    println!("talking to {} ({})", client.base_url(), client.model());
+    println!("talking to {model}");
 
     let request = ChatRequest::new(vec![
         Message::system("Answer in one short sentence."),

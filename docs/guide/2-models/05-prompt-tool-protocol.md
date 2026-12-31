@@ -11,7 +11,7 @@ It is a per-model switch on the client builder, not a global default, because it
 property of the model's template:
 
 ```rust
-let model = OpenAiCompatClient::ollama("some-model")
+let model = OpenAiCompatClient::ollama_openai("some-model")
     .tool_call_mode(ToolCallMode::PromptJson)
     .build()?;
 let agent = Agent::builder("helper", Arc::new(model)).instructions("..").tool(Add).build()?;

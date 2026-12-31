@@ -5,14 +5,16 @@
 //! `TATI_BACKEND` (`ollama`, the default, or `llama-server`), `TATI_BASE_URL`, `TATI_API_KEY`.
 //! `top_k` is set for llama-server only; tati refuses it for Ollama, which ignores it.
 
+mod common;
+
 use std::future::poll_fn;
 use std::time::Duration;
 
 use tati::{
     message::Message,
     model::{
-        BlockDelta, ChatModel, ChatRequest, GenerationOptions, ModelCapabilities,
-        OpenAiCompatClient, StreamEvent, Thinking, ToolCallMode,
+        BlockDelta, ChatRequest, GenerationOptions, ModelCapabilities, StreamEvent, Thinking,
+        ToolCallMode,
     },
 };
 
@@ -25,8 +27,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // The preset picks the default URL and the provider dialect (how thinking is spelled).
     let mut builder = match std::env::var("TATI_BACKEND").as_deref() {
-        Ok("llama-server") => OpenAiCompatClient::llama_server(&model),
-        _ => OpenAiCompatClient::ollama(&model),
+        Ok("llama-server") => common::llama_server(&model),
+        _ => common::ollama(&model),
     };
     if let Ok(url) = std::env::var("TATI_BASE_URL") {
         builder = builder.base_url(url);
@@ -49,7 +51,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             ..Default::default()
         })
         .build()?;
-    println!("talking to {} ({})", client.base_url(), client.model());
+    println!("talking to {model}");
 
     let ask = || ChatRequest::new(vec![Message::user("What is 17 * 3? Give the number.")]);
 

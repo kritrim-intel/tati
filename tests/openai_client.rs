@@ -3,6 +3,7 @@
 mod common;
 
 use std::future::poll_fn;
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::json;
@@ -171,7 +172,8 @@ async fn client_default_options_apply_and_a_request_field_wins() {
         StubReply::sse(vec![chunk("m", json!({"content": "ok"}), Some("stop"))]),
     ])
     .await;
-    let client = OpenAiCompatClient::llama_server("test-model")
+    let client = OpenAiCompatClient::builder(tati::model::LLAMA_SERVER_URL, "test-model")
+        .dialect(tati::model::LlamaServerDialect)
         .base_url(stub.base_url())
         .default_options(GenerationOptions {
             temperature: Some(0.7),
@@ -304,7 +306,8 @@ async fn a_caller_can_add_a_provider_dialect_without_changing_tati() {
 async fn presets_choose_their_dialect() {
     let stub =
         StubServer::start(vec![StubReply::json(completion("m", "ok", "stop", (1, 1)))]).await;
-    let client = OpenAiCompatClient::llama_server("m")
+    let client = OpenAiCompatClient::builder(tati::model::LLAMA_SERVER_URL, "m")
+        .dialect(tati::model::LlamaServerDialect)
         .base_url(stub.base_url())
         .build()
         .unwrap();
@@ -722,14 +725,17 @@ fn debug_output_never_contains_the_api_key() {
 
 #[test]
 fn presets_use_the_local_default_urls_and_can_be_overridden() {
-    let ollama = OpenAiCompatClient::ollama("llama3").build().unwrap();
+    let ollama = OpenAiCompatClient::ollama_openai("llama3").build().unwrap();
     assert_eq!(ollama.base_url(), "http://localhost:11434/v1");
     assert_eq!(ollama.model(), "llama3");
 
-    let llama = OpenAiCompatClient::llama_server("qwen").build().unwrap();
+    let llama = OpenAiCompatClient::builder(tati::model::LLAMA_SERVER_URL, "qwen")
+        .dialect(tati::model::LlamaServerDialect)
+        .build()
+        .unwrap();
     assert_eq!(llama.base_url(), "http://localhost:8080/v1");
 
-    let moved = OpenAiCompatClient::ollama("m")
+    let moved = OpenAiCompatClient::ollama_openai("m")
         .base_url("http://gpu-box:11434/v1/")
         .build()
         .unwrap();
@@ -739,7 +745,7 @@ fn presets_use_the_local_default_urls_and_can_be_overridden() {
 #[test]
 fn build_rejects_empty_model_or_url() {
     assert!(matches!(
-        OpenAiCompatClient::ollama("").build().unwrap_err(),
+        OpenAiCompatClient::ollama_openai("").build().unwrap_err(),
         ModelError::InvalidRequest(_)
     ));
     assert!(matches!(
@@ -1200,8 +1206,8 @@ async fn dropping_the_stream_is_safe_and_stops_the_reader() {
 fn live_client(
     model_var: &str,
     url_var: &str,
-    preset: fn(&str) -> tati::model::OpenAiCompatBuilder,
-) -> Option<OpenAiCompatClient> {
+    preset: fn(&str) -> common::LiveBuilder,
+) -> Option<Arc<dyn ChatModel>> {
     let model = std::env::var(model_var).ok().filter(|m| !m.is_empty())?;
     common::assert_only_live_backend(model_var);
     let mut builder = preset(&model);
@@ -1213,7 +1219,7 @@ fn live_client(
     Some(builder.timeout(Duration::from_secs(180)).build().unwrap())
 }
 
-async fn live_checks(client: OpenAiCompatClient) {
+async fn live_checks(client: Arc<dyn ChatModel>) {
     let request = ChatRequest::new(vec![Message::user("Reply with the single word: pong")])
         .with_options(GenerationOptions {
             max_tokens: Some(512),
@@ -1277,7 +1283,7 @@ async fn live_llama_server() {
     let Some(client) = live_client(
         "TATI_LIVE_LLAMA_SERVER_MODEL",
         "TATI_LIVE_LLAMA_SERVER_URL",
-        OpenAiCompatClient::llama_server,
+        common::live_llama_server,
     ) else {
         return;
     };
@@ -1286,9 +1292,12 @@ async fn live_llama_server() {
 
 #[test]
 fn only_a_client_that_sends_reasoning_is_charged_for_it() {
-    let ollama = OpenAiCompatClient::ollama("m").build().unwrap();
-    let llama = OpenAiCompatClient::llama_server("m").build().unwrap();
-    let prompted = OpenAiCompatClient::ollama("m")
+    let ollama = OpenAiCompatClient::ollama_openai("m").build().unwrap();
+    let llama = OpenAiCompatClient::builder(tati::model::LLAMA_SERVER_URL, "m")
+        .dialect(tati::model::LlamaServerDialect)
+        .build()
+        .unwrap();
+    let prompted = OpenAiCompatClient::ollama_openai("m")
         .tool_call_mode(ToolCallMode::PromptJson)
         .build()
         .unwrap();
@@ -1313,7 +1322,7 @@ async fn ollama_refuses_top_k_and_min_p_before_any_request() {
         },
     ] {
         let stub = StubServer::start(vec![]).await;
-        let client = OpenAiCompatClient::ollama("m")
+        let client = OpenAiCompatClient::ollama_openai("m")
             .base_url(stub.base_url())
             .default_options(options)
             .build()
@@ -1508,4 +1517,13 @@ async fn raw_stream_rejects_duplicate_opaque_payloads() {
             .iter()
             .any(|event| matches!(event, Ok(StreamEvent::MessageStop { .. })))
     );
+}
+
+#[test]
+#[allow(deprecated)]
+fn the_old_preset_names_still_build_what_they_did() {
+    let ollama = OpenAiCompatClient::ollama("m").build().unwrap();
+    let llama = OpenAiCompatClient::llama_server("m").build().unwrap();
+    assert_eq!(ollama.base_url(), tati::model::OLLAMA_URL);
+    assert_eq!(llama.base_url(), tati::model::LLAMA_SERVER_URL);
 }

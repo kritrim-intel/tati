@@ -4,6 +4,8 @@
 //! (`TATI_URL` overrides the endpoint); without it a scripted `MockModel` plays the model,
 //! so no server is needed.
 
+mod common;
+
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -11,7 +13,7 @@ use serde_json::{Value, json};
 use tati::{
     agent::{Agent, AgentEvent, Context},
     message::ToolCall,
-    model::{ChatModel, OpenAiCompatClient},
+    model::ChatModel,
     testing::{MockModel, Turn},
     tool::{Tool, ToolContext, ToolError, ToolOutput},
 };
@@ -48,11 +50,11 @@ impl Tool for Add {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let model: Arc<dyn ChatModel> = match std::env::var("TATI_MODEL") {
         Ok(name) if !name.is_empty() => {
-            let mut builder = OpenAiCompatClient::ollama(&name);
+            let mut builder = common::ollama(&name);
             if let Ok(url) = std::env::var("TATI_URL") {
                 builder = builder.base_url(url);
             }
-            Arc::new(builder.build()?)
+            builder.build()?
         }
         _ => Arc::new(MockModel::new([
             Turn::tool_calls(vec![ToolCall::new("c1", "add", json!({"a": 17, "b": 25}))]),

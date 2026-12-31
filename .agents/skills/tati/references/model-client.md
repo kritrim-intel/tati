@@ -1,4 +1,4 @@
-# Model client: OpenAiCompatClient
+# Model clients
 
 Read this when you talk to Ollama, `llama-server` or any OpenAI-compatible server, stream a
 reply, or test code that depends on a `ChatModel`.
@@ -14,30 +14,33 @@ reply, or test code that depends on a `ChatModel`.
 ## Build a client
 
 ```rust
-use tati::model::{ChatModel, ChatRequest, OpenAiCompatClient};
+use tati::model::{ChatModel, LlamaServerClient, OllamaClient, OpenAiCompatClient};
 
-let client = OpenAiCompatClient::ollama("qwen3.5:9b").build()?;      // http://localhost:11434/v1
-let client = OpenAiCompatClient::llama_server("my-model").build()?;  // http://localhost:8080/v1
+let client = OllamaClient::builder("qwen3.5:9b").context_size(8_192).build()?; // Ollama's own API
+let client = LlamaServerClient::builder("my-model").build()?;  // http://localhost:8080/v1
 let client = OpenAiCompatClient::builder("https://host/v1", "m") // https needs feature `tls`
     .api_key_env("MY_API_KEY")        // read at build(); never hardcode keys
     .timeout(std::time::Duration::from_secs(60))
     .build()?;
 ```
 
-Builder methods: `base_url`, `api_key`, `api_key_env`, `stream_usage(bool)` (default true; false omits `stream_options`), `timeout` (default 300 s; also the
-idle gap for streams), `http_client(reqwest::Client)`, `capabilities(ModelCapabilities)`, `default_options(GenerationOptions)` (client-wide sampling and thinking; a request's own set fields win; merged in `wire_request`, so `BeforeModelCall` hooks see them, and wrappers must forward `wire_request`), `dialect(impl Dialect)` (built in: `GenericDialect`, `OllamaDialect`, `LlamaServerDialect`; implement `Dialect::sampling`/`thinking`/`tool_choice`/`reasoning` (the Ollama and llama-server dialects send reasoning back during a tool loop, which stops repeated calls; the generic one does not; a custom `ChatModel` reports it with `sends_reasoning`, and wrappers forward it), reusing `standard_sampling`/`standard_tool_choice`, for another compatible provider; refuse what cannot be sent; a non-compatible provider implements `ChatModel`), `tool_call_mode` (`Native`, or
+Ollama's `/v1` address is `OpenAiCompatClient::ollama_openai(model)`; it cannot be given a
+window and cuts a long prompt without an error.
+
+Every builder has `base_url`, `api_key`, `api_key_env`, `timeout` (default 300 s; also the
+idle gap for streams), `http_client(reqwest::Client)`, `capabilities(ModelCapabilities)`, `default_options(GenerationOptions)` (client-wide sampling and thinking; a request's own set fields win; merged in `wire_request`, so `BeforeModelCall` hooks see them, and wrappers must forward `wire_request`), `tool_call_mode`. Only `OpenAiCompatClient` has `stream_usage(bool)` (default true; false omits `stream_options`) and `dialect(impl Dialect)` (built in: `GenericDialect`, `OllamaDialect`, `LlamaServerDialect`; implement `Dialect::sampling`/`thinking`/`tool_choice`/`reasoning` (the Ollama and llama-server dialects send reasoning back during a tool loop, which stops repeated calls; the generic one does not; a custom `ChatModel` reports it with `sends_reasoning`, and wrappers forward it), reusing `standard_sampling`/`standard_tool_choice`, for another compatible provider; refuse what cannot be sent; a non-compatible provider implements `ChatModel`). `tool_call_mode` is `Native` or
 `PromptJson` for models without native tools; see [prompt-tools.md](prompt-tools.md)). `build()` returns
 `Result<_, ModelError>`. Constants `OLLAMA_URL`, `LLAMA_SERVER_URL`. Accessors `base_url()`,
-`model()`. `OpenAiCompatClient` is `Clone` and implements `ChatModel`, so hold it as
+`model()`. Each client is `Clone` and implements `ChatModel`, so hold it as
 `Arc<dyn ChatModel>`.
 
 ## Ollama's own API
 
-`OpenAiCompatClient::ollama_native(model).context_size(8_192).build()?` uses `/api/chat` at
+`OllamaClient::builder(model).context_size(8_192).build()?` uses `/api/chat` at
 `OLLAMA_NATIVE_URL` (no `/v1`). `context_size` is required; `keep_alive(Duration)` is
 optional. It always sends `truncate: false` and `shift: false`, so a prompt that does not fit
 is `ContextOverflow`, and it sends `top_k` and `min_p`. `model_info` reads `/api/show`.
-Refused: a `/v1` URL, `dialect`, `stream_usage`, a forced tool choice, an image given as a URL.
+Refused: a `/v1` URL, a forced tool choice, an image given as a URL.
 Every other preset refuses `context_size` and `keep_alive`. Live tests:
 `TATI_LIVE_OLLAMA_API=native`; eval: `TATI_BACKEND=ollama-native`.
 

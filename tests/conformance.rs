@@ -12,8 +12,8 @@ use tati::{
     error::ModelError,
     message::Message,
     model::{
-        Candidate, ChatModel, ChatRequest, ModelInfo, OpenAiCompatClient, Retry, Router,
-        TokenCount, ToolChoice,
+        Candidate, ChatModel, ChatRequest, LlamaServerClient, ModelInfo, OllamaClient,
+        OpenAiCompatClient, Retry, Router, TokenCount, ToolChoice,
     },
     testing::{
         MockModel,
@@ -138,6 +138,19 @@ async fn openai_wire_conforms_however_the_stream_is_cut() {
     }
 }
 
+#[tokio::test]
+async fn llama_server_client_conforms_however_the_stream_is_cut() {
+    // One packet, and packets small enough to cut inside every multi-byte character.
+    for size in [usize::MAX, 7, 1] {
+        for scenario in Scenario::ALL {
+            let stub = StubServer::start(vec![whole(scenario), streamed(scenario, size)]).await;
+            conformance::check(&llama_client(&stub), scenario)
+                .await
+                .unwrap_or_else(|e| panic!("packets of {size}: {e}"));
+        }
+    }
+}
+
 /// The message and end of one scenario, spelled as Ollama's own API spells them.
 fn native(scenario: Scenario) -> Value {
     let (mut message, finish, usage) = parts(scenario);
@@ -213,8 +226,15 @@ fn native_too_long() -> StubReply {
     )
 }
 
-fn native_client(stub: &StubServer) -> OpenAiCompatClient {
-    OpenAiCompatClient::ollama_native("m")
+fn llama_client(stub: &StubServer) -> LlamaServerClient {
+    LlamaServerClient::builder("m")
+        .base_url(stub.base_url())
+        .build()
+        .unwrap()
+}
+
+fn native_client(stub: &StubServer) -> OllamaClient {
+    OllamaClient::builder("m")
         .context_size(4_096)
         .base_url(stub.base_url().trim_end_matches("/v1"))
         .build()

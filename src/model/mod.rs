@@ -1,13 +1,16 @@
 //! Model layer: the [`ChatModel`] trait and its request, response and stream types.
 
 mod capabilities;
+mod client;
 mod correction;
 mod dialect;
 mod embedding;
 mod estimate;
+mod llama_server;
 #[cfg(feature = "tracing")]
 mod logged;
 mod middleware;
+mod ollama;
 mod ollama_wire;
 mod openai;
 mod openai_wire;
@@ -23,6 +26,8 @@ mod wire;
 use async_trait::async_trait;
 
 pub use capabilities::ModelCapabilities;
+pub use client::{ConfiguredClient, ToolCallMode};
+pub(crate) use dialect::refuses_thinking_off;
 pub use dialect::{
     Dialect, GenericDialect, LlamaServerDialect, OllamaDialect, standard_sampling,
     standard_tool_choice,
@@ -36,14 +41,13 @@ pub use estimate::{CharTokenEstimator, TokenEstimator};
 pub(crate) use estimate::{
     block_tokens, fixed_tokens, history_tokens, message_tokens, request_tokens,
 };
+pub use llama_server::{LlamaServerBuilder, LlamaServerClient};
 #[cfg(feature = "tracing")]
 pub use logged::Logged;
 pub(crate) use middleware::Wrapped;
 pub use middleware::{ModelContext, ModelMiddleware, Next, map_reply, map_request, reply_stream};
-pub use openai::{
-    LLAMA_SERVER_URL, OLLAMA_NATIVE_URL, OLLAMA_URL, OpenAiCompatBuilder, OpenAiCompatClient,
-    ToolCallMode,
-};
+pub use ollama::{OLLAMA_NATIVE_URL, OllamaBuilder, OllamaClient};
+pub use openai::{LLAMA_SERVER_URL, OLLAMA_URL, OpenAiCompatBuilder, OpenAiCompatClient};
 pub(crate) use retry::Gate;
 pub use retry::{
     Clock, ConcurrencyLimit, JitterMode, JitterSource, RequestObserver, Retry, RetryBuilder,
