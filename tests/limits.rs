@@ -272,6 +272,17 @@ struct Malformed(std::sync::atomic::AtomicUsize);
 
 #[async_trait::async_trait]
 impl ChatModel for Malformed {
+    async fn count_tokens(
+        &self,
+        _request: &tati::model::ChatRequest,
+    ) -> Result<tati::model::TokenCount, tati::error::ModelError> {
+        Ok(tati::model::TokenCount::Estimated(0))
+    }
+
+    async fn model_info(&self) -> Result<tati::model::ModelInfo, tati::error::ModelError> {
+        Ok(tati::model::ModelInfo::default())
+    }
+
     async fn chat(&self, _: ChatRequest) -> Result<ChatResponse, ModelError> {
         Err(ModelError::InvalidRequest("streaming only".into()))
     }
@@ -537,6 +548,17 @@ struct Hangs;
 
 #[async_trait::async_trait]
 impl ChatModel for Hangs {
+    async fn count_tokens(
+        &self,
+        _request: &tati::model::ChatRequest,
+    ) -> Result<tati::model::TokenCount, tati::error::ModelError> {
+        Ok(tati::model::TokenCount::Estimated(0))
+    }
+
+    async fn model_info(&self) -> Result<tati::model::ModelInfo, tati::error::ModelError> {
+        Ok(tati::model::ModelInfo::default())
+    }
+
     async fn chat(&self, _: ChatRequest) -> Result<ChatResponse, ModelError> {
         unreachable!("the loop streams")
     }
@@ -580,6 +602,17 @@ struct Slowly {
 
 #[async_trait::async_trait]
 impl ChatModel for Slowly {
+    async fn count_tokens(
+        &self,
+        _request: &tati::model::ChatRequest,
+    ) -> Result<tati::model::TokenCount, tati::error::ModelError> {
+        Ok(tati::model::TokenCount::Estimated(0))
+    }
+
+    async fn model_info(&self) -> Result<tati::model::ModelInfo, tati::error::ModelError> {
+        Ok(tati::model::ModelInfo::default())
+    }
+
     async fn chat(&self, _: ChatRequest) -> Result<ChatResponse, ModelError> {
         unreachable!("the loop streams")
     }
@@ -685,6 +718,17 @@ struct UsageThenSilence;
 
 #[async_trait::async_trait]
 impl ChatModel for UsageThenSilence {
+    async fn count_tokens(
+        &self,
+        _request: &tati::model::ChatRequest,
+    ) -> Result<tati::model::TokenCount, tati::error::ModelError> {
+        Ok(tati::model::TokenCount::Estimated(0))
+    }
+
+    async fn model_info(&self) -> Result<tati::model::ModelInfo, tati::error::ModelError> {
+        Ok(tati::model::ModelInfo::default())
+    }
+
     async fn chat(&self, _: ChatRequest) -> Result<ChatResponse, ModelError> {
         unreachable!("the loop streams")
     }
@@ -743,11 +787,7 @@ struct AddArgs {
     b: i64,
 }
 
-async fn live_token_limit(
-    model_var: &str,
-    url_var: &str,
-    preset: fn(&str) -> tati::model::OpenAiCompatBuilder,
-) {
+async fn live_token_limit(model_var: &str, url_var: &str, preset: fn(&str) -> common::LiveBuilder) {
     let Some(model) = std::env::var(model_var).ok().filter(|m| !m.is_empty()) else {
         return;
     };
@@ -764,8 +804,7 @@ async fn live_token_limit(
         {
             builder = builder.base_url(url);
         }
-        let client: Arc<dyn ChatModel> =
-            Arc::new(builder.timeout(Duration::from_secs(180)).build().unwrap());
+        let client: Arc<dyn ChatModel> = builder.timeout(Duration::from_secs(180)).build().unwrap();
         let add = FunctionTool::new(
             "add",
             "Add two integers a and b.",
@@ -800,7 +839,7 @@ async fn live_ollama_token_limit_stops_the_run() {
     live_token_limit(
         "TATI_LIVE_OLLAMA_MODEL",
         "TATI_LIVE_OLLAMA_URL",
-        tati::model::OpenAiCompatClient::ollama,
+        common::live_ollama,
     )
     .await;
 }
@@ -810,7 +849,7 @@ async fn live_llama_server_token_limit_stops_the_run() {
     live_token_limit(
         "TATI_LIVE_LLAMA_SERVER_MODEL",
         "TATI_LIVE_LLAMA_SERVER_URL",
-        tati::model::OpenAiCompatClient::llama_server,
+        common::live_llama_server,
     )
     .await;
 }

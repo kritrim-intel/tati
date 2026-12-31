@@ -18,7 +18,7 @@ let agent = config.build_with_model(&env, model, &tools)?; // or use a client yo
 {
   "name": "support",
   "instructions": "Answer order questions with the lookup tool.",
-  "model": { "provider": "ollama", "name": "qwen3.5:4b", "api_key_env": "SUPPORT_KEY" },
+  "model": { "provider": "ollama", "name": "qwen3.5:4b", "context_size": 8192, "api_key_env": "SUPPORT_KEY" },
   "tools": ["lookup_order"],
   "max_iterations": 8,
   "limits": { "total_tokens": 20000 }
@@ -30,6 +30,7 @@ let agent = config.build_with_model(&env, model, &tools)?; // or use a client yo
 | `name` | `"agent"` | Agent name |
 | `instructions` | required | System instructions, must not be empty |
 | `model.provider` | required | `ollama`, `llama_server` or `openai_compatible` (needs `base_url`) |
+| `model.context_size` | required for `ollama` | the window in tokens; refused for the other providers |
 | `model.name` | required | Model name the server expects |
 | `model.base_url` | the provider's address | Endpoint, `http://` or `https://` (`https` needs the `tls` feature) |
 | `model.api_key_env` | none | Name of the variable that holds the key |

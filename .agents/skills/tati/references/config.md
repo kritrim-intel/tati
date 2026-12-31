@@ -11,6 +11,8 @@ let agent = config.build_with_model(&ProcessEnv, model, &tools)?; // your own cl
 let client = config.model_client(&ProcessEnv)?;         // resolved client only, for checks
 ```
 
+- `model.context_size` is required for provider `ollama` (the window in tokens) and refused for
+  the others. `ollama` takes an address without `/v1`.
 - Required: `instructions` (non-empty), `model.provider` (`ollama`, `llama_server`,
   `openai_compatible` with `base_url`), `model.name`.
 - `tools` names program-supplied tools; unknown or duplicate names fail.

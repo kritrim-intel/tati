@@ -11,9 +11,11 @@ use async_trait::async_trait;
 use crate::error::ModelError;
 use crate::message::{Message, ToolCall, Usage};
 use crate::model::{
-    ChannelStream, ChatModel, ChatRequest, ChatResponse, ChatStream, Clock, FinishReason,
-    JitterSource, response_to_events,
+    ChannelStream, CharTokenEstimator, ChatModel, ChatRequest, ChatResponse, ChatStream, Clock,
+    FinishReason, JitterSource, ModelInfo, TokenCount, request_tokens, response_to_events,
 };
+
+pub mod conformance;
 
 /// One scripted model reply: either a response or an error.
 #[derive(Debug, Clone, PartialEq)]
@@ -114,6 +116,8 @@ pub struct MockModel {
     name: String,
     turns: Mutex<VecDeque<Turn>>,
     requests: Mutex<Vec<ChatRequest>>,
+    count: Option<TokenCount>,
+    info: ModelInfo,
 }
 
 impl MockModel {
@@ -123,6 +127,8 @@ impl MockModel {
             name: "mock".into(),
             turns: Mutex::new(turns.into_iter().collect()),
             requests: Mutex::new(Vec::new()),
+            count: None,
+            info: ModelInfo::default(),
         }
     }
 
@@ -134,6 +140,18 @@ impl MockModel {
     /// Set the model name reported in responses (default `mock`).
     pub fn with_name(mut self, name: impl Into<String>) -> Self {
         self.name = name.into();
+        self
+    }
+
+    /// Answer every `count_tokens` with `count` (default: an estimate of the request).
+    pub fn with_token_count(mut self, count: TokenCount) -> Self {
+        self.count = Some(count);
+        self
+    }
+
+    /// Answer every `model_info` with `info` (default: nothing known).
+    pub fn with_model_info(mut self, info: ModelInfo) -> Self {
+        self.info = info;
         self
     }
 
@@ -194,6 +212,20 @@ impl MockModel {
 
 #[async_trait]
 impl ChatModel for MockModel {
+    async fn count_tokens(&self, request: &ChatRequest) -> Result<TokenCount, ModelError> {
+        Ok(self.count.unwrap_or_else(|| {
+            TokenCount::Estimated(request_tokens(
+                &CharTokenEstimator::default(),
+                request,
+                true,
+            ))
+        }))
+    }
+
+    async fn model_info(&self) -> Result<ModelInfo, ModelError> {
+        Ok(self.info)
+    }
+
     async fn chat(&self, request: ChatRequest) -> Result<ChatResponse, ModelError> {
         match self.next_turn(request)? {
             (_, Some(error)) => Err(error),

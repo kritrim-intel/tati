@@ -78,6 +78,17 @@ struct Echo {
 
 #[async_trait]
 impl ChatModel for Echo {
+    async fn count_tokens(
+        &self,
+        _request: &tati::model::ChatRequest,
+    ) -> Result<tati::model::TokenCount, tati::error::ModelError> {
+        Ok(tati::model::TokenCount::Estimated(0))
+    }
+
+    async fn model_info(&self) -> Result<tati::model::ModelInfo, tati::error::ModelError> {
+        Ok(tati::model::ModelInfo::default())
+    }
+
     async fn chat(&self, request: ChatRequest) -> Result<ChatResponse, ModelError> {
         let task = user_texts(&request).pop().unwrap_or_default();
         self.requests.lock().unwrap().push(request);
@@ -413,6 +424,17 @@ struct Stuck {
 
 #[async_trait]
 impl ChatModel for Stuck {
+    async fn count_tokens(
+        &self,
+        _request: &tati::model::ChatRequest,
+    ) -> Result<tati::model::TokenCount, tati::error::ModelError> {
+        Ok(tati::model::TokenCount::Estimated(0))
+    }
+
+    async fn model_info(&self) -> Result<tati::model::ModelInfo, tati::error::ModelError> {
+        Ok(tati::model::ModelInfo::default())
+    }
+
     async fn chat(&self, _request: ChatRequest) -> Result<ChatResponse, ModelError> {
         let _guard = DropGuard(self.dropped.clone());
         self.started.notify_one();

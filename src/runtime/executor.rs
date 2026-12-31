@@ -20,7 +20,7 @@ use tokio::task::{Id, JoinHandle, JoinSet};
 use tokio_util::sync::CancellationToken;
 
 use super::hook::{MAX_CONTRIBUTION_CHARS, ParentRef, next_run_id};
-use super::projection::{Preflight, fixed_tokens, history_tokens, project};
+use super::projection::{Preflight, fixed_tokens, project};
 use super::summary;
 use super::{
     AgentEvent, AgentResponse, BackgroundPolicy, CharTokenEstimator, Context, ContextPolicy,
@@ -31,9 +31,12 @@ use super::{
 use crate::error::ModelError;
 use crate::memory::{MemoryEntry, Recall, render};
 use crate::message::{Message, ToolCall, Usage, call_note, reply_text};
+use crate::model::refuses_thinking_off;
+use crate::model::request_tokens;
 use crate::model::{
     ChatModel, ChatRequest, ChatResponse, FinishReason, Gate as LimitGate, ResponseFormat,
-    RetryControl, RetryEvent, RetryObserver, StreamAccumulator, StreamEvent, Thinking, ToolSpec,
+    RetryControl, RetryEvent, RetryObserver, StreamAccumulator, StreamEvent, Thinking, TokenCount,
+    ToolSpec,
 };
 use crate::output::OutputConstraint;
 use crate::tool::LiveTools;
@@ -314,6 +317,7 @@ fn spawn_run(
             config,
             empty_replies: 0,
             without_thinking: false,
+            unasked: None,
             task_index: 0,
             direct: false,
             parent,
@@ -522,6 +526,13 @@ struct Prepared {
     inserted: usize,
 }
 
+/// What a count said about a fitted request.
+enum Refit {
+    Fits,
+    Smaller(Box<(Prepared, Option<ChatRequest>)>),
+    Cancelled,
+}
+
 enum Call {
     Cancelled,
     Failed(ModelError),
@@ -557,6 +568,9 @@ struct Run {
     empty_replies: usize,
     /// Ask the next reply without thinking, after one that held no answer.
     without_thinking: bool,
+    /// The reply being asked again without thinking, and whether it was cut: what the run
+    /// keeps if the client refuses to switch thinking off.
+    unasked: Option<(Message, bool)>,
     /// Index in the history of the message that started this run.
     task_index: usize,
     /// The run is one call the application asked for, and ends with its result.
@@ -901,6 +915,40 @@ impl Run {
                         .await?;
                     continue;
                 }
+                // The retry without thinking was refused. A cut reply is worth keeping over
+                // any such refusal, since a client may word its own. Only the default
+                // wording is known to be that refusal: after any other, the run has failed.
+                Call::Failed(error)
+                    if self.without_thinking
+                        && matches!(error, ModelError::InvalidRequest(_))
+                        && self
+                            .unasked
+                            .as_ref()
+                            .is_some_and(|(_, cut)| *cut || refuses_thinking_off(&error)) =>
+                {
+                    let Some((kept, cut)) = self.unasked.take() else {
+                        unreachable!("checked by the guard");
+                    };
+                    if cut {
+                        self.ctx.messages.push(kept.clone());
+                        if refuses_thinking_off(&error) {
+                            return Ok(Finish::new(FinishReason::MaxTokens, Some(kept)));
+                        }
+                        self.emit(AgentEvent::Error(error.clone())).await?;
+                        return Ok(Finish {
+                            reason: FinishReason::Error,
+                            message: Some(kept),
+                            error: Some(error),
+                        });
+                    }
+                    let error = ModelError::EmptyReply { reasoned: true };
+                    self.emit(AgentEvent::Error(error.clone())).await?;
+                    return Ok(Finish {
+                        reason: FinishReason::Error,
+                        message: None,
+                        error: Some(error),
+                    });
+                }
                 Call::Failed(error) => {
                     self.emit(AgentEvent::Error(error.clone())).await?;
                     let reason = match error {
@@ -921,6 +969,7 @@ impl Run {
                 Call::Done(response) => *response,
             };
             self.without_thinking = false;
+            self.unasked = None;
             let saved = (live && self.durable.is_some()).then(|| response.clone());
             let mut message = response.message;
             if let Message::Assistant {
@@ -1007,22 +1056,31 @@ impl Run {
                     response.finish_reason,
                     FinishReason::EndTurn | FinishReason::ToolUse
                 );
-                if !cut_short && ended && message.content().trim().is_empty() {
-                    let reasoned = matches!(
-                        &message,
-                        Message::Assistant { reasoning: Some(r), .. } if !r.trim().is_empty()
-                    );
-                    if self.empty_replies < self.config.empty_reply_retries
+                let empty = !cut_short && message.content().trim().is_empty();
+                let reasoned = matches!(
+                    &message,
+                    Message::Assistant { reasoning: Some(r), .. } if !r.trim().is_empty()
+                );
+                // Thinking that used the whole reply limit leaves no answer either.
+                let thought_out = reasoned && response.finish_reason == FinishReason::MaxTokens;
+                if empty && (ended || thought_out) {
+                    let retry = self.empty_replies < self.config.empty_reply_retries
                         && iteration < max
                         && self.link.remaining() > 0
-                    {
+                        // A cut reply is kept when no tokens are left to ask again.
+                        && !(thought_out && self.meter.exhausted());
+                    if retry {
                         // The empty reply stays out of the history: the same request is made
                         // again, without thinking when that is where the answer went.
                         self.empty_replies += 1;
                         self.without_thinking = reasoned;
+                        self.unasked = reasoned.then(|| (message.clone(), thought_out));
                         self.emit(AgentEvent::EmptyReply { iteration }).await?;
                         continue;
                     }
+                }
+                // A cut reply that cannot be asked again stays `MaxTokens`, the more useful fact.
+                if empty && ended {
                     let error = ModelError::EmptyReply { reasoned };
                     self.emit(AgentEvent::Error(error.clone())).await?;
                     return Ok(Finish {
@@ -1777,8 +1835,9 @@ impl Run {
         extra: &str,
         level: u32,
         cap: Option<usize>,
+        with_recall: bool,
     ) -> Result<(Prepared, Option<ChatRequest>), Preflight> {
-        let (prepared, wire) = self.prepare_with(finalizing, extra, level, cap, true)?;
+        let (prepared, wire) = self.prepare_with(finalizing, extra, level, cap, with_recall)?;
         // The adapter's view of the final request is what the model receives. When recall
         // pushed it over the budget (dropping or refitting changed what the adapter adds),
         // send the request without recall instead.
@@ -1790,12 +1849,72 @@ impl Run {
                 self.config.model.sends_reasoning(),
             ) > prepared.limit
         {
-            let prepared = self.prepare_with(finalizing, extra, level, cap, false)?;
-            self.recall_inserted(0);
-            return Ok(prepared);
+            return self.prepare_with(finalizing, extra, level, cap, false);
         }
-        self.recall_inserted(prepared.inserted);
         Ok((prepared, wire))
+    }
+
+    /// Input tokens the server reported for the agent's own last reply in the history.
+    /// Summaries and tools spend tokens too, but say nothing about this request.
+    fn last_input(&self) -> usize {
+        let reported = self.ctx.messages.iter().rev().find_map(|m| match m {
+            Message::Assistant { usage, .. } => *usage,
+            _ => None,
+        });
+        reported.map_or(0, |u| usize::try_from(u.input_tokens).unwrap_or(usize::MAX))
+    }
+
+    /// Near the budget, ask the model what the request really costs. A smaller request comes
+    /// back when an exact count says this one does not fit: first without recall, which has
+    /// the lowest priority, then with a lower budget. A count never fails a run: on an error,
+    /// or an estimate, the request stays, and overflow recovery is behind it.
+    async fn refit(
+        &self,
+        fitted: &Prepared,
+        finalizing: bool,
+        extra: &str,
+        level: u32,
+        cap: Option<usize>,
+        again: bool,
+    ) -> Result<Refit, Stop> {
+        let Some(policy) = &self.config.context_policy else {
+            return Ok(Refit::Fits);
+        };
+        let budget = policy.budget();
+        // The server's last figure catches an estimate that runs low.
+        let near = budget.available() / 5 * 4;
+        // A request that was just made smaller is counted again, however small it looks.
+        if !again && fitted.tokens.max(self.last_input()) <= near {
+            return Ok(Refit::Fits);
+        }
+        let count = tokio::select! {
+            biased;
+            () = self.cancel.cancelled() => return Ok(Refit::Cancelled),
+            () = self.tx.closed() => return Err(Stop::Closed),
+            count = self.config.model.count_tokens(&fitted.request) => count,
+        };
+        let room = budget
+            .context_window()
+            .saturating_sub(budget.generation_reserve());
+        let Ok(TokenCount::Exact(exact)) = count else {
+            return Ok(Refit::Fits);
+        };
+        if exact <= room {
+            return Ok(Refit::Fits);
+        }
+        let next = if fitted.recalled {
+            self.prepare(finalizing, extra, level, cap, false)
+        } else {
+            // Shrink by as much as the estimate was off. Recall stays out: it must not come
+            // back into a request that was already too large with it.
+            let smaller = fitted.tokens.saturating_mul(room) / exact;
+            let smaller = cap.map_or(smaller, |cap| cap.min(smaller));
+            self.prepare(finalizing, extra, level, Some(smaller), false)
+        };
+        Ok(match next {
+            Ok(next) if next.0.tokens < fitted.tokens => Refit::Smaller(Box::new(next)),
+            _ => Refit::Fits,
+        })
     }
 
     /// Close the recall span with the number of entries the request carries. Later requests
@@ -1865,7 +1984,7 @@ impl Run {
         let mut attempt = 0;
         loop {
             attempt += 1;
-            let (prepared, wire) = match self.prepare(finalizing, extra, level, cap) {
+            let mut fitted = match self.prepare(finalizing, extra, level, cap, true) {
                 Ok(prepared) => prepared,
                 Err(Preflight {
                     required,
@@ -1881,34 +2000,60 @@ impl Run {
                     )));
                 }
             };
-            if let Some(error) = overflow.take_if(|_| prepared.tokens >= sent) {
+            if let Some(error) = overflow.take_if(|_| fitted.0.tokens >= sent) {
                 return Ok(Call::Failed(error));
             }
-            if self.config.context_policy.is_some() {
-                self.emit(AgentEvent::RequestSized {
-                    iteration: self.iterations,
-                    estimated_tokens: prepared.tokens,
-                    available: prepared.limit,
+            // Hooks see a request before anything of it leaves, also for counting, so one
+            // that a count made smaller is sized and shown to them again.
+            let mut refits = 0;
+            let mut cancelled = false;
+            let prepared = loop {
+                let (prepared, wire) = fitted;
+                if self.config.context_policy.is_some() {
+                    self.emit(AgentEvent::RequestSized {
+                        iteration: self.iterations,
+                        estimated_tokens: prepared.tokens,
+                        available: prepared.limit,
+                    })
+                    .await?;
+                }
+                if let Some((dropped_messages, shortened_results)) = prepared.trimmed {
+                    self.emit(AgentEvent::ContextTrimmed {
+                        iteration: self.iterations,
+                        dropped_messages,
+                        shortened_results,
+                    })
+                    .await?;
+                }
+                self.fire(attempt, None, || HookKind::BeforeModelCall {
+                    request: wire.unwrap_or_else(|| prepared.request.clone()),
                 })
                 .await?;
-            }
-            if let Some((dropped_messages, shortened_results)) = prepared.trimmed {
-                self.emit(AgentEvent::ContextTrimmed {
-                    iteration: self.iterations,
-                    dropped_messages,
-                    shortened_results,
-                })
-                .await?;
-            }
-            self.fire(attempt, None, || HookKind::BeforeModelCall {
-                request: wire.unwrap_or_else(|| prepared.request.clone()),
-            })
-            .await?;
+                if refits == 2 {
+                    break prepared;
+                }
+                match self
+                    .refit(&prepared, finalizing, extra, level, cap, refits > 0)
+                    .await?
+                {
+                    Refit::Smaller(next) => fitted = *next,
+                    Refit::Fits => break prepared,
+                    Refit::Cancelled => {
+                        cancelled = true;
+                        break prepared;
+                    }
+                }
+                refits += 1;
+            };
+            self.recall_inserted(prepared.inserted);
             let mut forwarded = false;
             // Usage of a reply that failed: the server still spent it.
             let mut wasted = Usage::default();
             // Checked again here: a sibling run may have spent while the hooks ran.
-            let call = if self.meter.exhausted() {
+            let call = if cancelled {
+                // Cancelled while counting: nothing was sent to the model.
+                Call::Cancelled
+            } else if self.meter.exhausted() {
                 Call::Limit { sent: attempt > 1 }
             } else {
                 self.summary.model_calls += 1;
@@ -2066,7 +2211,10 @@ impl Run {
         let mut stream = match opened {
             Ok(stream) => stream,
             Err(error) => {
-                self.meter.mark_incomplete();
+                // A client that refuses the setting has sent nothing.
+                if !refuses_thinking_off(&error) {
+                    self.meter.mark_incomplete();
+                }
                 return Ok(Call::Failed(error));
             }
         };
@@ -3026,22 +3174,6 @@ fn join_block(instructions: String, block: Option<String>) -> String {
         Some(block) if instructions.is_empty() => block,
         Some(block) => format!("{instructions}\n\n{block}"),
     }
-}
-
-/// Estimated tokens of a whole request: messages, tool schemas and response format.
-pub(crate) fn request_tokens(
-    estimator: &dyn super::TokenEstimator,
-    request: &ChatRequest,
-    reasoning: bool,
-) -> usize {
-    let all = 0..request.messages.len();
-    history_tokens(estimator, &request.messages, all, reasoning)
-        + fixed_tokens(
-            estimator,
-            "",
-            &request.tools,
-            request.response_format.as_ref(),
-        )
 }
 
 /// A rejected reply as history keeps it: its text plus a note per call, and no tool calls,

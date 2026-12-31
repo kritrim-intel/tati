@@ -882,6 +882,17 @@ struct FlakyOnce {
 
 #[async_trait]
 impl ChatModel for FlakyOnce {
+    async fn count_tokens(
+        &self,
+        _request: &tati::model::ChatRequest,
+    ) -> Result<tati::model::TokenCount, tati::error::ModelError> {
+        Ok(tati::model::TokenCount::Estimated(0))
+    }
+
+    async fn model_info(&self) -> Result<tati::model::ModelInfo, tati::error::ModelError> {
+        Ok(tati::model::ModelInfo::default())
+    }
+
     async fn chat(&self, request: ChatRequest) -> Result<ChatResponse, ModelError> {
         let key = request.messages.last().unwrap().content().to_owned();
         let first = {
@@ -997,6 +1008,17 @@ struct Meddler {
 
 #[async_trait]
 impl ChatModel for Meddler {
+    async fn count_tokens(
+        &self,
+        _request: &tati::model::ChatRequest,
+    ) -> Result<tati::model::TokenCount, tati::error::ModelError> {
+        Ok(tati::model::TokenCount::Estimated(0))
+    }
+
+    async fn model_info(&self) -> Result<tati::model::ModelInfo, tati::error::ModelError> {
+        Ok(tati::model::ModelInfo::default())
+    }
+
     async fn chat(&self, request: ChatRequest) -> Result<ChatResponse, ModelError> {
         self.inner.chat(request).await
     }
@@ -1013,6 +1035,17 @@ struct Spawner(Arc<dyn ChatModel>);
 
 #[async_trait]
 impl ChatModel for Spawner {
+    async fn count_tokens(
+        &self,
+        _request: &tati::model::ChatRequest,
+    ) -> Result<tati::model::TokenCount, tati::error::ModelError> {
+        Ok(tati::model::TokenCount::Estimated(0))
+    }
+
+    async fn model_info(&self) -> Result<tati::model::ModelInfo, tati::error::ModelError> {
+        Ok(tati::model::ModelInfo::default())
+    }
+
     async fn chat(&self, request: ChatRequest) -> Result<ChatResponse, ModelError> {
         self.0.chat(request).await
     }
@@ -1301,7 +1334,8 @@ async fn the_request_event_carries_the_clients_default_options_even_through_retr
 
     for wrap in [false, true] {
         let stub = StubServer::start(vec![answer()]).await;
-        let client = OpenAiCompatClient::llama_server("m")
+        let client = OpenAiCompatClient::builder(tati::model::LLAMA_SERVER_URL, "m")
+            .dialect(tati::model::LlamaServerDialect)
             .base_url(stub.base_url())
             .default_options(GenerationOptions {
                 temperature: Some(0.7),

@@ -43,7 +43,7 @@ them as typed fields: `temperature`, `top_p`, `top_k`, `min_p`, `presence_penalt
 `frequency_penalty`, `seed` and `thinking`. Unset fields are not sent.
 
 ```rust
-let client = OpenAiCompatClient::llama_server("qwen3.5-4b")
+let client = LlamaServerClient::builder("qwen3.5-4b")
     .default_options(GenerationOptions {
         temperature: Some(0.7),
         top_p: Some(0.8),
@@ -62,8 +62,8 @@ overrides the client's. `thinking` is a `Thinking`: `Off` or `On`. Providers spe
 
 | Dialect | `Off` / `On` |
 |---|---|
-| `OllamaDialect` (`OpenAiCompatClient::ollama`) | `reasoning_effort` `none` / `medium` |
-| `LlamaServerDialect` (`llama_server`) | `chat_template_kwargs.enable_thinking` |
+| `OllamaDialect` (`OpenAiCompatClient::ollama_openai`) | `reasoning_effort` `none` / `medium` |
+| `LlamaServerDialect` (`LlamaServerClient`) | `chat_template_kwargs.enable_thinking`; for `Off` also `reasoning_effort` `none` |
 | `GenericDialect` (`builder`) | refused |
 
 There are no `low`/`medium`/`high` levels and no token budget: on Qwen3.5 4B (same prompt,

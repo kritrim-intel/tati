@@ -12,9 +12,9 @@ and workflows into intelligent systems. Goals: lightweight, local-first, modular
 developer-friendly.
 
 Primary inference targets are Ollama and llama.cpp (`llama-server`), serving small models:
-Qwen3.5 4B and 9B, with a configurable context window (32k by default). Both expose
-OpenAI-compatible HTTP endpoints, so Tati has one shared OpenAI-compatible client, not
-one implementation per provider.
+Qwen3.5 4B and 9B, with a configurable context window (32k by default). Each backend has its
+own public client (`OllamaClient` for Ollama's own API, `LlamaServerClient`, and
+`OpenAiCompatClient` for other compatible servers) over shared transport and wire code.
 
 Dependencies are a small set of established crates: `tokio`, `reqwest`, `serde`,
 `serde_json`, `thiserror`. Anything beyond these is listed under "Open decisions".
@@ -199,6 +199,8 @@ Differences from agentbyte:
 #[async_trait]
 pub trait ChatModel: Send + Sync {
     async fn chat(&self, request: ChatRequest) -> Result<ChatResponse, ModelError>;
+    async fn count_tokens(&self, request: &ChatRequest) -> Result<TokenCount, ModelError>;
+    async fn model_info(&self) -> Result<ModelInfo, ModelError>;
     async fn chat_stream(&self, request: ChatRequest) -> Result<ChatStream, ModelError>;
     // default replays chat() as events
 }
@@ -219,6 +221,20 @@ pub struct ChatResponse {
 
 // ChatStream = Pin<Box<dyn Stream<Item = Result<StreamEvent, ModelError>> + Send>>
 ```
+
+`count_tokens` and `model_info` are required: a defaulted method would let a wrapper hide an
+exact count behind an estimate. `TokenCount` is `Exact` or `Estimated`; unknown `ModelInfo`
+facts are `None`. `Retry` and `Logged` forward both. Model middleware forwards `model_info`, but its count is
+always a local estimate, so that the model is never sent a request no middleware has seen. `Router` gives the largest count among the
+candidates that may serve the request, `Exact` only if all are, the smallest window (unknown if
+any is) and a feature only if every candidate has it. The token estimator and request counting
+live in `model/` and are re-exported from `runtime/`. `llama-server`
+counts exactly through `POST /v1/chat/completions/input_tokens` and gives its facts at
+`GET /props`; other compatible servers estimate, with a ratio learned from reported input
+tokens. The loop counts after the before-call hooks, only near the budget (four fifths, by estimate or the last reported
+input tokens), refits at most twice on an exact count over the window less the reserve, and
+ignores a failed count. `testing::conformance` holds any
+`ChatModel` to the same replies through `chat` and `chat_stream`.
 
 `ChatRequest` replaces agentbyte's `**kwargs` plus `config` dict with typed fields.
 Unknown provider-specific options go in a `extra: serde_json::Map` passed through.
@@ -244,26 +260,22 @@ out of the window.
 forced choice unless it says the server enforces it: Ollama ignores the field and `llama-server`
 does not reliably apply it to Qwen3.5, and a silently ignored constraint looks obeyed. See [the provider plan](roadmap/providers-plan.md).
 
-**One OpenAI-compatible client.**
+**One client per server.** `OllamaClient` (Ollama's `/api/chat`, `model/ollama_wire.rs`),
+`LlamaServerClient` and `OpenAiCompatClient` (`/chat/completions`, `model/openai_wire.rs`).
 
 ```rust
-pub struct OpenAiCompatClient { /* base_url, api_key: Option<String>, model, reqwest::Client, timeout */ }
-
-impl OpenAiCompatClient {
-    pub fn builder(base_url: &str, model: &str) -> OpenAiCompatBuilder;
-    pub fn ollama(model: &str) -> OpenAiCompatBuilder;        // http://localhost:11434/v1
-    pub fn llama_server(model: &str) -> OpenAiCompatBuilder;  // http://localhost:8080/v1
-}
+OllamaClient::builder(model).context_size(8_192)     // http://localhost:11434
+LlamaServerClient::builder(model)                    // http://localhost:8080/v1
+OpenAiCompatClient::builder(base_url, model)         // plus `dialect`, `stream_usage`
+OpenAiCompatClient::ollama_openai(model)             // http://localhost:11434/v1
 ```
 
-Presets only set the default `base_url` and any provider quirks; there is no
-provider-specific client type. The builder accepts a caller-supplied `reqwest::Client`
-(agentbyte's dependency injection, translated). It posts to `/chat/completions` and
-converts `Message` to and from the wire format in one place (`model/openai_wire.rs`).
-Implemented: `OpenAiCompatClient` with `ollama`/`llama_server` presets, API key (explicit or
-from an environment variable), one timeout (whole call, and idle gap for streams), SSE
-streaming with fragment merging by index, and `ToolCallMode` (`Native`, and `PromptJson` for
-models without native tool calling, Milestone 2). See `docs/guide/2-models/02-model-client.md`.
+All three are thin public types over one private core (`model/client.rs`): HTTP, API key, one
+timeout (whole call, and idle gap for streams), error mapping, capability check, default
+options, prompted tools and timing. A private `Wire` holds what differs between formats, and a
+public `Dialect` the small differences between OpenAI-compatible servers. A builder offers only
+what its server can obey. `AgentConfig` builds a `ConfiguredClient`, whichever of the three its
+`provider` names. Guide: `docs/guide/2-models/02-model-client.md`.
 
 **Prompt tool protocol** (`model/prompt_tools.rs`, implemented, Milestone 2): with
 `ToolCallMode::PromptJson` the client sends no `tools` field. `project` appends a small
@@ -338,7 +350,7 @@ and with no retry or iteration left the run ends `Error` with `ModelError::Inval
 `docs/guide/2-models/04-constrained-output.md`.
 
 **Errors** are a `thiserror` enum from the start, covering the cases agentbyte only
-documents: `RateLimit { retry_after, message }`, `ContextOverflow`, `Auth`, `InvalidRequest`,
+documents: `RateLimit { retry_after, message }`, `ContextOverflow`, `OutOfMemory`, `Auth`, `InvalidRequest`,
 `Api { status, body, retry_after }`, `Transport`, `Decode`, `InvalidToolCall { message, reply }`, `InvalidOutput { message, reply }`. `ModelError::classify` (pure) and
 `ModelError::from_http` (reads the `{"error": {..}}` envelope) do the classification;
 `tati::Error::Model` wraps `ModelError`. Implemented.
@@ -549,7 +561,11 @@ let response = agent.run("task", &mut ctx).await?;
   immutable `ToolSet` snapshot; a run takes one per model call and uses it for that reply's batch.
 - **Empty replies.** A final reply without text or tool call is never reported as success: one
   retry with thinking off, then `ModelError::EmptyReply`. The reasoning text is not promoted to
-  the answer, since it is the model's working, not what it chose to say.
+  the answer, since it is the model's working, not what it chose to say. A turn where thinking
+  used the whole reply limit gets the same retry; if that cannot run or is cut again, the run
+  stays `MaxTokens`.
+- **Out of memory.** `ModelError::OutOfMemory` is read from the server's error text and is never
+  retried or routed to the next candidate by default.
 - **Approval and interrupts.** Tools (`Approval::Always`, `ToolContext::interrupt`) and
   before-call hooks (`HookOutcome::Interrupt`) pause a run, as Strands interrupts do. The paused
   batch is a versioned record in `Context::pause`, outside the history, holding finished sibling

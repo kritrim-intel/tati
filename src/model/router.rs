@@ -10,6 +10,7 @@
 //! output) is declared so and is skipped, not tried. A call falls back only on an error the
 //! strategy accepts, and a stream only before its first event reached the caller.
 
+use super::types::{ModelInfo, TokenCount};
 use std::collections::HashSet;
 use std::fmt;
 use std::future::poll_fn;
@@ -325,8 +326,57 @@ fn weight(request: &ChatRequest) -> usize {
     text + tools + calls + format
 }
 
+/// Whether two models both have a feature: `false` if either lacks it.
+fn both(a: Option<bool>, b: Option<bool>) -> Option<bool> {
+    match (a, b) {
+        (Some(false), _) | (_, Some(false)) => Some(false),
+        (Some(true), Some(true)) => Some(true),
+        _ => None,
+    }
+}
+
 #[async_trait]
 impl ChatModel for Router {
+    /// The largest count among the candidates that may serve the request, exact only when
+    /// every one of them counted it.
+    async fn count_tokens(&self, request: &ChatRequest) -> Result<TokenCount, ModelError> {
+        let mut largest = None;
+        let mut exact = true;
+        for candidate in self.plan(request) {
+            let count = candidate.model.count_tokens(request).await?;
+            exact &= matches!(count, TokenCount::Exact(_));
+            largest = largest.max(Some(count.tokens()));
+        }
+        let tokens = largest.ok_or_else(Self::nobody)?;
+        Ok(if exact {
+            TokenCount::Exact(tokens)
+        } else {
+            TokenCount::Estimated(tokens)
+        })
+    }
+
+    /// What holds whichever candidate answers: the smallest window, unknown if any is
+    /// unknown, and a feature only if every candidate has it.
+    async fn model_info(&self) -> Result<ModelInfo, ModelError> {
+        let mut all: Option<ModelInfo> = None;
+        for candidate in &self.candidates {
+            let info = candidate.model.model_info().await?;
+            all = Some(match all {
+                None => info,
+                Some(a) => ModelInfo {
+                    context_window: a
+                        .context_window
+                        .zip(info.context_window)
+                        .map(|(a, b)| a.min(b)),
+                    vision: both(a.vision, info.vision),
+                    thinking: both(a.thinking, info.thinking),
+                    tools: both(a.tools, info.tools),
+                },
+            });
+        }
+        all.ok_or_else(Self::nobody)
+    }
+
     /// The request as the candidate that adds the most to it puts it on the wire, so the
     /// context budget holds whichever candidate answers.
     fn wire_request(&self, request: &ChatRequest) -> Result<ChatRequest, ModelError> {

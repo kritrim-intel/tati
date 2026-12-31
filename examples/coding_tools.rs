@@ -5,12 +5,14 @@
 //! `MockModel`; set `TATI_MODEL` (and optionally `TATI_URL`) to use an Ollama model, which will
 //! then run commands **on your machine with no isolation**.
 
+mod common;
+
 use std::sync::Arc;
 
 use serde_json::json;
 use tati::agent::{Agent, Context};
 use tati::message::{Message, ToolCall};
-use tati::model::{ChatModel, OpenAiCompatClient};
+use tati::model::ChatModel;
 #[cfg(unix)]
 use tati::sandbox::{LocalSandbox, Sandbox};
 use tati::testing::{MockModel, Turn};
@@ -46,11 +48,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     let model: Arc<dyn ChatModel> = match std::env::var("TATI_MODEL") {
         Ok(name) if !name.is_empty() => {
-            let mut builder = OpenAiCompatClient::ollama(&name);
+            let mut builder = common::ollama(&name);
             if let Ok(url) = std::env::var("TATI_URL") {
                 builder = builder.base_url(url);
             }
-            Arc::new(builder.build()?)
+            builder.build()?
         }
         _ => Arc::new(scripted()),
     };

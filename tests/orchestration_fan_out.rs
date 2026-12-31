@@ -1007,6 +1007,17 @@ async fn synthesis_checks_the_highest_token_cost_across_all_router_candidates() 
     struct Projection(&'static str, Arc<AtomicUsize>);
     #[async_trait::async_trait]
     impl ChatModel for Projection {
+        async fn count_tokens(
+            &self,
+            _request: &tati::model::ChatRequest,
+        ) -> Result<tati::model::TokenCount, tati::error::ModelError> {
+            Ok(tati::model::TokenCount::Estimated(0))
+        }
+
+        async fn model_info(&self) -> Result<tati::model::ModelInfo, tati::error::ModelError> {
+            Ok(tati::model::ModelInfo::default())
+        }
+
         fn wire_request(&self, request: &ChatRequest) -> Result<ChatRequest, ModelError> {
             let mut projected = request.clone();
             projected.messages.push(Message::system(self.0));
@@ -1163,6 +1174,17 @@ async fn a_failed_fallback_projection_does_not_block_a_usable_synthesizer() {
     struct RejectsProjection;
     #[async_trait::async_trait]
     impl ChatModel for RejectsProjection {
+        async fn count_tokens(
+            &self,
+            _request: &tati::model::ChatRequest,
+        ) -> Result<tati::model::TokenCount, tati::error::ModelError> {
+            Ok(tati::model::TokenCount::Estimated(0))
+        }
+
+        async fn model_info(&self) -> Result<tati::model::ModelInfo, tati::error::ModelError> {
+            Ok(tati::model::ModelInfo::default())
+        }
+
         fn wire_request(&self, _: &ChatRequest) -> Result<ChatRequest, ModelError> {
             Err(ModelError::InvalidRequest("unsupported options".into()))
         }

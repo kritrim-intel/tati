@@ -1,31 +1,34 @@
-# The OpenAI-compatible client
+# Model clients
 
-Ollama and llama.cpp's `llama-server` both speak the OpenAI chat completions API, so tati
-has exactly one client for them: `OpenAiCompatClient`. This guide explains how it is built,
-how it turns tati's types into HTTP and back, and how streaming works. Run the companion
-program with `TATI_MODEL=<model> cargo run --example openai_client`
+tati has one client per server: `OllamaClient` for Ollama's own API, `LlamaServerClient` for
+llama.cpp's `llama-server`, and `OpenAiCompatClient` for any other server that speaks the
+OpenAI chat completions API. All three implement `ChatModel`, so agents do not care which one
+they hold, and they share the HTTP, timeout, cancel and error code. This guide explains how
+they turn tati's types into HTTP and back, and how streaming works. Run the companion program
+with `TATI_MODEL=<model> cargo run --example openai_client`
 ([`examples/openai_client.rs`](../../../examples/openai_client.rs)).
 
 ## Building a client
 
 ```rust
-use tati::model::{ChatModel, ChatRequest, OpenAiCompatClient};
+use tati::model::{ChatModel, ChatRequest, OllamaClient};
 use tati::message::Message;
 
-let client = OpenAiCompatClient::ollama("qwen3.5:9b").build()?;
+let client = OllamaClient::builder("qwen3.5:9b").context_size(8_192).build()?;
 let reply = client.chat(ChatRequest::new(vec![Message::user("hi")])).await?;
 ```
 
-| Constructor | Default base URL |
-| --- | --- |
-| `OpenAiCompatClient::ollama(model)` | `http://localhost:11434/v1` (`OLLAMA_URL`) |
-| `OpenAiCompatClient::llama_server(model)` | `http://localhost:8080/v1` (`LLAMA_SERVER_URL`) |
-| `OpenAiCompatClient::builder(base_url, model)` | whatever you pass |
+| Constructor | Default base URL | Only this one has |
+| --- | --- | --- |
+| `OllamaClient::builder(model)` | `http://localhost:11434` (`OLLAMA_NATIVE_URL`) | `context_size` (required), `keep_alive` |
+| `LlamaServerClient::builder(model)` | `http://localhost:8080/v1` (`LLAMA_SERVER_URL`) | exact token counts and facts |
+| `OpenAiCompatClient::builder(base_url, model)` | whatever you pass | `dialect`, `stream_usage` |
+| `OpenAiCompatClient::ollama_openai(model)` | `http://localhost:11434/v1` (`OLLAMA_URL`) | the builder above with `OllamaDialect` |
 
-All three return an `OpenAiCompatBuilder`. A preset only picks the default URL; there is no
-provider-specific type. The builder methods are `base_url`, `api_key`, `api_key_env`,
-`timeout`, `http_client`, `tool_call_mode`, `default_options` and `dialect`, then `build()`, which returns
-`Result<_, ModelError>` and rejects an empty model or URL up front.
+Every builder has `base_url`, `api_key`, `api_key_env`, `timeout`, `http_client`,
+`tool_call_mode`, `capabilities`, `default_options` and `build()`, which returns
+`Result<_, ModelError>` and rejects an empty model or URL up front. A setting that a server
+cannot obey is not on its builder, so it does not compile.
 
 - **HTTPS.** An `https://` endpoint needs the `tls` feature (`cargo add tati --features tls`);
   without it the call fails with `ModelError::Transport`. Local servers use plain http.
@@ -48,12 +51,78 @@ provider-specific type. The builder methods are `base_url`, `api_key`, `api_key_
   captures what was really sent. See [../6-quality/02-small-model-readiness.md](../6-quality/02-small-model-readiness.md).
 - **Example.** `examples/client_config.rs` configures a client once and uses it directly, with
   no agent: defaults, a per-request override, the merged request, and streaming.
-- **`dialect`.** How generation options are spelled and which settings are refused. The presets set
-  `OllamaDialect` and `LlamaServerDialect`; `builder` uses `GenericDialect`.
+- **`dialect`** (`OpenAiCompatClient` only). How generation options are spelled and which settings
+  are refused. `ollama_openai` sets `OllamaDialect`; `builder` uses `GenericDialect`, which
+  refuses `thinking`.
   `OllamaDialect` also refuses `top_k` and `min_p`, which its endpoint ignores. For another
   OpenAI-compatible provider implement the `Dialect` trait (`sampling`, `thinking`,
   `tool_choice`, `reasoning`) and pass it in. A provider with a different wire format implements `ChatModel` instead. See the
   provider plan in the repository (`docs/roadmap/providers-plan.md`).
+
+## Ollama's own API
+
+`OllamaClient` talks to Ollama's `/api/chat` instead of its OpenAI-compatible address. The
+errors and the `ChatModel` interface are those of the other clients; only the wire format
+differs (`model/ollama_wire.rs`).
+
+```rust
+let client = OllamaClient::builder("qwen3.5:4b")
+    .context_size(8_192)                       // required: `num_ctx`
+    .keep_alive(Duration::from_secs(600))      // optional
+    .build()?;
+```
+
+Use it when the window matters:
+
+- **The window is set by the client.** The compatible address has no field for it. Changing
+  the size makes Ollama load the model again, so it belongs to the client, not the request.
+- **Nothing is cut in silence.** Every request carries `truncate: false` and `shift: false`, so
+  a prompt that does not fit is `ModelError::ContextOverflow` and the agent loop can trim and
+  retry.
+- **`top_k` and `min_p` work.** The compatible address ignores them.
+- **`model_info`** reads `/api/show`: vision, thinking and tools, and as the window the size
+  you set, or the model's own limit if that is smaller.
+- **Counts** are estimates, corrected by what the server reports; Ollama has no count endpoint.
+
+Differences to know: the base URL has no `/v1` (`OLLAMA_NATIVE_URL`); images must be base64,
+not a URL; a forced tool choice is refused; there is no `dialect` or `stream_usage`. Replies recorded from a real server, with its version, are in
+`tests/fixtures/ollama/`. Live tests use this client with `TATI_LIVE_OLLAMA_API=native`, the
+eval runner with `TATI_BACKEND=ollama-native`.
+
+## What works where
+
+Measured with `cargo run --example client_scenarios` on Qwen3.5 4B, Ollama 0.40.26 and
+`llama-server` build b12993, window 4096 where the client or server could set it.
+
+| Scenario | `OllamaClient` | `LlamaServerClient` | `ollama_openai` | `OpenAiCompatClient`, no dialect |
+| --- | --- | --- | --- | --- |
+| Model facts | yes | yes, but not thinking | none | none |
+| Thinking off and on | yes | yes | yes | refused |
+| Reply cut while thinking, in an agent | answers on retry | answers on retry | answers on retry | keeps the cut, empty reply |
+| Tool call through an agent | yes | yes | yes | ran out of reply room thinking |
+| JSON schema reply | yes | yes | yes | ran out of reply room thinking |
+| Streaming | yes | yes | yes | yes |
+| Token count before sending | estimate | exact | estimate | estimate |
+| 8,127-token prompt, window 4096 | `ContextOverflow` | `ContextOverflow` | answered: the server's own window, 32768, applied | answered nothing: thinking used the 40-token limit |
+| `top_k` | sent | sent | refused | sent |
+| Forced tool call | refused | refused | refused | refused |
+
+The last column is what an unknown server with a thinking model looks like: pass a
+[`Dialect`](#building-a-client) that can switch thinking off, or give replies much more room.
+Not measured: images, other models, concurrent calls.
+
+## Moving from 0.4
+
+| In 0.4 | In 0.5 |
+| --- | --- |
+| `OpenAiCompatClient::ollama(m)` | `OllamaClient::builder(m).context_size(n)`, or `OpenAiCompatClient::ollama_openai(m)` to stay on `/v1` |
+| `OpenAiCompatClient::llama_server(m)` | `LlamaServerClient::builder(m)` |
+| `provider: "ollama"` in `AgentConfig` | add `context_size`; drop `/v1` from `base_url` and `TATI_BASE_URL` |
+| `AgentConfig::model_client` returns `OpenAiCompatClient` | it returns `ConfiguredClient`, with the same `base_url()` and `model()` |
+| your own `impl ChatModel` | add `count_tokens` and `model_info`; `TokenCount::Estimated` and `ModelInfo::default()` will do |
+
+The two old presets still build what they built, are marked deprecated, and go in 0.6.0. An
+empty reply with `empty_reply_retries(0)` is `ModelError::EmptyReply`.
 
 ## Tool choice
 
@@ -130,7 +199,8 @@ that matches your server. `ToolCallMode::PromptJson` sends none either.
 
 Nothing from `reqwest` escapes. A non-2xx status goes through
 `ModelError::from_http(status, body, retry_after)` (the `Retry-After` header in seconds is
-kept on `RateLimit`), which sorts the response into `RateLimit`, `ContextOverflow`, `Auth`,
+kept on `RateLimit`), which sorts the response into `RateLimit`, `ContextOverflow`,
+`OutOfMemory` (read from the error text, also in an error inside a stream), `Auth`,
 `InvalidRequest` or `Api`. Connection failures, timeouts and stalled streams are
 `Transport`; unparseable bodies, bad tool arguments and streams that end without a finish
 reason are `Decode`. For `chat_stream`, failures before the first event come back as the

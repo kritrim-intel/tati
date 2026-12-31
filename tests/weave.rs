@@ -15,6 +15,17 @@ struct EchoModel;
 
 #[async_trait]
 impl ChatModel for EchoModel {
+    async fn count_tokens(
+        &self,
+        _request: &tati::model::ChatRequest,
+    ) -> Result<tati::model::TokenCount, tati::error::ModelError> {
+        Ok(tati::model::TokenCount::Estimated(0))
+    }
+
+    async fn model_info(&self) -> Result<tati::model::ModelInfo, tati::error::ModelError> {
+        Ok(tati::model::ModelInfo::default())
+    }
+
     async fn chat(&self, request: ChatRequest) -> std::result::Result<ChatResponse, ModelError> {
         let last = request.messages.last().map(Message::content).unwrap_or("");
         Ok(ChatResponse {

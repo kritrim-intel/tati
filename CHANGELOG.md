@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.5.0
+
+- One client per server: `OllamaClient` (Ollama's own API, with the window set by the client),
+  `LlamaServerClient` (exact token counts and model facts) and `OpenAiCompatClient`.
+- Ollama's `/v1` (`ollama_openai`) can still cut an oversized prompt without an error: seen on
+  0.40.16, and on 0.40.26 for long histories and, with Qwen3.5 9B, one long message. Qwen3.5 4B
+  refused one long message on 0.40.26. `OllamaClient` returns `ContextOverflow`.
+- `ChatModel::count_tokens` and `ChatModel::model_info`.
+- `ModelError::OutOfMemory`, not retried. A turn where thinking used the whole reply limit is
+  asked again without thinking.
+
+### Upgrade notes
+
+- **Breaking:** implement `count_tokens` and `model_info` on your own `ChatModel`.
+- **Breaking:** `provider: "ollama"` in `AgentConfig` uses Ollama's own API. Set
+  `model.context_size`, and use an address without `/v1`.
+- **Breaking:** `AgentConfig::model_client` returns `ConfiguredClient`.
+- `OpenAiCompatClient::ollama` and `::llama_server` are deprecated and unchanged; they go in
+  0.6.0. See the model client guide.
+
 ## 0.4.0
 
 - **Breaking:** `https://` endpoints now need the `tls` feature, which is off by default. A default

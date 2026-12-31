@@ -7,7 +7,8 @@
 //! - `TATI_MODEL`: model name; unset runs offline against scripted `MockModel`s
 //! - `TATI_EVAL_RUNS`: runs per task and configuration (default 5)
 //! - `TATI_EVAL_SEEDS`: explicit comma-separated seeds (overrides `TATI_EVAL_RUNS`)
-//! - `TATI_BACKEND` (`ollama` or `llama-server`) and `TATI_BASE_URL`: the endpoint
+//! - `TATI_BACKEND` (`ollama`, `ollama-native` or `llama-server`) and `TATI_BASE_URL`: the
+//!   endpoint; `ollama-native` loads the model with `TATI_CTX` and takes a URL without `/v1`
 //! - `TATI_EVAL_CONFIG`: run only the configuration with this label
 //! - `TATI_EVAL_TASKS`: comma-separated task labels from the selected suite (e.g. `two tools`)
 //! - `TATI_EVAL_SUITE`: `baseline` (default) or `challenge`
@@ -24,6 +25,8 @@
 //! and fact use with a longer synthetic note.
 //! Configure the same context window on the server (Ollama: `OLLAMA_CONTEXT_LENGTH`).
 
+mod common;
+
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -38,9 +41,7 @@ use tati::{
         DelegateBudget, DelegateTool, TokenEstimator, ToolRepairPolicy,
     },
     message::{Message, ToolCall},
-    model::{
-        ChatModel, FinishReason, GenerationOptions, OpenAiCompatClient, Thinking, ToolCallMode,
-    },
+    model::{ChatModel, FinishReason, GenerationOptions, Thinking, ToolCallMode},
     output::OutputConstraint,
     testing::{MockModel, Turn},
     tool::{Tool, ToolContext, ToolError, ToolOutput},
@@ -644,8 +645,17 @@ fn live_model(
     options: GenerationOptions,
 ) -> Result<Arc<dyn ChatModel>, tati::Error> {
     let mut builder = match std::env::var("TATI_BACKEND").as_deref() {
-        Ok("llama-server") => OpenAiCompatClient::llama_server(name),
-        _ => OpenAiCompatClient::ollama(name),
+        Ok("llama-server") => common::llama_server(name),
+        // `main` has already refused a `TATI_CTX` that is not a number.
+        Ok("ollama-native") => common::Builder::Ollama(
+            tati::model::OllamaClient::builder(name).context_size(
+                std::env::var("TATI_CTX")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(32_768),
+            ),
+        ),
+        _ => common::ollama_openai(name),
     }
     .api_key_env("TATI_API_KEY")
     .tool_call_mode(mode)
@@ -654,7 +664,7 @@ fn live_model(
     if let Ok(url) = std::env::var("TATI_BASE_URL") {
         builder = builder.base_url(url);
     }
-    Ok(Arc::new(builder.build()?))
+    Ok(builder.build()?)
 }
 
 fn token_setting(name: &str, default: usize) -> Result<usize, Box<dyn std::error::Error>> {

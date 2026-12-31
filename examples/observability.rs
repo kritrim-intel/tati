@@ -6,13 +6,13 @@
 //! With the `tracing` feature the same run also emits spans; install the subscriber your
 //! application uses to see them.
 
-use std::sync::Arc;
+mod common;
 
 use schemars::JsonSchema;
 use serde::Deserialize;
 use tati::agent::{Agent, AgentEvent, Context};
 use tati::message::TokenPrice;
-use tati::model::{OpenAiCompatClient, StreamEvent};
+use tati::model::StreamEvent;
 use tati::tool::{FunctionTool, ToolError, ToolOutput};
 
 #[derive(Deserialize, JsonSchema)]
@@ -28,13 +28,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     };
     let mut builder = match std::env::var("TATI_BACKEND").as_deref() {
-        Ok("llama-server") => OpenAiCompatClient::llama_server(&model),
-        _ => OpenAiCompatClient::ollama(&model),
+        Ok("llama-server") => common::llama_server(&model),
+        _ => common::ollama(&model),
     };
     if let Ok(url) = std::env::var("TATI_BASE_URL") {
         builder = builder.base_url(url);
     }
-    let agent = Agent::builder("calculator", Arc::new(builder.build()?))
+    let agent = Agent::builder("calculator", builder.build()?)
         .instructions("Always call the add tool to add numbers. Never compute the sum yourself.")
         .tool(FunctionTool::new(
             "add",

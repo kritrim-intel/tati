@@ -32,7 +32,7 @@ The qualification guide covers the 32K baseline and matched 4K and 8K Ollama run
 `frequency_penalty`, `seed`, `max_tokens`, `stop` and `thinking: Option<Thinking>`; unset fields
 are not sent. Set client-wide defaults with `OpenAiCompatBuilder::default_options`; a request's own set fields (`ChatRequest::with_options`) win. Agents have no sampling options.
 `thinking: Option<Thinking>` (`Off`, `On`) is spelled by the client's `Dialect`: `OllamaDialect` uses
-`reasoning_effort` (`none`/`medium`), `LlamaServerDialect` uses `chat_template_kwargs.enable_thinking`,
+`reasoning_effort` (`none`/`medium`), `LlamaServerDialect` uses `chat_template_kwargs.enable_thinking` (plus `reasoning_effort: none` for `Off`),
 `GenericDialect` sends nothing and refuses. There are no low/medium/high levels (Qwen3.5 ignores
 them, measured on both backends) and no token budget. The presets set the dialect;
 `builder.dialect(..)` overrides. An inexpressible mode is `ModelError::InvalidRequest` before
@@ -43,8 +43,8 @@ on llama-server only; `OllamaDialect` refuses them with `ModelError::InvalidRequ
 ## Known limits at 32k
 
 Measured on Qwen3.5: a 32k near-limit request stays inside the window less the reserve on both
-backends. Ollama truncates an oversized request
-without an error; `llama-server` returns `ContextOverflow`. With thinking on, 9B
+backends. Ollama's `/v1` can truncate an oversized
+request without an error; `llama-server` returns `ContextOverflow`. With thinking on, 9B
 often ends a turn with empty content and the answer in `reasoning`; use `Thinking::Off` for 9B.
 
 ## The evaluation harness

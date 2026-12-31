@@ -5,13 +5,15 @@
 //! Ollama (`TATI_BACKEND=llama-server` or `TATI_BASE_URL` change the endpoint); without it a
 //! scripted `MockModel` plays the agent.
 
+mod common;
+
 use std::{sync::Arc, time::Duration};
 
 use serde_json::{Value, json};
 use tati::{
     agent::Agent,
     message::Usage,
-    model::{ChatModel, OpenAiCompatClient},
+    model::ChatModel,
     output::OutputConstraint,
     runtime::RunLimits,
     testing::{MockModel, Turn},
@@ -27,14 +29,14 @@ fn local_model() -> Result<Option<Arc<dyn ChatModel>>, Box<dyn std::error::Error
         return Ok(None);
     };
     let mut builder = match std::env::var("TATI_BACKEND").as_deref() {
-        Ok("llama-server") => OpenAiCompatClient::llama_server(&name),
-        _ => OpenAiCompatClient::ollama(&name),
+        Ok("llama-server") => common::llama_server(&name),
+        _ => common::ollama(&name),
     }
     .api_key_env("TATI_API_KEY");
     if let Ok(url) = std::env::var("TATI_BASE_URL") {
         builder = builder.base_url(url);
     }
-    Ok(Some(Arc::new(builder.build()?)))
+    Ok(Some(builder.build()?))
 }
 
 #[tokio::main]

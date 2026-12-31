@@ -269,6 +269,17 @@ impl Stream for EndSignal {
 
 #[async_trait]
 impl ChatModel for CancelWhenTurnEnds {
+    async fn count_tokens(
+        &self,
+        _request: &tati::model::ChatRequest,
+    ) -> Result<tati::model::TokenCount, tati::error::ModelError> {
+        Ok(tati::model::TokenCount::Estimated(0))
+    }
+
+    async fn model_info(&self) -> Result<tati::model::ModelInfo, tati::error::ModelError> {
+        Ok(tati::model::ModelInfo::default())
+    }
+
     async fn chat(&self, request: ChatRequest) -> Result<ChatResponse, ModelError> {
         self.inner.chat(request).await
     }
@@ -1103,7 +1114,7 @@ async fn dropping_the_stream_aborts_tool_calls_in_flight() {
 fn live_client(
     model_var: &str,
     url_var: &str,
-    preset: fn(&str) -> tati::model::OpenAiCompatBuilder,
+    preset: fn(&str) -> common::LiveBuilder,
 ) -> Option<Arc<dyn ChatModel>> {
     let model = std::env::var(model_var).ok().filter(|m| !m.is_empty())?;
     common::assert_only_live_backend(model_var);
@@ -1113,9 +1124,7 @@ fn live_client(
     {
         builder = builder.base_url(url);
     }
-    Some(Arc::new(
-        builder.timeout(Duration::from_secs(180)).build().unwrap(),
-    ))
+    Some(builder.timeout(Duration::from_secs(180)).build().unwrap())
 }
 
 async fn live_checks(model: Arc<dyn ChatModel>) {
@@ -1147,7 +1156,7 @@ async fn live_ollama() {
     let Some(model) = live_client(
         "TATI_LIVE_OLLAMA_MODEL",
         "TATI_LIVE_OLLAMA_URL",
-        OpenAiCompatClient::ollama,
+        common::live_ollama,
     ) else {
         return;
     };
@@ -1159,7 +1168,7 @@ async fn live_llama_server() {
     let Some(model) = live_client(
         "TATI_LIVE_LLAMA_SERVER_MODEL",
         "TATI_LIVE_LLAMA_SERVER_URL",
-        OpenAiCompatClient::llama_server,
+        common::live_llama_server,
     ) else {
         return;
     };

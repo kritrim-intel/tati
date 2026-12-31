@@ -6,13 +6,15 @@
 //! it also runs two tasks both ways and prints the success rate and the real prompt tokens the
 //! server counted. Pass `--help` for this text.
 
+mod common;
+
 use std::sync::Arc;
 use std::time::Duration;
 
 use schemars::JsonSchema;
 use serde::Deserialize;
 use tati::agent::{Agent, Context};
-use tati::model::{ChatModel, GenerationOptions, OpenAiCompatClient};
+use tati::model::{ChatModel, GenerationOptions};
 use tati::runtime::{CharTokenEstimator, TokenEstimator};
 use tati::testing::MockModel;
 use tati::tool::{FunctionTool, ToolContext, ToolError, ToolOutput};
@@ -112,8 +114,8 @@ fn build(model: Arc<dyn ChatModel>, deferred: bool) -> Agent {
 
 fn live(name: &str, seed: u64) -> Result<Arc<dyn ChatModel>, tati::Error> {
     let mut builder = match std::env::var("TATI_BACKEND").as_deref() {
-        Ok("llama-server") => OpenAiCompatClient::llama_server(name),
-        _ => OpenAiCompatClient::ollama(name),
+        Ok("llama-server") => common::llama_server(name),
+        _ => common::ollama(name),
     }
     .api_key_env("TATI_API_KEY")
     .default_options(GenerationOptions {
@@ -129,7 +131,7 @@ fn live(name: &str, seed: u64) -> Result<Arc<dyn ChatModel>, tati::Error> {
     if let Ok(url) = std::env::var("TATI_BASE_URL") {
         builder = builder.base_url(url);
     }
-    Ok(Arc::new(builder.build()?))
+    Ok(builder.build()?)
 }
 
 #[tokio::main]

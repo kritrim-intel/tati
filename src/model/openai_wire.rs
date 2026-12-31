@@ -3,14 +3,16 @@
 //! one place that converts between tati's types and the wire JSON.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
 use super::dialect::Dialect;
 use super::stream::{BlockDelta, BlockStart, StreamEvent};
-use super::types::ServerTiming;
 use super::types::{ChatRequest, ChatResponse, FinishReason, ResponseFormat, ToolChoice};
+use super::types::{ModelInfo, ServerTiming};
+use super::wire::{Facts, StreamDecoder, Wire};
 use crate::error::ModelError;
 use crate::message::{
     ContentBlock, ImageSource, Message, OpaqueReasoning, ToolCall, Usage, call_note,
@@ -33,7 +35,7 @@ const RESERVED_KEYS: &[&str] = &[
 ];
 
 /// Build the JSON body of a chat completions request.
-pub(super) fn request_body(
+fn request_body(
     model: &str,
     request: &ChatRequest,
     stream: bool,
@@ -96,7 +98,7 @@ pub(super) fn request_body(
 }
 
 /// The choice the server has to enforce, if any, checked against the offered tools.
-fn forced_choice(request: &ChatRequest) -> Result<Option<&ToolChoice>, ModelError> {
+pub(super) fn forced_choice(request: &ChatRequest) -> Result<Option<&ToolChoice>, ModelError> {
     let problem = match &request.tool_choice {
         None | Some(ToolChoice::Auto) => return Ok(None),
         Some(ToolChoice::Any) if request.tools.is_empty() => "no tool is offered".to_owned(),
@@ -110,10 +112,7 @@ fn forced_choice(request: &ChatRequest) -> Result<Option<&ToolChoice>, ModelErro
     )))
 }
 
-pub(super) fn opaque_reasoning_survives_projection(
-    message: &Message,
-    dialect: &dyn Dialect,
-) -> bool {
+fn opaque_reasoning_survives_projection(message: &Message, dialect: &dyn Dialect) -> bool {
     let Message::Assistant {
         reasoning: Some(reasoning),
         ..
@@ -250,7 +249,7 @@ fn message_to_wire(message: &Message, images: &mut Vec<Value>) -> Result<Value, 
 }
 
 /// A server that says `stop` while returning tool calls still means "tool use".
-fn finish_reason(raw: Option<&str>, has_tool_calls: bool) -> FinishReason {
+pub(super) fn finish_reason(raw: Option<&str>, has_tool_calls: bool) -> FinishReason {
     let reason = raw.map_or(FinishReason::EndTurn, FinishReason::from_provider);
     if has_tool_calls && reason == FinishReason::EndTurn {
         FinishReason::ToolUse
@@ -283,7 +282,7 @@ fn complete_usage(value: &Value) -> bool {
 }
 
 /// `llama-server`'s `timings` object. Fields it leaves out, or reports as nonsense, stay unset.
-pub(super) fn parse_server_timing(v: &Value) -> Option<ServerTiming> {
+fn parse_server_timing(v: &Value) -> Option<ServerTiming> {
     let obj = v.get("timings")?.as_object()?;
     let number = |k: &str| {
         obj.get(k)
@@ -301,7 +300,7 @@ pub(super) fn parse_server_timing(v: &Value) -> Option<ServerTiming> {
 }
 
 /// Arguments arrive as a JSON string (OpenAI) or occasionally an object (some servers).
-fn parse_arguments(name: &str, raw: &Value) -> Result<Value, String> {
+pub(super) fn parse_arguments(name: &str, raw: &Value) -> Result<Value, String> {
     match raw {
         Value::String(s) if s.trim().is_empty() => Ok(json!({})),
         Value::String(s) => serde_json::from_str(s)
@@ -319,7 +318,7 @@ fn reasoning_of(obj: &Value) -> Option<&str> {
 }
 
 /// Parse a non-streaming chat completion body.
-pub(super) fn parse_response(
+fn parse_response(
     body: &str,
     requested_model: &str,
     dialect: &dyn Dialect,
@@ -433,7 +432,7 @@ pub(super) fn parse_response(
     })
 }
 
-fn generated_id(index: usize) -> String {
+pub(super) fn generated_id(index: usize) -> String {
     format!("call_{index}")
 }
 
@@ -441,7 +440,7 @@ fn generated_id(index: usize) -> String {
 /// of each `data:` line. A partial line, even one split inside a UTF-8 character, is
 /// buffered until its newline arrives.
 #[derive(Debug, Default)]
-pub(super) struct SseDecoder {
+struct SseDecoder {
     buf: Vec<u8>,
 }
 
@@ -483,7 +482,7 @@ enum BlockKey {
 /// fragments by their `index` and holding the final usage and finish reason until the
 /// stream ends (usage arrives in a chunk after the finish reason).
 #[derive(Debug, Default)]
-pub(super) struct ChunkTranslator {
+struct ChunkTranslator {
     started: bool,
     blocks: HashMap<BlockKey, usize>,
     current: Option<usize>,
@@ -697,6 +696,134 @@ impl ChunkTranslator {
                 delta: BlockDelta::ToolArguments(args),
             });
         }
+    }
+}
+
+/// The OpenAI chat-completions format, with the provider's [`Dialect`].
+#[derive(Debug)]
+pub(super) struct OpenAiWire {
+    pub(super) dialect: Arc<dyn Dialect>,
+    /// Ask for token usage on streamed calls.
+    pub(super) stream_usage: bool,
+}
+
+impl Wire for OpenAiWire {
+    fn path(&self) -> &'static str {
+        "/chat/completions"
+    }
+
+    fn body(&self, model: &str, request: &ChatRequest, stream: bool) -> Result<Value, ModelError> {
+        request_body(
+            model,
+            request,
+            stream,
+            stream && self.stream_usage,
+            self.dialect.as_ref(),
+        )
+    }
+
+    fn reply(&self, text: &str, model: &str) -> Result<ChatResponse, ModelError> {
+        parse_response(text, model, self.dialect.as_ref())
+    }
+
+    fn reply_timing(&self, text: &str) -> Option<ServerTiming> {
+        serde_json::from_str(text)
+            .ok()
+            .and_then(|v| parse_server_timing(&v))
+    }
+
+    fn decoder(&self, model: &str) -> Box<dyn StreamDecoder> {
+        Box::new(OpenAiStream {
+            lines: SseDecoder::default(),
+            translator: ChunkTranslator::default(),
+            model: model.to_owned(),
+            dialect: self.dialect.clone(),
+        })
+    }
+
+    fn project(&self, model: &str, request: &mut ChatRequest) {
+        let provider = self.dialect.provider_id();
+        for message in &mut request.messages {
+            let keep_reasoning =
+                opaque_reasoning_survives_projection(message, self.dialect.as_ref());
+            if let Message::Assistant {
+                reasoning,
+                opaque_reasoning,
+                ..
+            } = message
+            {
+                if !keep_reasoning {
+                    *reasoning = None;
+                    *opaque_reasoning = None;
+                }
+                if opaque_reasoning.as_ref().is_some_and(|opaque| {
+                    provider.is_none_or(|provider| opaque.for_origin(provider, model).is_none())
+                }) {
+                    *opaque_reasoning = None;
+                }
+            }
+        }
+    }
+
+    fn count_path(&self) -> Option<&'static str> {
+        self.dialect.count_path()
+    }
+
+    fn read_count(&self, reply: &Value) -> Option<usize> {
+        self.dialect.read_count(reply)
+    }
+
+    fn facts_request(&self, _model: &str) -> Option<Facts> {
+        self.dialect.facts_path().map(Facts::Get)
+    }
+
+    fn read_facts(&self, reply: &Value) -> ModelInfo {
+        self.dialect.read_facts(reply)
+    }
+
+    fn sends_reasoning(&self) -> bool {
+        let mut probe = Map::new();
+        self.dialect.reasoning("probe", &mut probe);
+        !probe.is_empty() || self.dialect.provider_id().is_some()
+    }
+}
+
+/// One streamed reply: server-sent events, ended by `[DONE]`.
+struct OpenAiStream {
+    lines: SseDecoder,
+    translator: ChunkTranslator,
+    model: String,
+    dialect: Arc<dyn Dialect>,
+}
+
+impl StreamDecoder for OpenAiStream {
+    fn feed(&mut self, bytes: &[u8]) -> Vec<String> {
+        self.lines.feed(bytes)
+    }
+
+    fn flush(&mut self) -> Option<String> {
+        self.lines.finish()
+    }
+
+    fn decode(&mut self, frame: &str) -> Result<(Vec<StreamEvent>, bool), ModelError> {
+        if frame == "[DONE]" {
+            return Ok((Vec::new(), true));
+        }
+        self.translator
+            .push_with_dialect(frame, &self.model, self.dialect.as_ref())
+            .map(|events| (events, false))
+    }
+
+    fn take_usage_events(&mut self) -> Vec<StreamEvent> {
+        self.translator.take_usage_events()
+    }
+
+    fn server_timing(&self) -> Option<ServerTiming> {
+        self.translator.server_timing()
+    }
+
+    fn finish(&mut self) -> Result<Vec<StreamEvent>, ModelError> {
+        self.translator.finish()
     }
 }
 

@@ -39,6 +39,7 @@ across the model calls of a run.
 | --- | --- |
 | `RateLimit { retry_after, message }` | throttled; the hint is kept for a later retry wrapper |
 | `ContextOverflow(msg)` | the prompt does not fit; trim history and retry |
+| `OutOfMemory(msg)` | the server had no memory for the model; use a smaller model or window |
 | `Auth(msg)` | missing or rejected credentials |
 | `InvalidRequest(msg)` | malformed request, unknown model, unsupported option |
 | `Api { status, body, retry_after }` | any other failed status |
@@ -73,9 +74,23 @@ use error bodies captured from a real Ollama and `llama-server`.
 #[async_trait]
 pub trait ChatModel: Send + Sync {
     async fn chat(&self, request: ChatRequest) -> Result<ChatResponse, ModelError>;
+    async fn count_tokens(&self, request: &ChatRequest) -> Result<TokenCount, ModelError>;
+    async fn model_info(&self) -> Result<ModelInfo, ModelError>;
     async fn chat_stream(&self, request: ChatRequest) -> Result<ChatStream, ModelError>; // default provided
 }
 ```
+
+`count_tokens` says what a request costs as sent: `TokenCount::Exact` when the server counted
+it, `TokenCount::Estimated` when the client did. A failure is an error, never a zero.
+`model_info` returns a `ModelInfo` with the window the server really uses and whether the model
+reads images, thinks and calls tools; an unknown fact is `None`. Both are required, so that a
+wrapper cannot forget to forward them and quietly turn an exact count into an estimate.
+`OpenAiCompatClient` counts and describes a `llama-server` model; for other servers it
+estimates and knows no facts. See [token counts](../3-context/04-token-counts.md).
+
+Anyone who writes a `ChatModel` can check it with `tati::testing::conformance`: give it a model
+whose server answers each `Scenario`, and it holds `chat` and `chat_stream` to the same result.
+See `tests/conformance.rs`.
 
 `async-trait` keeps it object-safe, so `Box<dyn ChatModel>` and `Arc<dyn ChatModel>` work.
 That is the point: tests swap in a fake, and retry or logging wrappers implement

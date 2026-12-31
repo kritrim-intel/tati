@@ -5,13 +5,15 @@
 //! endpoint); without it a scripted `MockModel` plays the model. The agent has no tools, so
 //! its one answer is the final, constrained output.
 
+mod common;
+
 use std::sync::Arc;
 
 use schemars::JsonSchema;
 use serde::Deserialize;
 use tati::{
     agent::{Agent, Context},
-    model::{ChatModel, ModelCapabilities, OpenAiCompatClient},
+    model::{ChatModel, ModelCapabilities},
     output::OutputConstraint,
     testing::{MockModel, Turn},
 };
@@ -29,15 +31,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let model: Arc<dyn ChatModel> = match std::env::var("TATI_MODEL") {
         Ok(name) => {
             let mut builder = match std::env::var("TATI_BACKEND").as_deref() {
-                Ok("llama-server") => OpenAiCompatClient::llama_server(&name),
-                _ => OpenAiCompatClient::ollama(&name),
+                Ok("llama-server") => common::llama_server(&name),
+                _ => common::ollama(&name),
             }
             // Declare what this server supports; unsupported constraints become errors.
             .capabilities(ModelCapabilities::default());
             if let Ok(url) = std::env::var("TATI_BASE_URL") {
                 builder = builder.base_url(url);
             }
-            Arc::new(builder.build()?)
+            builder.build()?
         }
         // The scripted model gets the type wrong first, so the check asks it again.
         Err(_) => Arc::new(MockModel::new(vec![

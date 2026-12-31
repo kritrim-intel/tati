@@ -66,12 +66,12 @@ Replace the `MockModel` with the OpenAI-compatible client, which talks to Ollama
 llama-server:
 
 ```rust
-use tati::model::OpenAiCompatClient;
+use tati::model::OllamaClient;
 
-let model = Arc::new(OpenAiCompatClient::ollama("qwen3.5:4b").build()?);
+let model = Arc::new(OllamaClient::builder("qwen3.5:4b").context_size(8_192).build()?);
 ```
 
-`OpenAiCompatClient::llama_server("name")` is the llama-server equivalent, and `.base_url(..)`
+`LlamaServerClient::builder("name")` is the llama-server equivalent, and `.base_url(..)`
 points at another address. TaTi targets small local models (Qwen3.5 4B and 9B) and supports
 configurable context windows; see [Small-model readiness](../6-quality/02-small-model-readiness.md).
 

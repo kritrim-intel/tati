@@ -12,7 +12,9 @@ A cell also needs a near-limit request answered inside the window less the 4,096
 - Qwen3.5 4B qualifies on Ollama and on `llama-server` with thinking at the server default.
 - Qwen3.5 9B qualifies on both only with `Thinking::Off`: with thinking on it sometimes writes its
   answer inside an unclosed thinking block, leaving empty content.
-- Overflow: Ollama truncates an oversized request silently; `llama-server` returns
+- `examples/summary_case.rs` qualifies a structured background summary in eight languages.
+  4B on `llama-server` often answers Bengali and Chinese in English; check the language.
+- Overflow: Ollama's `/v1` can truncate an oversized request silently (0.40.16 and 0.40.26); `llama-server` returns
   `ContextOverflow`. Start `llama-server` with `--no-context-shift` so an oversized request
   fails instead of dropping the oldest tokens.
 

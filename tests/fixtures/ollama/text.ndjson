@@ -1,0 +1,22 @@
+{"model":"qwen3.5:4b","created_at":"2026-12-30T20:23:17.947189606Z","message":{"role":"assistant","content":"Here"},"done":false}
+{"model":"qwen3.5:4b","created_at":"2026-12-30T20:23:17.964476498Z","message":{"role":"assistant","content":" are"},"done":false}
+{"model":"qwen3.5:4b","created_at":"2026-12-30T20:23:17.980539176Z","message":{"role":"assistant","content":" three"},"done":false}
+{"model":"qwen3.5:4b","created_at":"2026-12-30T20:23:17.995810188Z","message":{"role":"assistant","content":" common"},"done":false}
+{"model":"qwen3.5:4b","created_at":"2026-12-30T20:23:18.012727459Z","message":{"role":"assistant","content":" colors"},"done":false}
+{"model":"qwen3.5:4b","created_at":"2026-12-30T20:23:18.028236431Z","message":{"role":"assistant","content":":"},"done":false}
+{"model":"qwen3.5:4b","created_at":"2026-12-30T20:23:18.0590367Z","message":{"role":"assistant","content":"\n\n1"},"done":false}
+{"model":"qwen3.5:4b","created_at":"2026-12-30T20:23:18.074438724Z","message":{"role":"assistant","content":"."},"done":false}
+{"model":"qwen3.5:4b","created_at":"2026-12-30T20:23:18.105482166Z","message":{"role":"assistant","content":"  **"},"done":false}
+{"model":"qwen3.5:4b","created_at":"2026-12-30T20:23:18.121094711Z","message":{"role":"assistant","content":"Red"},"done":false}
+{"model":"qwen3.5:4b","created_at":"2026-12-30T20:23:18.136596855Z","message":{"role":"assistant","content":"**"},"done":false}
+{"model":"qwen3.5:4b","created_at":"2026-12-30T20:23:18.167578627Z","message":{"role":"assistant","content":"\n2"},"done":false}
+{"model":"qwen3.5:4b","created_at":"2026-12-30T20:23:18.183097176Z","message":{"role":"assistant","content":"."},"done":false}
+{"model":"qwen3.5:4b","created_at":"2026-12-30T20:23:18.214056738Z","message":{"role":"assistant","content":"  **"},"done":false}
+{"model":"qwen3.5:4b","created_at":"2026-12-30T20:23:18.229559043Z","message":{"role":"assistant","content":"Blue"},"done":false}
+{"model":"qwen3.5:4b","created_at":"2026-12-30T20:23:18.245074353Z","message":{"role":"assistant","content":"**"},"done":false}
+{"model":"qwen3.5:4b","created_at":"2026-12-30T20:23:18.27622903Z","message":{"role":"assistant","content":"\n3"},"done":false}
+{"model":"qwen3.5:4b","created_at":"2026-12-30T20:23:18.291797987Z","message":{"role":"assistant","content":"."},"done":false}
+{"model":"qwen3.5:4b","created_at":"2026-12-30T20:23:18.323133987Z","message":{"role":"assistant","content":"  **"},"done":false}
+{"model":"qwen3.5:4b","created_at":"2026-12-30T20:23:18.337008885Z","message":{"role":"assistant","content":"Green"},"done":false}
+{"model":"qwen3.5:4b","created_at":"2026-12-30T20:23:18.3509041Z","message":{"role":"assistant","content":"**"},"done":false}
+{"model":"qwen3.5:4b","created_at":"2026-12-30T20:23:18.365006308Z","message":{"role":"assistant","content":""},"done":true,"done_reason":"stop","total_duration":4249498796,"load_duration":3691440958,"prompt_eval_count":16,"prompt_eval_cached_count":0,"prompt_eval_duration":134609000,"eval_count":28,"eval_duration":417776000}

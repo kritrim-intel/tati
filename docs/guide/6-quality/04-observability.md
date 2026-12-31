@@ -66,7 +66,7 @@ For what a run saved, see [Savings estimate](#savings-estimate).
 For calls you make without an agent, wrap the model in `Logged`:
 
 ```rust
-let model = Logged::new(Arc::new(OpenAiCompatClient::ollama("qwen3.5:4b").build()?));
+let model = Logged::new(Arc::new(OllamaClient::builder("qwen3.5:4b").context_size(8_192).build()?));
 ```
 
 A `Logged` model used by an agent still gets one span a call. An

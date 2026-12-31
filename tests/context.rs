@@ -496,7 +496,8 @@ async fn live_context_window() {
         return;
     };
     common::assert_only_live_backend("TATI_LIVE_LLAMA_SERVER_MODEL");
-    let mut builder = OpenAiCompatClient::llama_server(&name);
+    let mut builder = OpenAiCompatClient::builder(tati::model::LLAMA_SERVER_URL, &name)
+        .dialect(tati::model::LlamaServerDialect);
     if let Ok(url) = std::env::var("TATI_LIVE_LLAMA_SERVER_URL")
         && !url.is_empty()
     {

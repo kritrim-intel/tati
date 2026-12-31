@@ -57,7 +57,20 @@ next message and the reply, for example by acting at three quarters of the windo
 
 ## Estimates and exact counts
 
-Before a call, tati only estimates. `CharTokenEstimator` guesses from the kinds of characters and
+`ChatModel::count_tokens` says what a request costs and how sure that is. For `llama-server`,
+`OpenAiCompatClient` asks the server and answers `Exact`. For other servers it answers
+`Estimated`, multiplied by what the server's reported input tokens showed for earlier requests:
+the ratio rises at once, falls slowly and is shared by the clones of one client.
+
+The agent loop asks for a count only when a request is near the budget: the estimate, or the
+input tokens the server reported for the agent's last reply, above four fifths of it. It counts
+after the before-call hooks have allowed the request. An exact count over the window minus the
+generation reserve fits the request again, first without recall and then with a lower budget, at
+most twice, and the hooks see each smaller request. A count that fails changes nothing: the
+request goes out, and overflow recovery stays behind it. An agent with model middleware only
+estimates, because the model is not sent a request the middleware has not seen.
+
+Before a call, tati otherwise only estimates. `CharTokenEstimator` guesses from the kinds of characters and
 leans high on ordinary text. It can be low on text full of digits, hashes and ids, so keep a
 generation reserve.
 
@@ -65,20 +78,32 @@ For an exact count before sending you need the server's tokenizer, and servers d
 
 | Server | Count before sending | If the prompt does not fit |
 | --- | --- | --- |
-| Ollama | No endpoint (`/api/tokenize` answers 404) | **Cuts the prompt without an error** (below) |
-| `llama-server` | Has `/tokenize` and `/apply-template`, which would give exact counts. Tati does not call them yet | Should return an error, which tati's overflow recovery handles. Not measured here |
+| Ollama | No endpoint (`/api/tokenize` answers 404) | **Can cut the prompt without an error** on `/v1` (below) |
+| `llama-server` | Counts at `/v1/chat/completions/input_tokens`, which tati uses for exact counts | Should return an error, which tati's overflow recovery handles. Not measured here |
 
 Implement `TokenEstimator` yourself if you have a tokenizer, and pass it with
 `ContextPolicy::with_estimator`.
 
-### Ollama cuts long prompts silently
+### Ollama's `/v1` can cut long prompts silently
 
-With a 2,048-token window, a prompt of 6,012 tokens was answered normally with a prompt count of
-1,026. No error was raised, so nothing in the response says that most of the conversation was
-dropped. Overflow recovery cannot help, because it waits for
-an error.
+What `/v1` does with a prompt longer than the window depends on the Ollama version, the model
+and the shape of the prompt. The response says nothing when it was cut.
 
-To stay safe on Ollama:
+| Ollama | Prompt | Result |
+| --- | --- | --- |
+| 0.40.16 | 6,012 tokens, 2,048 window | Answered normally from 1,026 input tokens |
+| 0.40.26 | One long message, Qwen3.5 4B | `ContextOverflow` |
+| 0.40.26 | One long message, Qwen3.5 9B | Answered from about half the window |
+| 0.40.26 | Many turns, 4B and 9B | Answered with older turns dropped |
+
+The 0.40.26 rows were measured at windows of 4,096 and 8,192 tokens. Do not count on an error:
+overflow recovery waits for one and may never get it.
+
+`OllamaClient` avoids this: it sets the window itself and sends
+`truncate: false`, so an oversized prompt is `ContextOverflow`. See
+[the model client](../2-models/02-model-client.md#ollamas-own-api).
+
+To stay safe on the compatible address:
 
 - Give `ContextBudget` the window the server really uses. Ollama's `num_ctx` is set on the
   server or in a model file. The OpenAI-compatible endpoint tati talks to has no field for it.

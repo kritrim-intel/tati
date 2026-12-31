@@ -6,6 +6,8 @@
 //! scripted `MockModel` plays the model. The snapshot goes to a temporary directory that the
 //! example removes at the end.
 
+mod common;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -13,7 +15,7 @@ use serde_json::json;
 use tati::{
     agent::Agent,
     message::ToolCall,
-    model::{ChatModel, OpenAiCompatClient},
+    model::ChatModel,
     session::{FileSessionStore, Session, SessionId, SessionStore},
     testing::{MockModel, Turn},
     tool::{FunctionTool, ToolContext, ToolOutput},
@@ -24,14 +26,14 @@ fn model(script: Vec<Turn>) -> Result<Arc<dyn ChatModel>, Box<dyn std::error::Er
     match std::env::var("TATI_MODEL") {
         Ok(name) => {
             let mut builder = match std::env::var("TATI_BACKEND").as_deref() {
-                Ok("llama-server") => OpenAiCompatClient::llama_server(&name),
-                _ => OpenAiCompatClient::ollama(&name),
+                Ok("llama-server") => common::llama_server(&name),
+                _ => common::ollama(&name),
             }
             .api_key_env("TATI_API_KEY");
             if let Ok(url) = std::env::var("TATI_BASE_URL") {
                 builder = builder.base_url(url);
             }
-            Ok(Arc::new(builder.build()?))
+            Ok(builder.build()?)
         }
         Err(_) => Ok(Arc::new(MockModel::new(script))),
     }

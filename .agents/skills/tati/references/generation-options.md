@@ -12,7 +12,7 @@ or when a request fails with `ModelError::InvalidRequest` before any call.
 
 ## Where options live
 
-- Client-wide defaults: `OpenAiCompatClient::ollama(model).default_options(GenerationOptions { .. })`.
+- Client-wide defaults: `OpenAiCompatClient::ollama_openai(model).default_options(GenerationOptions { .. })`.
 - Per request: `ChatRequest::new(messages).with_options(GenerationOptions { .. })`. A field the
   request sets wins; the rest comes from the client. `stop` counts as set when non-empty.
 - Agents have no sampling options of their own; set them on the client.
@@ -22,7 +22,7 @@ or when a request fails with `ModelError::InvalidRequest` before any call.
 ```rust
 use tati::model::{GenerationOptions, OpenAiCompatClient, Thinking};
 
-let client = OpenAiCompatClient::llama_server("qwen3.5-4b")
+let client = LlamaServerClient::builder("qwen3.5-4b")
     .default_options(GenerationOptions {
         temperature: Some(0.7),
         top_p: Some(0.8),
@@ -44,14 +44,16 @@ bundled; choose values for your model.
 
 `thinking: Some(Thinking::Off | Thinking::On)`; `None` leaves the server default. The client's
 dialect spells it: Ollama sends `reasoning_effort`, `llama-server` sends
-`chat_template_kwargs.enable_thinking`, the generic dialect refuses. There are no effort levels
+`chat_template_kwargs.enable_thinking` (and, for `Off`, also `reasoning_effort: none`), the
+generic dialect refuses. There are no effort levels
 and no token budget. Qwen3.5 9B with thinking on often ends a turn with empty content and the
 answer in `reasoning`; use `Thinking::Off` for 9B.
 
 ## Refusals
 
 - `top_k` and `min_p` work on `llama-server`; the Ollama dialect refuses them, because Ollama's
-  compatible endpoint ignores them. Set them only when the backend is `llama-server`.
+  compatible endpoint ignores them. Set them only when the backend is `llama-server` or the client
+  is `OllamaClient`, which sends both.
 - A mode the dialect cannot express is refused, not dropped silently.
 - A typed field owns its wire key: the same key in `ChatRequest::with_extra` is refused.
 

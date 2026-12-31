@@ -14,12 +14,12 @@ mod projection;
 mod repair;
 mod summary;
 
+#[cfg(feature = "orchestration")]
+pub(crate) use crate::model::request_tokens;
 pub use background::BackgroundPolicy;
 pub use budget::{CharTokenEstimator, ContextBudget, ContextPolicy, SlidingWindow, TokenEstimator};
 pub use context::Context;
 pub use event::{AgentEvent, AgentResponse, RunSummary, ToolStats};
-#[cfg(feature = "orchestration")]
-pub(crate) use executor::request_tokens;
 pub use executor::{AgentStream, CancelPolicy, ToolExecution};
 pub(crate) use executor::{
     LoopConfig, Start, answered, spawn, spawn_call, spawn_child, spawn_durable, spawn_resume,

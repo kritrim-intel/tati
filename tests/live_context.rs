@@ -12,9 +12,7 @@ use serde_json::{Value, json};
 use tati::agent::{Agent, Context, ContextBudget, ContextPolicy};
 use tati::error::ModelError;
 use tati::message::Message;
-use tati::model::{
-    ChatModel, FinishReason, GenerationOptions, OpenAiCompatBuilder, OpenAiCompatClient, Thinking,
-};
+use tati::model::{ChatModel, FinishReason, GenerationOptions, Thinking};
 use tati::tool::{Tool, ToolContext, ToolError, ToolOutput};
 
 fn context_budget() -> ContextBudget {
@@ -60,7 +58,7 @@ impl Tool for Lookup {
 fn client(
     model_var: &str,
     url_var: &str,
-    preset: fn(&str) -> OpenAiCompatBuilder,
+    preset: fn(&str) -> common::LiveBuilder,
 ) -> Option<Arc<dyn ChatModel>> {
     let model = std::env::var(model_var).ok().filter(|m| !m.is_empty())?;
     common::assert_only_live_backend(model_var);
@@ -76,16 +74,14 @@ fn client(
     {
         builder = builder.base_url(url);
     }
-    Some(Arc::new(
-        builder.timeout(Duration::from_secs(600)).build().unwrap(),
-    ))
+    Some(builder.timeout(Duration::from_secs(600)).build().unwrap())
 }
 
 fn llama_server() -> Option<Arc<dyn ChatModel>> {
     client(
         "TATI_LIVE_LLAMA_SERVER_MODEL",
         "TATI_LIVE_LLAMA_SERVER_URL",
-        OpenAiCompatClient::llama_server,
+        common::live_llama_server,
     )
 }
 
@@ -93,7 +89,7 @@ fn ollama() -> Option<Arc<dyn ChatModel>> {
     client(
         "TATI_LIVE_OLLAMA_MODEL",
         "TATI_LIVE_OLLAMA_URL",
-        OpenAiCompatClient::ollama,
+        common::live_ollama,
     )
 }
 

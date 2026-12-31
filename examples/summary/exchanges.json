@@ -1,0 +1,1298 @@
+{
+ "en": [
+  [
+   "How do I keep basil alive on a windowsill?",
+   "Give it six hours of light, water when the top soil is dry and pinch off the flower buds."
+  ],
+  [
+   "Why does bread dough need to rest?",
+   "Resting lets the gluten relax and the yeast make gas, so the dough stretches and rises."
+  ],
+  [
+   "What should I pack for a day hike?",
+   "Water, a snack, a rain layer, a map and a small first aid kit."
+  ],
+  [
+   "How can I fix a squeaky door hinge?",
+   "Lift the pin, wipe it clean, add a drop of oil and put it back."
+  ],
+  [
+   "Why do cats knead blankets?",
+   "It is a habit from kittenhood that usually means the cat feels safe."
+  ],
+  [
+   "How do I remember names at a party?",
+   "Repeat the name when you hear it and link it to something you can see."
+  ],
+  [
+   "What is a good way to start a letter of complaint?",
+   "State what you bought, when, and what went wrong, then say what you want done."
+  ],
+  [
+   "How often should I descale a kettle?",
+   "Every one to three months, more often if your water is hard."
+  ],
+  [
+   "Why is the sky red at sunset?",
+   "Light crosses more air, the blue part scatters away and red remains."
+  ],
+  [
+   "Can you suggest a quiet hobby?",
+   "Bookbinding, sketching or tending a few houseplants."
+  ],
+  [
+   "What is the area of a circle with radius 4 cm?",
+   "A = πr², so about 50.3 cm²."
+  ],
+  [
+   "How do I solve x² - 5x + 6 = 0?",
+   "Factor it as (x-2)(x-3) = 0, so x = 2 or x = 3."
+  ],
+  [
+   "What is the formula for compound interest?",
+   "A = P(1 + r/n)^(nt), with P the starting amount."
+  ],
+  [
+   "How fast is a car that covers 150 km in 2 hours?",
+   "v = s/t = 75 km/h."
+  ],
+  [
+   "How do I reverse a list in Python?",
+   "Use items[::-1] for a copy or items.reverse() to change it in place."
+  ],
+  [
+   "What does `git stash` do?",
+   "It puts uncommitted changes aside so you can restore them later."
+  ],
+  [
+   "Why does `let x = 5; x += 1;` fail in Rust?",
+   "x is immutable; declare it with `let mut x = 5;`."
+  ],
+  [
+   "How do I count rows per city in SQL?",
+   "SELECT city, COUNT(*) FROM people GROUP BY city;"
+  ],
+  [
+   "When does the pool open on Sundays?",
+   "From 9:00 to 18:30, last entry at 17:45."
+  ],
+  [
+   "How much is 18% of 250?",
+   "45."
+  ],
+  [
+   "What date is 30 days after 12 March 2027?",
+   "11 April 2027."
+  ],
+  [
+   "How many seconds are in a week?",
+   "604,800."
+  ],
+  [
+   "The train leaves at 14:07 and takes 2 h 55 min. When does it arrive?",
+   "At 17:02."
+  ],
+  [
+   "We split a bill of 86.40 among 6 people. How much each?",
+   "14.40 each."
+  ],
+  [
+   "Capital of Norway?",
+   "Oslo."
+  ],
+  [
+   "7 x 8?",
+   "56."
+  ],
+  [
+   "Thanks!",
+   "You're welcome."
+  ],
+  [
+   "Is it lunchtime?",
+   "I can't see a clock."
+  ],
+  [
+   "Synonym for big?",
+   "Large."
+  ],
+  [
+   "Opposite of early?",
+   "Late."
+  ],
+  [
+   "What does the Czech word \"knihovna\" mean?",
+   "It means library, a place or a piece of furniture for books."
+  ],
+  [
+   "How do you say \"good morning\" in Spanish?",
+   "\"Buenos días\", used until about noon."
+  ],
+  [
+   "My neighbour wrote \"Guten Appetit\" on a card. What is it?",
+   "A German wish for an enjoyable meal."
+  ],
+  [
+   "What is the French for \"see you tomorrow\"?",
+   "\"À demain\"."
+  ],
+  [
+   "The menu says 米饭. Is that rice?",
+   "Yes, 米饭 is cooked rice."
+  ],
+  [
+   "I am planning a small garden on a balcony that faces east. What grows well there?",
+   "Lettuce, chives, parsley, mint and strawberries do well with morning sun."
+  ],
+  [
+   "Can you help me plan a week of simple dinners for two?",
+   "Cook a lentil soup, a vegetable tray bake, pasta with beans, eggs with greens and a rice bowl."
+  ],
+  [
+   "How should I prepare for a long flight with a child?",
+   "Pack snacks, a change of clothes, quiet toys and something to chew at take-off and landing."
+  ],
+  [
+   "We are moving house next month. What should we do first?",
+   "Book the movers, list the address changes, sort what you will not take and collect boxes."
+  ],
+  [
+   "My bicycle chain keeps slipping. What could be wrong?",
+   "The chain may be stretched, the cassette worn or the gear cable badly adjusted."
+  ]
+ ],
+ "cs": [
+  [
+   "Jak udržet bazalku na okně při životě?",
+   "Potřebuje šest hodin světla, zalévejte ji po vyschnutí hlíny a zaštipujte květy."
+  ],
+  [
+   "Proč musí těsto na chleba odpočívat?",
+   "Lepek se uvolní a kvasnice vytvoří plyn, takže těsto lépe nakyne."
+  ],
+  [
+   "Co si vzít na jednodenní túru?",
+   "Vodu, svačinu, nepromokavou bundu, mapu a malou lékárničku."
+  ],
+  [
+   "Jak odstranit vrzání dveřního pantu?",
+   "Vytáhněte čep, očistěte ho, kápněte olej a vraťte zpět."
+  ],
+  [
+   "Proč kočky šlapou po dece?",
+   "Je to zvyk z dětství a obvykle znamená, že se cítí bezpečně."
+  ],
+  [
+   "Jak si zapamatovat jména na oslavě?",
+   "Jméno po vyslechnutí zopakujte a spojte s něčím, co vidíte."
+  ],
+  [
+   "Jak začít reklamační dopis?",
+   "Uveďte, co a kdy jste koupili, jaká je závada a co požadujete."
+  ],
+  [
+   "Jak často odvápňovat konvici?",
+   "Jednou za jeden až tři měsíce, při tvrdé vodě častěji."
+  ],
+  [
+   "Proč je při západu slunce obloha červená?",
+   "Světlo prochází delší vrstvou vzduchu, modrá se rozptýlí a zůstane červená."
+  ],
+  [
+   "Navrhnete mi nějaký klidný koníček?",
+   "Vazbu knih, kreslení nebo pěstování pokojových rostlin."
+  ],
+  [
+   "Jaký je obsah kruhu o poloměru 4 cm?",
+   "S = πr², tedy asi 50,3 cm²."
+  ],
+  [
+   "Jak vyřešit x² - 5x + 6 = 0?",
+   "Rozložte na (x-2)(x-3) = 0, takže x = 2 nebo x = 3."
+  ],
+  [
+   "Jaký je vzorec pro složené úročení?",
+   "A = P(1 + r/n)^(nt), kde P je počáteční částka."
+  ],
+  [
+   "Jak rychle jede auto, které ujede 150 km za 2 hodiny?",
+   "v = s/t = 75 km/h."
+  ],
+  [
+   "Jak v Pythonu obrátit seznam?",
+   "Kopii vytvoří items[::-1], na místě ho obrátí items.reverse()."
+  ],
+  [
+   "Co dělá příkaz `git stash`?",
+   "Odloží neuložené změny, které lze později obnovit."
+  ],
+  [
+   "Proč v Rustu selže `let x = 5; x += 1;`?",
+   "Proměnná x není měnitelná, napište `let mut x = 5;`."
+  ],
+  [
+   "Jak v SQL spočítat lidi podle města?",
+   "SELECT mesto, COUNT(*) FROM lide GROUP BY mesto;"
+  ],
+  [
+   "Kdy v neděli otevírá bazén?",
+   "Od 9:00 do 18:30, poslední vstup je v 17:45."
+  ],
+  [
+   "Kolik je 18 % z 250?",
+   "45."
+  ],
+  [
+   "Jaké datum bude 30 dní po 12. březnu 2027?",
+   "11. dubna 2027."
+  ],
+  [
+   "Kolik sekund má týden?",
+   "604 800."
+  ],
+  [
+   "Vlak odjíždí ve 14:07 a jede 2 h 55 min. Kdy přijede?",
+   "V 17:02."
+  ],
+  [
+   "Účet 864 Kč dělíme mezi 6 lidí. Kolik platí každý?",
+   "Každý 144 Kč."
+  ],
+  [
+   "Hlavní město Norska?",
+   "Oslo."
+  ],
+  [
+   "7 x 8?",
+   "56."
+  ],
+  [
+   "Díky!",
+   "Není zač."
+  ],
+  [
+   "Už je oběd?",
+   "Hodiny nevidím."
+  ],
+  [
+   "Synonymum pro velký?",
+   "Rozměrný."
+  ],
+  [
+   "Opak slova brzy?",
+   "Pozdě."
+  ],
+  [
+   "Co znamená anglické slovo \"library\"?",
+   "Znamená knihovna."
+  ],
+  [
+   "Jak se španělsky řekne \"dobré ráno\"?",
+   "\"Buenos días\", používá se zhruba do poledne."
+  ],
+  [
+   "Soused mi napsal \"Guten Appetit\". Co to je?",
+   "Německé přání dobré chuti."
+  ],
+  [
+   "Jak je francouzsky \"uvidíme se zítra\"?",
+   "\"À demain\"."
+  ],
+  [
+   "Na jídelním lístku je 米饭. Je to rýže?",
+   "Ano, 米饭 je vařená rýže."
+  ],
+  [
+   "Chystám malou zahrádku na balkoně na východ. Co tam poroste?",
+   "Salát, pažitka, petržel, máta a jahody, ranní slunce jim stačí."
+  ],
+  [
+   "Pomůžete mi naplánovat týden jednoduchých večeří pro dva?",
+   "Uvařte čočkovou polévku, pečenou zeleninu, těstoviny s fazolemi, vejce se špenátem a rýžovou misku."
+  ],
+  [
+   "Jak se připravit na dlouhý let s dítětem?",
+   "Sbalte svačiny, náhradní oblečení, tiché hračky a něco na žvýkání při startu a přistání."
+  ],
+  [
+   "Příští měsíc se stěhujeme. Co udělat nejdřív?",
+   "Objednejte stěhováky, sepište změny adres, vytřiďte věci a sežeňte krabice."
+  ],
+  [
+   "Na kole mi přeskakuje řetěz. Co může být špatně?",
+   "Řetěz může být vytahaný, kazeta opotřebená nebo lanko špatně seřízené."
+  ]
+ ],
+ "de": [
+  [
+   "Wie halte ich Basilikum auf der Fensterbank am Leben?",
+   "Er braucht sechs Stunden Licht, Wasser bei trockener Erde und ausgekniffene Blüten."
+  ],
+  [
+   "Warum muss Brotteig ruhen?",
+   "Das Gluten entspannt sich und die Hefe bildet Gas, so geht der Teig besser auf."
+  ],
+  [
+   "Was packe ich für eine Tageswanderung ein?",
+   "Wasser, Proviant, Regenjacke, Karte und ein kleines Erste-Hilfe-Set."
+  ],
+  [
+   "Wie beseitige ich ein quietschendes Türscharnier?",
+   "Stift herausziehen, reinigen, einen Tropfen Öl auftragen und wieder einsetzen."
+  ],
+  [
+   "Warum treteln Katzen auf Decken?",
+   "Das stammt aus der Kindheit und zeigt meist, dass sie sich sicher fühlen."
+  ],
+  [
+   "Wie merke ich mir Namen auf einer Feier?",
+   "Wiederholen Sie den Namen und verbinden Sie ihn mit etwas Sichtbarem."
+  ],
+  [
+   "Wie beginne ich ein Beschwerdeschreiben?",
+   "Nennen Sie, was Sie wann gekauft haben, den Mangel und Ihre Forderung."
+  ],
+  [
+   "Wie oft sollte man einen Wasserkocher entkalken?",
+   "Alle ein bis drei Monate, bei hartem Wasser öfter."
+  ],
+  [
+   "Warum ist der Himmel abends rot?",
+   "Das Licht legt einen längeren Weg zurück, Blau wird gestreut und Rot bleibt."
+  ],
+  [
+   "Kennen Sie ein ruhiges Hobby?",
+   "Buchbinden, Zeichnen oder Zimmerpflanzen pflegen."
+  ],
+  [
+   "Wie groß ist die Fläche eines Kreises mit 4 cm Radius?",
+   "A = πr², also etwa 50,3 cm²."
+  ],
+  [
+   "Wie löse ich x² - 5x + 6 = 0?",
+   "Als (x-2)(x-3) = 0 schreiben, also x = 2 oder x = 3."
+  ],
+  [
+   "Wie lautet die Zinseszinsformel?",
+   "A = P(1 + r/n)^(nt), wobei P das Startkapital ist."
+  ],
+  [
+   "Wie schnell ist ein Auto, das 150 km in 2 Stunden fährt?",
+   "v = s/t = 75 km/h."
+  ],
+  [
+   "Wie drehe ich in Python eine Liste um?",
+   "items[::-1] erzeugt eine Kopie, items.reverse() ändert die Liste selbst."
+  ],
+  [
+   "Was macht `git stash`?",
+   "Es legt nicht festgeschriebene Änderungen beiseite, um sie später zurückzuholen."
+  ],
+  [
+   "Warum scheitert `let x = 5; x += 1;` in Rust?",
+   "x ist unveränderlich, schreiben Sie `let mut x = 5;`."
+  ],
+  [
+   "Wie zähle ich in SQL Personen je Stadt?",
+   "SELECT stadt, COUNT(*) FROM personen GROUP BY stadt;"
+  ],
+  [
+   "Wann öffnet das Schwimmbad sonntags?",
+   "Von 9:00 bis 18:30 Uhr, letzter Einlass 17:45 Uhr."
+  ],
+  [
+   "Wie viel sind 18 % von 250?",
+   "45."
+  ],
+  [
+   "Welches Datum ist 30 Tage nach dem 12. März 2027?",
+   "Der 11. April 2027."
+  ],
+  [
+   "Wie viele Sekunden hat eine Woche?",
+   "604.800."
+  ],
+  [
+   "Der Zug fährt um 14:07 ab und braucht 2 Std. 55 Min. Wann kommt er an?",
+   "Um 17:02 Uhr."
+  ],
+  [
+   "Wir teilen 86,40 Euro durch 6 Personen. Wie viel zahlt jeder?",
+   "Jeder 14,40 Euro."
+  ],
+  [
+   "Hauptstadt von Norwegen?",
+   "Oslo."
+  ],
+  [
+   "7 x 8?",
+   "56."
+  ],
+  [
+   "Danke!",
+   "Gern geschehen."
+  ],
+  [
+   "Ist schon Mittag?",
+   "Ich sehe keine Uhr."
+  ],
+  [
+   "Synonym für groß?",
+   "Riesig."
+  ],
+  [
+   "Gegenteil von früh?",
+   "Spät."
+  ],
+  [
+   "Was bedeutet das tschechische Wort \"knihovna\"?",
+   "Es heißt Bibliothek oder Bücherregal."
+  ],
+  [
+   "Wie sagt man \"guten Morgen\" auf Spanisch?",
+   "\"Buenos días\", etwa bis Mittag."
+  ],
+  [
+   "Auf der Karte steht \"Bon appétit\". Was heißt das?",
+   "Das ist Französisch für guten Appetit."
+  ],
+  [
+   "Was heißt \"see you tomorrow\" auf Deutsch?",
+   "\"Bis morgen\"."
+  ],
+  [
+   "Im Menü steht 米饭. Ist das Reis?",
+   "Ja, 米饭 ist gekochter Reis."
+  ],
+  [
+   "Ich plane einen kleinen Garten auf einem Ostbalkon. Was wächst dort gut?",
+   "Salat, Schnittlauch, Petersilie, Minze und Erdbeeren mögen die Morgensonne."
+  ],
+  [
+   "Hilfst du mir, eine Woche einfacher Abendessen für zwei zu planen?",
+   "Linsensuppe, Ofengemüse, Nudeln mit Bohnen, Eier mit Spinat und eine Reisschüssel."
+  ],
+  [
+   "Wie bereite ich mich auf einen langen Flug mit Kind vor?",
+   "Snacks, Wechselkleidung, leise Spielsachen und etwas zum Kauen für Start und Landung einpacken."
+  ],
+  [
+   "Wir ziehen nächsten Monat um. Was zuerst?",
+   "Umzugsfirma buchen, Adressänderungen auflisten, aussortieren und Kartons besorgen."
+  ],
+  [
+   "Meine Fahrradkette springt ständig. Woran kann das liegen?",
+   "Die Kette ist gelängt, die Kassette verschlissen oder der Schaltzug verstellt."
+  ]
+ ],
+ "es": [
+  [
+   "¿Cómo mantengo viva la albahaca en la ventana?",
+   "Necesita seis horas de luz, riego cuando la tierra esté seca y quitarle las flores."
+  ],
+  [
+   "¿Por qué debe reposar la masa de pan?",
+   "El gluten se relaja y la levadura produce gas, así la masa sube mejor."
+  ],
+  [
+   "¿Qué llevo a una excursión de un día?",
+   "Agua, algo de comer, un chubasquero, un mapa y un botiquín pequeño."
+  ],
+  [
+   "¿Cómo quito el chirrido de una bisagra?",
+   "Saca el pasador, límpialo, pon una gota de aceite y vuelve a colocarlo."
+  ],
+  [
+   "¿Por qué los gatos amasan las mantas?",
+   "Es un hábito de cachorro y suele indicar que se sienten seguros."
+  ],
+  [
+   "¿Cómo recuerdo los nombres en una fiesta?",
+   "Repite el nombre al oírlo y asócialo con algo que veas."
+  ],
+  [
+   "¿Cómo empiezo una carta de reclamación?",
+   "Indica qué compraste, cuándo, qué falló y qué pides."
+  ],
+  [
+   "¿Cada cuánto se descalcifica un hervidor?",
+   "Cada uno a tres meses, más a menudo si el agua es dura."
+  ],
+  [
+   "¿Por qué el cielo se pone rojo al atardecer?",
+   "La luz atraviesa más aire, el azul se dispersa y queda el rojo."
+  ],
+  [
+   "¿Me sugieres una afición tranquila?",
+   "Encuadernar, dibujar o cuidar plantas de interior."
+  ],
+  [
+   "¿Cuál es el área de un círculo de radio 4 cm?",
+   "A = πr², unos 50,3 cm²."
+  ],
+  [
+   "¿Cómo resuelvo x² - 5x + 6 = 0?",
+   "Factoriza como (x-2)(x-3) = 0, así x = 2 o x = 3."
+  ],
+  [
+   "¿Cuál es la fórmula del interés compuesto?",
+   "A = P(1 + r/n)^(nt), donde P es el capital inicial."
+  ],
+  [
+   "¿A qué velocidad va un coche que recorre 150 km en 2 horas?",
+   "v = s/t = 75 km/h."
+  ],
+  [
+   "¿Cómo invierto una lista en Python?",
+   "items[::-1] crea una copia e items.reverse() la cambia en el sitio."
+  ],
+  [
+   "¿Qué hace `git stash`?",
+   "Guarda aparte los cambios sin confirmar para recuperarlos luego."
+  ],
+  [
+   "¿Por qué falla `let x = 5; x += 1;` en Rust?",
+   "x es inmutable; decláralo con `let mut x = 5;`."
+  ],
+  [
+   "¿Cómo cuento personas por ciudad en SQL?",
+   "SELECT ciudad, COUNT(*) FROM personas GROUP BY ciudad;"
+  ],
+  [
+   "¿Cuándo abre la piscina los domingos?",
+   "De 9:00 a 18:30, con última entrada a las 17:45."
+  ],
+  [
+   "¿Cuánto es el 18 % de 250?",
+   "45."
+  ],
+  [
+   "¿Qué fecha es 30 días después del 12 de marzo de 2027?",
+   "El 11 de abril de 2027."
+  ],
+  [
+   "¿Cuántos segundos tiene una semana?",
+   "604.800."
+  ],
+  [
+   "El tren sale a las 14:07 y tarda 2 h 55 min. ¿Cuándo llega?",
+   "A las 17:02."
+  ],
+  [
+   "Dividimos una cuenta de 86,40 entre 6 personas. ¿Cuánto cada uno?",
+   "14,40 cada uno."
+  ],
+  [
+   "¿Capital de Noruega?",
+   "Oslo."
+  ],
+  [
+   "¿7 x 8?",
+   "56."
+  ],
+  [
+   "¡Gracias!",
+   "De nada."
+  ],
+  [
+   "¿Ya es la hora de comer?",
+   "No veo ningún reloj."
+  ],
+  [
+   "¿Sinónimo de grande?",
+   "Enorme."
+  ],
+  [
+   "¿Lo contrario de temprano?",
+   "Tarde."
+  ],
+  [
+   "¿Qué significa la palabra checa \"knihovna\"?",
+   "Significa biblioteca o librería."
+  ],
+  [
+   "¿Cómo se dice \"buenos días\" en alemán?",
+   "\"Guten Morgen\", por la mañana."
+  ],
+  [
+   "En una tarjeta pone \"Bon appétit\". ¿Qué es?",
+   "Es francés y desea buen provecho."
+  ],
+  [
+   "¿Qué quiere decir \"see you tomorrow\" en español?",
+   "\"Hasta mañana\"."
+  ],
+  [
+   "El menú dice 米饭. ¿Es arroz?",
+   "Sí, 米饭 es arroz cocido."
+  ],
+  [
+   "Quiero un huerto pequeño en un balcón orientado al este. ¿Qué crece bien?",
+   "Lechuga, cebollino, perejil, menta y fresas aprovechan el sol de la mañana."
+  ],
+  [
+   "¿Me ayudas a planear una semana de cenas sencillas para dos?",
+   "Sopa de lentejas, verduras al horno, pasta con alubias, huevos con espinacas y un bol de arroz."
+  ],
+  [
+   "¿Cómo me preparo para un vuelo largo con un niño?",
+   "Lleva tentempiés, ropa de cambio, juguetes silenciosos y algo para masticar al despegar y aterrizar."
+  ],
+  [
+   "Nos mudamos el mes que viene. ¿Qué hacemos primero?",
+   "Reserva la mudanza, apunta los cambios de dirección, descarta lo que no lleves y consigue cajas."
+  ],
+  [
+   "La cadena de mi bicicleta se salta. ¿Qué puede pasar?",
+   "La cadena puede estar estirada, el casete gastado o el cable mal ajustado."
+  ]
+ ],
+ "fr": [
+  [
+   "Comment garder un basilic en vie sur un rebord de fenêtre ?",
+   "Il lui faut six heures de lumière, de l'eau quand la terre est sèche et des fleurs pincées."
+  ],
+  [
+   "Pourquoi la pâte à pain doit-elle reposer ?",
+   "Le gluten se détend et la levure produit du gaz, la pâte lève mieux."
+  ],
+  [
+   "Que mettre dans son sac pour une randonnée d'une journée ?",
+   "De l'eau, un en-cas, une veste de pluie, une carte et une petite trousse de secours."
+  ],
+  [
+   "Comment supprimer le grincement d'une charnière ?",
+   "Retirez l'axe, nettoyez-le, mettez une goutte d'huile et remettez-le."
+  ],
+  [
+   "Pourquoi les chats pétrissent-ils les couvertures ?",
+   "C'est une habitude de chaton qui montre souvent qu'ils se sentent en sécurité."
+  ],
+  [
+   "Comment retenir les prénoms à une soirée ?",
+   "Répétez le prénom et associez-le à quelque chose de visible."
+  ],
+  [
+   "Comment commencer une lettre de réclamation ?",
+   "Dites ce que vous avez acheté, quand, ce qui ne va pas et ce que vous demandez."
+  ],
+  [
+   "À quelle fréquence détartrer une bouilloire ?",
+   "Tous les un à trois mois, plus souvent si l'eau est dure."
+  ],
+  [
+   "Pourquoi le ciel est-il rouge au coucher du soleil ?",
+   "La lumière traverse plus d'air, le bleu se disperse et le rouge reste."
+  ],
+  [
+   "Pouvez-vous me proposer un loisir calme ?",
+   "La reliure, le dessin ou l'entretien de plantes d'intérieur."
+  ],
+  [
+   "Quelle est l'aire d'un cercle de 4 cm de rayon ?",
+   "A = πr², soit environ 50,3 cm²."
+  ],
+  [
+   "Comment résoudre x² - 5x + 6 = 0 ?",
+   "Factorisez en (x-2)(x-3) = 0, donc x = 2 ou x = 3."
+  ],
+  [
+   "Quelle est la formule des intérêts composés ?",
+   "A = P(1 + r/n)^(nt), où P est le capital de départ."
+  ],
+  [
+   "Quelle est la vitesse d'une voiture qui fait 150 km en 2 heures ?",
+   "v = s/t = 75 km/h."
+  ],
+  [
+   "Comment inverser une liste en Python ?",
+   "items[::-1] crée une copie et items.reverse() la modifie sur place."
+  ],
+  [
+   "Que fait `git stash` ?",
+   "Il met de côté les changements non validés pour les reprendre plus tard."
+  ],
+  [
+   "Pourquoi `let x = 5; x += 1;` échoue-t-il en Rust ?",
+   "x est immuable, écrivez `let mut x = 5;`."
+  ],
+  [
+   "Comment compter les personnes par ville en SQL ?",
+   "SELECT ville, COUNT(*) FROM personnes GROUP BY ville;"
+  ],
+  [
+   "Quand la piscine ouvre-t-elle le dimanche ?",
+   "De 9 h à 18 h 30, dernière entrée à 17 h 45."
+  ],
+  [
+   "Combien font 18 % de 250 ?",
+   "45."
+  ],
+  [
+   "Quelle date est-ce 30 jours après le 12 mars 2027 ?",
+   "Le 11 avril 2027."
+  ],
+  [
+   "Combien de secondes dans une semaine ?",
+   "604 800."
+  ],
+  [
+   "Le train part à 14 h 07 et met 2 h 55. Quand arrive-t-il ?",
+   "À 17 h 02."
+  ],
+  [
+   "Nous partageons 86,40 euros à 6. Combien chacun ?",
+   "14,40 euros chacun."
+  ],
+  [
+   "Capitale de la Norvège ?",
+   "Oslo."
+  ],
+  [
+   "7 x 8 ?",
+   "56."
+  ],
+  [
+   "Merci !",
+   "Avec plaisir."
+  ],
+  [
+   "C'est l'heure du déjeuner ?",
+   "Je ne vois pas d'horloge."
+  ],
+  [
+   "Synonyme de grand ?",
+   "Vaste."
+  ],
+  [
+   "Contraire de tôt ?",
+   "Tard."
+  ],
+  [
+   "Que veut dire le mot tchèque « knihovna » ?",
+   "Il signifie bibliothèque."
+  ],
+  [
+   "Comment dit-on « bonjour » le matin en allemand ?",
+   "« Guten Morgen »."
+  ],
+  [
+   "Mon voisin a écrit « buen provecho ». Qu'est-ce que c'est ?",
+   "C'est de l'espagnol et cela veut dire bon appétit."
+  ],
+  [
+   "Comment dire « see you tomorrow » en français ?",
+   "« À demain »."
+  ],
+  [
+   "Le menu indique 米饭. C'est du riz ?",
+   "Oui, 米饭 désigne le riz cuit."
+  ],
+  [
+   "Je prépare un petit jardin sur un balcon orienté à l'est. Qu'est-ce qui y pousse bien ?",
+   "La laitue, la ciboulette, le persil, la menthe et les fraises profitent du soleil du matin."
+  ],
+  [
+   "Peux-tu m'aider à prévoir une semaine de dîners simples pour deux ?",
+   "Soupe de lentilles, légumes au four, pâtes aux haricots, œufs aux épinards et un bol de riz."
+  ],
+  [
+   "Comment préparer un long vol avec un enfant ?",
+   "Emportez des en-cas, des vêtements de rechange, des jouets calmes et de quoi mâcher au décollage."
+  ],
+  [
+   "Nous déménageons le mois prochain. Par quoi commencer ?",
+   "Réservez les déménageurs, listez les changements d'adresse, triez et trouvez des cartons."
+  ],
+  [
+   "La chaîne de mon vélo saute. Quel peut être le problème ?",
+   "La chaîne est peut-être usée, la cassette abîmée ou le câble mal réglé."
+  ]
+ ],
+ "zh": [
+  [
+   "怎样让窗台上的罗勒活得好？",
+   "每天给六小时光照，表土干了再浇水，并摘掉花蕾。"
+  ],
+  [
+   "为什么面团需要静置？",
+   "静置让面筋松弛，酵母产气，面团更容易发起来。"
+  ],
+  [
+   "一日徒步要带什么？",
+   "水、零食、雨衣、地图和一个小急救包。"
+  ],
+  [
+   "门合页吱吱响怎么办？",
+   "抽出销子擦干净，滴一滴油再装回去。"
+  ],
+  [
+   "猫为什么会踩毯子？",
+   "这是幼猫时期的习惯，通常说明它觉得安全。"
+  ],
+  [
+   "聚会上怎样记住别人的名字？",
+   "听到名字后重复一遍，并和看得到的东西联系起来。"
+  ],
+  [
+   "投诉信该怎么开头？",
+   "写明买了什么、何时购买、出了什么问题以及你的要求。"
+  ],
+  [
+   "水壶多久除一次水垢？",
+   "一到三个月一次，水质硬就更勤一些。"
+  ],
+  [
+   "日落时天空为什么是红色的？",
+   "光穿过更厚的空气，蓝光被散射掉，剩下红光。"
+  ],
+  [
+   "能推荐一个安静的爱好吗？",
+   "手工装订、素描或养几盆室内植物。"
+  ],
+  [
+   "半径4厘米的圆面积是多少？",
+   "A = πr²，约50.3平方厘米。"
+  ],
+  [
+   "怎么解 x² - 5x + 6 = 0？",
+   "分解为 (x-2)(x-3) = 0，所以 x = 2 或 x = 3。"
+  ],
+  [
+   "复利公式是什么？",
+   "A = P(1 + r/n)^(nt)，P 是本金。"
+  ],
+  [
+   "汽车两小时行驶150公里，速度是多少？",
+   "v = s/t = 75公里每小时。"
+  ],
+  [
+   "Python 里怎么反转列表？",
+   "items[::-1] 得到副本，items.reverse() 原地修改。"
+  ],
+  [
+   "`git stash` 有什么作用？",
+   "把未提交的改动暂存起来，以后可以恢复。"
+  ],
+  [
+   "Rust 里 `let x = 5; x += 1;` 为什么报错？",
+   "x 是不可变的，应写成 `let mut x = 5;`。"
+  ],
+  [
+   "怎样用 SQL 按城市统计人数？",
+   "SELECT city, COUNT(*) FROM people GROUP BY city;"
+  ],
+  [
+   "游泳馆周日几点开门？",
+   "9:00 到 18:30，最晚 17:45 入场。"
+  ],
+  [
+   "250的18%是多少？",
+   "45。"
+  ],
+  [
+   "2027年3月12日之后30天是哪天？",
+   "2027年4月11日。"
+  ],
+  [
+   "一周有多少秒？",
+   "604800秒。"
+  ],
+  [
+   "火车14:07出发，历时2小时55分，几点到？",
+   "17:02到。"
+  ],
+  [
+   "6个人平摊86.40元，每人多少？",
+   "每人14.40元。"
+  ],
+  [
+   "挪威的首都？",
+   "奥斯陆。"
+  ],
+  [
+   "7乘8？",
+   "56。"
+  ],
+  [
+   "谢谢！",
+   "不客气。"
+  ],
+  [
+   "到午饭时间了吗？",
+   "我看不到时钟。"
+  ],
+  [
+   "“大”的近义词？",
+   "巨大。"
+  ],
+  [
+   "“早”的反义词？",
+   "晚。"
+  ],
+  [
+   "捷克语单词 knihovna 是什么意思？",
+   "意思是图书馆或书柜。"
+  ],
+  [
+   "西班牙语怎么说“早上好”？",
+   "说 Buenos días。"
+  ],
+  [
+   "邻居在卡片上写了 Guten Appetit，是什么意思？",
+   "这是德语，祝你用餐愉快。"
+  ],
+  [
+   "法语的“明天见”怎么说？",
+   "说 À demain。"
+  ],
+  [
+   "What does 米饭 mean on a menu? 我想点它。",
+   "米饭就是煮熟的大米，可以直接点。"
+  ],
+  [
+   "我想在朝东的阳台做个小菜园，种什么好？",
+   "生菜、细香葱、欧芹、薄荷和草莓，上午的阳光就够了。"
+  ],
+  [
+   "能帮我安排两个人一周的简单晚餐吗？",
+   "扁豆汤、烤蔬菜、豆子意面、菠菜炒蛋和盖饭。"
+  ],
+  [
+   "带孩子坐长途飞机要怎么准备？",
+   "带零食、换洗衣物、安静的玩具，起降时给孩子点东西嚼。"
+  ],
+  [
+   "我们下个月搬家，先做什么？",
+   "预订搬家公司，列出要改的地址，清理不带走的东西并准备纸箱。"
+  ],
+  [
+   "自行车链条总是跳齿，可能是什么问题？",
+   "可能是链条拉长、飞轮磨损或变速线没调好。"
+  ]
+ ],
+ "bn": [
+  [
+   "জানালার ধারে তুলসী গাছ বাঁচিয়ে রাখব কীভাবে?",
+   "দিনে ছয় ঘণ্টা আলো দিন, মাটি শুকালে জল দিন আর ফুলের কুঁড়ি ছেঁটে দিন।"
+  ],
+  [
+   "রুটির খামির কেন কিছুক্ষণ রেখে দিতে হয়?",
+   "এতে গ্লুটেন নরম হয় আর ইস্ট গ্যাস তৈরি করে, তাই খামির ভালো ফোলে।"
+  ],
+  [
+   "এক দিনের পাহাড়ি হাঁটায় কী নেব?",
+   "জল, হালকা খাবার, বর্ষাতি, মানচিত্র আর ছোট প্রাথমিক চিকিৎসার বাক্স।"
+  ],
+  [
+   "দরজার কবজার ক্যাঁচক্যাঁচ শব্দ কীভাবে বন্ধ করব?",
+   "পিনটি খুলে মুছে এক ফোঁটা তেল দিয়ে আবার লাগান।"
+  ],
+  [
+   "বিড়াল কেন কম্বল চটকায়?",
+   "এটি ছোটবেলার অভ্যাস, সাধারণত বোঝায় সে নিরাপদ বোধ করছে।"
+  ],
+  [
+   "অনুষ্ঠানে মানুষের নাম মনে রাখব কীভাবে?",
+   "নাম শুনে একবার বলুন আর চোখে পড়ে এমন কিছুর সঙ্গে মিলিয়ে নিন।"
+  ],
+  [
+   "অভিযোগপত্র কীভাবে শুরু করব?",
+   "কী কিনেছেন, কবে, কী সমস্যা এবং কী চান তা লিখুন।"
+  ],
+  [
+   "কেটলির আস্তরণ কতদিন পরপর পরিষ্কার করব?",
+   "এক থেকে তিন মাসে একবার, জল খর হলে আরও ঘনঘন।"
+  ],
+  [
+   "সূর্যাস্তে আকাশ লাল হয় কেন?",
+   "আলো বেশি বাতাস পার হয়, নীল ছড়িয়ে যায় আর লাল থেকে যায়।"
+  ],
+  [
+   "একটি শান্ত শখের কথা বলবেন?",
+   "বই বাঁধাই, ছবি আঁকা বা ঘরের গাছের যত্ন।"
+  ],
+  [
+   "৪ সেমি ব্যাসার্ধের বৃত্তের ক্ষেত্রফল কত?",
+   "A = πr², প্রায় ৫০.৩ বর্গ সেমি।"
+  ],
+  [
+   "x² - 5x + 6 = 0 কীভাবে সমাধান করব?",
+   "(x-2)(x-3) = 0 আকারে লিখলে x = 2 অথবা x = 3।"
+  ],
+  [
+   "চক্রবৃদ্ধি সুদের সূত্র কী?",
+   "A = P(1 + r/n)^(nt), যেখানে P হলো আসল।"
+  ],
+  [
+   "২ ঘণ্টায় ১৫০ কিমি গেলে গাড়ির গতি কত?",
+   "v = s/t = ঘণ্টায় ৭৫ কিমি।"
+  ],
+  [
+   "Python-এ তালিকা উল্টাব কীভাবে?",
+   "items[::-1] একটি কপি দেয়, items.reverse() মূল তালিকাই বদলায়।"
+  ],
+  [
+   "`git stash` কী করে?",
+   "কমিট না করা পরিবর্তন সরিয়ে রাখে, পরে ফিরিয়ে আনা যায়।"
+  ],
+  [
+   "Rust-এ `let x = 5; x += 1;` কেন ব্যর্থ হয়?",
+   "x অপরিবর্তনীয়, তাই `let mut x = 5;` লিখতে হবে।"
+  ],
+  [
+   "SQL-এ শহর অনুযায়ী মানুষ গুনব কীভাবে?",
+   "SELECT city, COUNT(*) FROM people GROUP BY city;"
+  ],
+  [
+   "রবিবারে সাঁতারের পুকুর কখন খোলে?",
+   "সকাল ৯টা থেকে সন্ধ্যা ৬:৩০, শেষ প্রবেশ ৫:৪৫।"
+  ],
+  [
+   "২৫০-এর ১৮% কত?",
+   "৪৫।"
+  ],
+  [
+   "১২ মার্চ ২০২৭-এর ৩০ দিন পরে কোন তারিখ?",
+   "১১ এপ্রিল ২০২৭।"
+  ],
+  [
+   "এক সপ্তাহে কত সেকেন্ড?",
+   "৬,০৪,৮০০।"
+  ],
+  [
+   "ট্রেন ১৪:০৭-এ ছাড়ে আর ২ ঘণ্টা ৫৫ মিনিট লাগে। কখন পৌঁছাবে?",
+   "১৭:০২-এ।"
+  ],
+  [
+   "৮৬৪ টাকা ৬ জনে ভাগ করলে প্রত্যেকে কত দেবে?",
+   "প্রত্যেকে ১৪৪ টাকা।"
+  ],
+  [
+   "নরওয়ের রাজধানী?",
+   "অসলো।"
+  ],
+  [
+   "৭ গুণ ৮?",
+   "৫৬।"
+  ],
+  [
+   "ধন্যবাদ!",
+   "আপনাকেও স্বাগতম।"
+  ],
+  [
+   "দুপুরের খাবারের সময় হলো?",
+   "আমি ঘড়ি দেখতে পাই না।"
+  ],
+  [
+   "বড় শব্দের সমার্থক?",
+   "বিশাল।"
+  ],
+  [
+   "আগে শব্দের বিপরীত?",
+   "পরে।"
+  ],
+  [
+   "চেক শব্দ knihovna মানে কী?",
+   "এর মানে গ্রন্থাগার বা বইয়ের তাক।"
+  ],
+  [
+   "স্প্যানিশে সুপ্রভাত কীভাবে বলে?",
+   "বলে Buenos días।"
+  ],
+  [
+   "প্রতিবেশী কার্ডে Guten Appetit লিখেছে, এটা কী?",
+   "এটি জার্মান ভাষায় ভালোভাবে খাওয়ার শুভেচ্ছা।"
+  ],
+  [
+   "ফরাসিতে কাল দেখা হবে কীভাবে বলে?",
+   "বলে À demain।"
+  ],
+  [
+   "মেনুতে 米饭 লেখা, এটা কি ভাত?",
+   "হ্যাঁ, 米饭 মানে রান্না করা ভাত।"
+  ],
+  [
+   "পূর্বমুখী বারান্দায় ছোট বাগান করব, কী ভালো হবে?",
+   "লেটুস, ধনেপাতা, পুদিনা আর স্ট্রবেরি সকালের রোদে ভালো হয়।"
+  ],
+  [
+   "দুজনের জন্য এক সপ্তাহের সহজ রাতের খাবার ঠিক করে দেবেন?",
+   "ডালের স্যুপ, চুলায় সেঁকা সবজি, শিম দিয়ে পাস্তা, শাক-ডিম আর ভাতের বাটি।"
+  ],
+  [
+   "শিশু নিয়ে লম্বা বিমানযাত্রার প্রস্তুতি কী?",
+   "হালকা খাবার, বাড়তি জামা, শান্ত খেলনা আর ওঠানামার সময় চিবানোর কিছু নিন।"
+  ],
+  [
+   "আগামী মাসে বাড়ি বদলাব, আগে কী করব?",
+   "লোক ঠিক করুন, ঠিকানা বদলের তালিকা করুন, অপ্রয়োজনীয় জিনিস বাদ দিন আর বাক্স জোগাড় করুন।"
+  ],
+  [
+   "সাইকেলের চেন বারবার লাফায়, কী সমস্যা হতে পারে?",
+   "চেন ঢিলে, ক্যাসেট ক্ষয়ে যাওয়া বা তার ঠিকমতো বাঁধা না থাকতে পারে।"
+  ]
+ ],
+ "pl": [
+  [
+   "Jak utrzymać przy życiu bazylię na parapecie?",
+   "Potrzebuje sześciu godzin światła, podlewania po przeschnięciu ziemi i uszczykiwania kwiatów."
+  ],
+  [
+   "Dlaczego ciasto na chleb musi odpocząć?",
+   "Gluten się rozluźnia, a drożdże wytwarzają gaz, więc ciasto lepiej rośnie."
+  ],
+  [
+   "Co zabrać na jednodniową wycieczkę w góry?",
+   "Wodę, przekąskę, kurtkę przeciwdeszczową, mapę i małą apteczkę."
+  ],
+  [
+   "Jak pozbyć się skrzypienia zawiasu?",
+   "Wyjmij trzpień, wytrzyj go, dodaj kroplę oleju i włóż z powrotem."
+  ],
+  [
+   "Dlaczego koty ugniatają koce?",
+   "To nawyk z dzieciństwa i zwykle znaczy, że czują się bezpiecznie."
+  ],
+  [
+   "Jak zapamiętać imiona na przyjęciu?",
+   "Powtórz imię i skojarz je z czymś, co widzisz."
+  ],
+  [
+   "Jak zacząć pismo reklamacyjne?",
+   "Napisz, co i kiedy kupiłeś, jaka jest wada i czego oczekujesz."
+  ],
+  [
+   "Jak często odkamieniać czajnik?",
+   "Co jeden do trzech miesięcy, przy twardej wodzie częściej."
+  ],
+  [
+   "Dlaczego niebo o zachodzie jest czerwone?",
+   "Światło pokonuje dłuższą drogę, błękit się rozprasza i zostaje czerwień."
+  ],
+  [
+   "Czy możesz zaproponować spokojne hobby?",
+   "Introligatorstwo, szkicowanie albo pielęgnacja roślin domowych."
+  ],
+  [
+   "Jakie jest pole koła o promieniu 4 cm?",
+   "P = πr², czyli około 50,3 cm²."
+  ],
+  [
+   "Jak rozwiązać x² - 5x + 6 = 0?",
+   "Rozłóż na (x-2)(x-3) = 0, więc x = 2 lub x = 3."
+  ],
+  [
+   "Jaki jest wzór na procent składany?",
+   "A = P(1 + r/n)^(nt), gdzie P to kwota początkowa."
+  ],
+  [
+   "Jaką prędkość ma auto, które przejedzie 150 km w 2 godziny?",
+   "v = s/t = 75 km/h."
+  ],
+  [
+   "Jak odwrócić listę w Pythonie?",
+   "items[::-1] tworzy kopię, a items.reverse() zmienia listę w miejscu."
+  ],
+  [
+   "Co robi `git stash`?",
+   "Odkłada niezatwierdzone zmiany, żeby przywrócić je później."
+  ],
+  [
+   "Dlaczego `let x = 5; x += 1;` nie działa w Ruście?",
+   "x jest niezmienne, napisz `let mut x = 5;`."
+  ],
+  [
+   "Jak w SQL policzyć osoby w każdym mieście?",
+   "SELECT miasto, COUNT(*) FROM osoby GROUP BY miasto;"
+  ],
+  [
+   "O której basen otwiera się w niedzielę?",
+   "Od 9:00 do 18:30, ostatnie wejście o 17:45."
+  ],
+  [
+   "Ile to 18% z 250?",
+   "45."
+  ],
+  [
+   "Jaka data wypada 30 dni po 12 marca 2027?",
+   "11 kwietnia 2027."
+  ],
+  [
+   "Ile sekund ma tydzień?",
+   "604 800."
+  ],
+  [
+   "Pociąg odjeżdża o 14:07 i jedzie 2 godz. 55 min. Kiedy przyjedzie?",
+   "O 17:02."
+  ],
+  [
+   "Dzielimy rachunek 86,40 zł na 6 osób. Ile płaci każdy?",
+   "Każdy 14,40 zł."
+  ],
+  [
+   "Stolica Norwegii?",
+   "Oslo."
+  ],
+  [
+   "7 x 8?",
+   "56."
+  ],
+  [
+   "Dzięki!",
+   "Nie ma za co."
+  ],
+  [
+   "Czy już pora na obiad?",
+   "Nie widzę zegara."
+  ],
+  [
+   "Synonim słowa duży?",
+   "Wielki."
+  ],
+  [
+   "Przeciwieństwo słowa wcześnie?",
+   "Późno."
+  ],
+  [
+   "Co znaczy czeskie słowo \"knihovna\"?",
+   "Znaczy biblioteka."
+  ],
+  [
+   "Jak powiedzieć \"dzień dobry\" rano po hiszpańsku?",
+   "\"Buenos días\"."
+  ],
+  [
+   "Sąsiad napisał \"Guten Appetit\". Co to jest?",
+   "To niemieckie życzenie smacznego."
+  ],
+  [
+   "Jak po francusku powiedzieć \"do jutra\"?",
+   "\"À demain\"."
+  ],
+  [
+   "W menu jest 米饭. Czy to ryż?",
+   "Tak, 米饭 to gotowany ryż."
+  ],
+  [
+   "Planuję mały ogródek na wschodnim balkonie. Co tam dobrze rośnie?",
+   "Sałata, szczypiorek, pietruszka, mięta i truskawki lubią poranne słońce."
+  ],
+  [
+   "Pomożesz mi zaplanować tydzień prostych kolacji dla dwóch osób?",
+   "Zupa z soczewicy, pieczone warzywa, makaron z fasolą, jajka ze szpinakiem i miska ryżu."
+  ],
+  [
+   "Jak przygotować się do długiego lotu z dzieckiem?",
+   "Spakuj przekąski, ubranie na zmianę, ciche zabawki i coś do żucia na start i lądowanie."
+  ],
+  [
+   "Za miesiąc się przeprowadzamy. Od czego zacząć?",
+   "Zamów ekipę, spisz zmiany adresu, przejrzyj rzeczy i zbierz kartony."
+  ],
+  [
+   "Łańcuch w rowerze przeskakuje. Co może być nie tak?",
+   "Łańcuch może być wyciągnięty, kaseta zużyta albo linka źle ustawiona."
+  ]
+ ]
+}

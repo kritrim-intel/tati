@@ -6,6 +6,8 @@
 //! `MockModel` plays a model that first asks for `delete_all`, which the hook denies, and then
 //! for `add`.
 
+mod common;
+
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -14,7 +16,7 @@ use tati::{
         Agent, Context, DenialReason, Hook, HookError, HookEvent, HookKind, HookOutcome, ToolDenial,
     },
     message::ToolCall,
-    model::{ChatModel, OpenAiCompatClient},
+    model::ChatModel,
     testing::{MockModel, Turn},
     tool::{Tool, ToolContext, ToolError, ToolOutput},
 };
@@ -92,14 +94,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let model: Arc<dyn ChatModel> = match std::env::var("TATI_MODEL") {
         Ok(name) => {
             let mut builder = match std::env::var("TATI_BACKEND").as_deref() {
-                Ok("llama-server") => OpenAiCompatClient::llama_server(&name),
-                _ => OpenAiCompatClient::ollama(&name),
+                Ok("llama-server") => common::llama_server(&name),
+                _ => common::ollama(&name),
             }
             .api_key_env("TATI_API_KEY");
             if let Ok(url) = std::env::var("TATI_BASE_URL") {
                 builder = builder.base_url(url);
             }
-            Arc::new(builder.build()?)
+            builder.build()?
         }
         Err(_) => {
             eprintln!("(no TATI_MODEL set: using a scripted MockModel)");

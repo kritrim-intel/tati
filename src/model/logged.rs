@@ -1,5 +1,6 @@
 //! [`Logged`]: a `tracing` span around the calls of any [`ChatModel`].
 
+use super::types::{ModelInfo, TokenCount};
 use std::fmt;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -20,7 +21,7 @@ use crate::telemetry::Span;
 /// use std::sync::Arc;
 /// use tati::model::{Logged, OpenAiCompatClient};
 ///
-/// let client = OpenAiCompatClient::ollama("qwen3.5:4b").build()?;
+/// let client = OpenAiCompatClient::ollama_openai("qwen3.5:4b").build()?;
 /// let model = Logged::new(Arc::new(client));
 /// # Ok::<(), tati::error::ModelError>(())
 /// ```
@@ -43,6 +44,14 @@ impl fmt::Debug for Logged {
 
 #[async_trait]
 impl ChatModel for Logged {
+    async fn count_tokens(&self, request: &ChatRequest) -> Result<TokenCount, ModelError> {
+        self.inner.count_tokens(request).await
+    }
+
+    async fn model_info(&self) -> Result<ModelInfo, ModelError> {
+        self.inner.model_info().await
+    }
+
     fn wire_request(&self, request: &ChatRequest) -> Result<ChatRequest, ModelError> {
         self.inner.wire_request(request)
     }
