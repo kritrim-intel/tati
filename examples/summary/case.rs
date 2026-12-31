@@ -41,7 +41,6 @@ pub fn task(question: &str, answer: &str) -> String {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Summary {
     pub summary: String,
-    #[serde(default)]
     pub topics: Vec<String>,
 }
 
@@ -65,7 +64,11 @@ pub fn parse(reply: &str) -> Option<Summary> {
     let summary: Summary = serde_json::from_str(text)
         .or_else(|_| serde_json::from_str(&format!("{text}}}")))
         .ok()?;
-    (!summary.summary.trim().is_empty()).then_some(summary)
+    let topics = &summary.topics;
+    let whole = !summary.summary.trim().is_empty()
+        && (1..=3).contains(&topics.len())
+        && topics.iter().all(|t| !t.trim().is_empty());
+    whole.then_some(summary)
 }
 
 pub async fn summarise(
@@ -127,7 +130,8 @@ pub struct Count {
     pub wrong: usize,
     pub unclear: usize,
     pub failed: usize,
-    /// Chinese and Bengali summaries with a topic in another script.
+    /// Chinese and Bengali summaries with a topic that is not mostly in their script. A name
+    /// or an acronym inside such a topic does not count.
     pub topics_script: usize,
 }
 
@@ -199,7 +203,9 @@ pub const WORDS: [(&str, &str, &str); 6] = [
 pub fn guess(text: &str) -> Option<&'static str> {
     let letters = text.chars().filter(|c| c.is_alphabetic()).count().max(1);
     let share = |from: char, to: char| {
-        text.chars().filter(|c| (from..=to).contains(c)).count() * 100 / letters
+        // Letters only: a script's digits say nothing about the language around them.
+        let in_script = |c: &char| c.is_alphabetic() && (from..=to).contains(c);
+        text.chars().filter(in_script).count() * 100 / letters
     };
     if share('\u{4e00}', '\u{9fff}') > 30 {
         return Some("zh");

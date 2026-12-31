@@ -22,7 +22,7 @@ use super::transport::{Transport, pump};
 use super::types::{ChatRequest, ChatResponse, GenerationOptions, ModelInfo, Timing, TokenCount};
 use super::wire::{Facts, Wire};
 use crate::error::ModelError;
-use crate::message::{ContentBlock, Usage};
+use crate::message::{ContentBlock, Message, Usage, result_text};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(300);
 const STREAM_BUFFER: usize = 64;
@@ -340,7 +340,8 @@ impl Core {
 
     /// The raw estimate of a request as it goes on the wire.
     fn estimate(&self, request: &ChatRequest) -> Result<usize, ModelError> {
-        let wire = self.wire_request(request)?;
+        let mut wire = self.wire_request(request)?;
+        note_unsent_documents(&mut wire);
         Ok(request_tokens(
             &CharTokenEstimator::default(),
             &wire,
@@ -510,5 +511,21 @@ impl ChatModel for Core {
             let _ = tx.try_send(Ok(event));
         }
         Ok(replay.boxed())
+    }
+}
+
+/// No built-in wire sends a binary document: the model gets a note in its place. The estimate
+/// charges for that note, not for the file.
+fn note_unsent_documents(request: &mut ChatRequest) {
+    for message in &mut request.messages {
+        if let Message::Tool { blocks, .. } = message {
+            for block in blocks {
+                if matches!(block, ContentBlock::Document { .. }) && block.as_text().is_none() {
+                    // The same words the wire sends.
+                    let note = result_text("", std::slice::from_ref(block), |_| true);
+                    *block = ContentBlock::text(note);
+                }
+            }
+        }
     }
 }

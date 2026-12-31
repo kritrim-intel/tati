@@ -915,17 +915,31 @@ impl Run {
                         .await?;
                     continue;
                 }
+                // The retry without thinking was refused. A cut reply is worth keeping over
+                // any such refusal, since a client may word its own. Only the default
+                // wording is known to be that refusal: after any other, the run has failed.
                 Call::Failed(error)
                     if self.without_thinking
-                        && self.unasked.is_some()
-                        && refuses_thinking_off(&error) =>
+                        && matches!(error, ModelError::InvalidRequest(_))
+                        && self
+                            .unasked
+                            .as_ref()
+                            .is_some_and(|(_, cut)| *cut || refuses_thinking_off(&error)) =>
                 {
                     let Some((kept, cut)) = self.unasked.take() else {
                         unreachable!("checked by the guard");
                     };
                     if cut {
                         self.ctx.messages.push(kept.clone());
-                        return Ok(Finish::new(FinishReason::MaxTokens, Some(kept)));
+                        if refuses_thinking_off(&error) {
+                            return Ok(Finish::new(FinishReason::MaxTokens, Some(kept)));
+                        }
+                        self.emit(AgentEvent::Error(error.clone())).await?;
+                        return Ok(Finish {
+                            reason: FinishReason::Error,
+                            message: Some(kept),
+                            error: Some(error),
+                        });
                     }
                     let error = ModelError::EmptyReply { reasoned: true };
                     self.emit(AgentEvent::Error(error.clone())).await?;

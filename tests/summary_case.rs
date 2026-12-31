@@ -88,6 +88,26 @@ async fn a_reply_that_cannot_be_stored_is_unreadable_and_is_asked_once() {
             said(r#"{"summary": " "}"#, "", "stop"),
             "not the asked-for JSON",
         ),
+        (
+            said(r#"{"summary": "Oslo."}"#, "", "stop"),
+            "not the asked-for JSON",
+        ),
+        (
+            said(r#"{"summary": "Oslo.", "topics": []}"#, "", "stop"),
+            "not the asked-for JSON",
+        ),
+        (
+            said(r#"{"summary": "Oslo.", "topics": [" "]}"#, "", "stop"),
+            "not the asked-for JSON",
+        ),
+        (
+            said(
+                r#"{"summary": "Oslo.", "topics": ["a","b","c","d"]}"#,
+                "",
+                "stop",
+            ),
+            "not the asked-for JSON",
+        ),
         (said("", "", "stop"), "empty"),
         (said("", "The user asked about Norway.", "stop"), "empty"),
         (
@@ -179,6 +199,12 @@ fn the_language_of_a_summary_is_guessed_or_left_unclear() {
         assert_eq!(guess(text), Some(language), "{text}");
     }
     assert_eq!(guess("Oslo."), None);
+    assert_eq!(
+        guess(
+            "The answer is \u{9e7}\u{9e8}\u{9e9}\u{9ea}\u{9eb}\u{9ec}\u{9ed}\u{9ee}\u{9ef}\u{9e6} and that was what the user asked."
+        ),
+        Some("en")
+    );
     let mut seen = std::collections::HashSet::new();
     for word in WORDS.iter().flat_map(|(_, list, _)| list.split(' ')) {
         assert!(seen.insert(word), "{word} is in two lists");

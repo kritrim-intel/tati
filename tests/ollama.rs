@@ -10,7 +10,9 @@ use common::{StubReply, StubServer};
 use serde_json::{Value, json};
 use tati::{
     error::ModelError,
-    message::{ContentBlock, ImageFormat, ImageSource, Message, ToolCall},
+    message::{
+        ContentBlock, DocumentFormat, DocumentSource, ImageFormat, ImageSource, Message, ToolCall,
+    },
     model::{
         ChatModel, ChatRequest, ChatResponse, FinishReason, GenerationOptions, ModelInfo,
         OllamaBuilder, OllamaClient, ResponseFormat, StreamAccumulator, Thinking, ToolChoice,
@@ -337,4 +339,31 @@ async fn facts_the_server_leaves_out_stay_unknown() {
     let mut expected = ModelInfo::default();
     expected.context_window = Some(4_096);
     assert_eq!(client(&stub).model_info().await, Ok(expected));
+}
+
+#[tokio::test]
+async fn a_binary_document_that_is_not_sent_is_not_counted() {
+    let stub = StubServer::start(Vec::new()).await;
+    let client = client(&stub);
+    let count = async |block: ContentBlock| {
+        let result = Message::Tool {
+            call_id: "c".into(),
+            tool_name: "read".into(),
+            content: "done".into(),
+            is_error: false,
+            blocks: vec![block],
+        };
+        let request = ChatRequest::new(vec![Message::user("go"), result]);
+        client.count_tokens(&request).await.unwrap()
+    };
+
+    let pdf = |data: String| ContentBlock::Document {
+        name: "a.pdf".into(),
+        format: DocumentFormat::Pdf,
+        source: DocumentSource::Base64(data),
+    };
+    let note = ContentBlock::text("[document `a.pdf` not shown: this model cannot read it]");
+    let noted = count(note).await;
+    assert_eq!(count(pdf("AAAA".into())).await, noted);
+    assert_eq!(count(pdf("A".repeat(1 << 20))).await, noted);
 }

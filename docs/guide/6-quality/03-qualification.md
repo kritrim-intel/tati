@@ -121,14 +121,19 @@ TATI_GRADE=replies.jsonl cargo run --release --example summary_case  # count the
 **Gate: passed.** `OllamaClient` may have at most one more unreadable reply per language and
 model than the worse of two runs on `/v1`. All 16 cells are within it. No call failed.
 
-Unreadable replies (not the asked-for JSON), of 40 per language; languages not listed had none:
+Unreadable replies (not the asked-for JSON, which needs a summary and one to three topics), of 40
+per language; languages not listed had none:
 
-| Model and path | cs | zh | pl |
-| --- | ---: | ---: | ---: |
-| 4B, `OllamaClient` | 2 | 1 | 1 |
-| 4B, `/v1`, both runs | 1 | 1 | 1 |
-| 4B, `LlamaServerClient` | 2 | 0 | 0 |
-| 9B, all paths | 0 | 0 | 0 |
+| Model and path | cs | de | fr | zh | bn | pl |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4B, `OllamaClient` | 3 | 0 | 0 | 1 | 0 | 1 |
+| 4B, `/v1`, first run | 1 | 0 | 0 | 1 | 0 | 1 |
+| 4B, `/v1`, second run | 2 | 0 | 0 | 1 | 0 | 1 |
+| 4B, `LlamaServerClient` | 2 | 1 | 1 | 0 | 1 | 0 |
+| 9B, all paths | 0 | 0 | 0 | 0 | 0 | 0 |
+
+The saved replies were counted again after the parser was made to require the topics; no model
+was run again.
 
 Summaries in the wrong language, of 40 (no pass mark, reported):
 
@@ -137,7 +142,7 @@ Summaries in the wrong language, of 40 (no pass mark, reported):
 | 4B, `OllamaClient` | 1 | 3 | 1 | 0 | 1 | 4 | 4 | 2 |
 | 4B, `/v1`, first run | 0 | 4 | 1 | 0 | 1 | 4 | 4 | 2 |
 | 4B, `/v1`, second run | 0 | 3 | 1 | 0 | 1 | 4 | 4 | 2 |
-| 4B, `LlamaServerClient` | 0 | 6 | 1 | 0 | 1 | **15** | **33** | 5 |
+| 4B, `LlamaServerClient` | 0 | 6 | 1 | 0 | 1 | **15** | **32** | 5 |
 | 9B, `OllamaClient` | 0 | 2 | 1 | 0 | 1 | 4 | 0 | 1 |
 | 9B, `/v1`, both runs | 0 | 2 | 1 | 0 | 1 | 4 | 0 | 1 |
 | 9B, `LlamaServerClient` | 0 | 1 | 1 | 0 | 1 | 5 | 0 | 1 |
