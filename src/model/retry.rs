@@ -6,6 +6,7 @@
 //! deterministic in tests. Cancellation needs no extra plumbing: the agent loop drops the
 //! model future when a run is cancelled, which drops the pending backoff sleep.
 
+use super::types::WindowShrink;
 use super::types::{ModelInfo, TokenCount};
 use std::future::{Future, poll_fn};
 use std::pin::Pin;
@@ -912,6 +913,10 @@ impl ChatModel for Retry {
 
     fn sends_reasoning(&self) -> bool {
         self.inner.sends_reasoning()
+    }
+
+    fn smaller_window(&self, request: &ChatRequest) -> Option<WindowShrink> {
+        self.inner.smaller_window(request)
     }
 
     async fn chat(&self, request: ChatRequest) -> Result<ChatResponse, ModelError> {

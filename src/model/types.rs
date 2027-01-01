@@ -131,6 +131,16 @@ impl GenerationOptions {
     }
 }
 
+/// A smaller context window a model can run a request in, as answered by
+/// [`ChatModel::smaller_window`](super::ChatModel::smaller_window).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowShrink {
+    /// The window the request would use now, in tokens.
+    pub from: u32,
+    /// The smaller window to set in [`ChatRequest::context_window`].
+    pub to: u32,
+}
+
 /// One request to a chat model.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ChatRequest {
@@ -158,6 +168,11 @@ pub struct ChatRequest {
     /// `tool_choice` while it is `Any` or `Tool`.
     #[serde(default)]
     pub extra: Map<String, Value>,
+    /// A smaller context window for this request only, in tokens. Only a client that sets
+    /// the window itself ([`OllamaClient`](super::OllamaClient)) uses it, and never to make
+    /// the window larger than its own. The agent loop sets it after an out-of-memory failure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u32>,
     /// Who watches `Retry` backoffs for this request. Not serialized and ignored by
     /// equality; see [`RetryObserver`](super::RetryObserver).
     #[serde(skip)]

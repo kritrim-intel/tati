@@ -301,6 +301,17 @@ pub(crate) fn run_event(event: &AgentEvent) {
             shortened_results,
             "context trimmed"
         ),
+        AgentEvent::WindowShrunk {
+            iteration,
+            from,
+            to,
+        } => tracing::warn!(
+            target: "tati",
+            iteration,
+            from,
+            to,
+            "out of memory: window shrunk"
+        ),
         AgentEvent::ContextSummarized {
             iteration,
             summarised_messages,

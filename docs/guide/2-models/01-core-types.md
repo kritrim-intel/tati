@@ -39,7 +39,7 @@ across the model calls of a run.
 | --- | --- |
 | `RateLimit { retry_after, message }` | throttled; the hint is kept for a later retry wrapper |
 | `ContextOverflow(msg)` | the prompt does not fit; trim history and retry |
-| `OutOfMemory(msg)` | the server had no memory for the model; use a smaller model or window |
+| `OutOfMemory(msg)` | the server had no memory for the model; the agent loop [tries a smaller window once](02-model-client.md#out-of-memory), else use a smaller model or window |
 | `Auth(msg)` | missing or rejected credentials |
 | `InvalidRequest(msg)` | malformed request, unknown model, unsupported option |
 | `Api { status, body, retry_after }` | any other failed status |

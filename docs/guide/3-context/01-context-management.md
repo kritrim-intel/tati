@@ -184,3 +184,8 @@ per-message priority beyond the task. The estimate and the server's own count di
 the retry loop are the safety margin. Live check: run the example with `TATI_MODEL` and a
 small `TATI_CTX`, or the opt-in test with `TATI_LIVE_LLAMA_SERVER_MODEL` and `TATI_CTX` set
 (`cargo test --test context live_context_window`).
+
+## Out of memory
+
+A server out of memory is not an overflow. The agent can try once in a smaller window. With a
+context policy it trims to that window; without one nothing is trimmed. See [out of memory](../2-models/02-model-client.md#out-of-memory).

@@ -2,6 +2,7 @@
 //! behaviour. The public clients wrap [`Core`] and differ only in their [`Wire`] and in the
 //! settings their builders offer.
 
+use super::types::WindowShrink;
 use std::fmt;
 use std::future::poll_fn;
 use std::sync::Arc;
@@ -220,6 +221,13 @@ macro_rules! model_client {
                 self.core.sends_reasoning()
             }
 
+            fn smaller_window(
+                &self,
+                request: &crate::model::ChatRequest,
+            ) -> Option<crate::model::WindowShrink> {
+                self.core.smaller_window(request)
+            }
+
             async fn chat(
                 &self,
                 request: crate::model::ChatRequest,
@@ -431,6 +439,10 @@ impl ChatModel for Core {
     fn sends_reasoning(&self) -> bool {
         // The prompt protocol rewrites the history without it.
         !matches!(self.tool_call_mode, ToolCallMode::PromptJson) && self.wire.sends_reasoning()
+    }
+
+    fn smaller_window(&self, request: &ChatRequest) -> Option<WindowShrink> {
+        self.wire.smaller_window(request.context_window)
     }
 
     async fn chat(&self, request: ChatRequest) -> Result<ChatResponse, ModelError> {

@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.6.0
+
+- On `ModelError::OutOfMemory` before any output, the agent shrinks the context window to half
+  (never below 2,048 tokens) and tries the call once more. Only `OllamaClient` can shrink; the
+  smaller window lasts for that run. Without a context policy nothing is trimmed, so only a
+  history that fits the smaller window is retried. A model Ollama keeps loaded may keep its
+  window (seen with an MLX model), so the smaller one counts from the next load.
+- `ChatModel::smaller_window`, `ChatRequest::context_window`, `AgentEvent::WindowShrunk`.
+
+### Upgrade notes
+
+- **Breaking:** code that builds `ChatRequest` as a struct literal must set `context_window`,
+  or use `ChatRequest::new`.
+- Forward `smaller_window` in your own `ChatModel` wrapper, or it hides the recovery.
+
 ## 0.5.0
 
 - One client per server: `OllamaClient` (Ollama's own API, with the window set by the client),
