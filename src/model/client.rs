@@ -5,10 +5,13 @@
 use super::types::WindowShrink;
 use std::fmt;
 use std::future::poll_fn;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
+use futures_core::Stream;
 use serde_json::Value;
 
 use super::ChatModel;
@@ -448,6 +451,7 @@ impl ChatModel for Core {
     async fn chat(&self, request: ChatRequest) -> Result<ChatResponse, ModelError> {
         let estimated = self.learnable(&request);
         let (request, decode) = self.prepare(request)?;
+        let limit = self.wire.prompt_limit(&request);
         let response = self.raw_chat(&request).await?;
         if let Some(estimated) = estimated
             && matches!(
@@ -457,6 +461,11 @@ impl ChatModel for Core {
         {
             self.correction
                 .observe(estimated, response.usage.input_tokens);
+        }
+        if let Some(limit) = limit
+            && response.usage.input_tokens > limit
+        {
+            return Err(over_window(response.usage.input_tokens, limit));
         }
         if decode {
             prompt_tools::decode(response)
@@ -468,9 +477,19 @@ impl ChatModel for Core {
     async fn chat_stream(&self, request: ChatRequest) -> Result<ChatStream, ModelError> {
         let estimated = self.learnable(&request);
         let (request, decode) = self.prepare(request)?;
+        let limit = self.wire.prompt_limit(&request);
         let mut stream = self.raw_stream(&request).await?;
         if let Some(estimated) = estimated {
             stream = self.correction.watch(stream, estimated);
+        }
+        // Outside the correction, which learns from a refused reply too.
+        if let Some(limit) = limit {
+            stream = Box::pin(Bounded {
+                stream,
+                limit,
+                over: None,
+                done: false,
+            });
         }
         if !decode {
             return Ok(stream);
@@ -523,6 +542,45 @@ impl ChatModel for Core {
             let _ = tx.try_send(Ok(event));
         }
         Ok(replay.boxed())
+    }
+}
+
+fn over_window(tokens: u64, limit: u64) -> ModelError {
+    ModelError::ContextOverflow(format!(
+        "the server read a prompt of {tokens} tokens, more than the window of {limit} asked for"
+    ))
+}
+
+/// A stream whose end is an overflow if its usage reports more prompt tokens than `limit`.
+/// The usage passes through first, since the server spent it.
+struct Bounded {
+    stream: ChatStream,
+    limit: u64,
+    over: Option<u64>,
+    done: bool,
+}
+
+impl Stream for Bounded {
+    type Item = Result<StreamEvent, ModelError>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        if self.done {
+            return Poll::Ready(None);
+        }
+        let next = self.stream.as_mut().poll_next(cx);
+        match &next {
+            Poll::Ready(Some(Ok(StreamEvent::Usage(usage)))) if usage.input_tokens > self.limit => {
+                self.over = Some(usage.input_tokens);
+            }
+            Poll::Ready(Some(Ok(StreamEvent::MessageStop { .. }))) => {
+                if let Some(tokens) = self.over {
+                    self.done = true;
+                    return Poll::Ready(Some(Err(over_window(tokens, self.limit))));
+                }
+            }
+            _ => {}
+        }
+        next
     }
 }
 

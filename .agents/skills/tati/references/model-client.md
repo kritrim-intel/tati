@@ -41,6 +41,9 @@ idle gap for streams), `http_client(reqwest::Client)`, `capabilities(ModelCapabi
 optional. It always sends `truncate: false` and `shift: false`, so a prompt that does not fit
 is `ContextOverflow`, and it sends `top_k` and `min_p`. `model_info` reads `/api/show`.
 Refused: a `/v1` URL, a forced tool choice, an image given as a URL.
+Ollama's MLX runner ignores `num_ctx` as a limit (seen on 0.40.16): the client also returns
+`ContextOverflow` when the reported prompt tokens are past the window, after the server answered, so
+an agent run ends without a retry. Use a `ContextPolicy`.
 Every other preset refuses `context_size` and `keep_alive`. Live tests:
 `TATI_LIVE_OLLAMA_API=native`; eval: `TATI_BACKEND=ollama-native`.
 

@@ -488,6 +488,11 @@ fn frame(line: &[u8]) -> Option<String> {
 }
 
 impl Wire for OllamaWire {
+    /// Ollama's MLX runner takes `num_ctx` as a hint and reads a longer prompt anyway.
+    fn prompt_limit(&self, request: &ChatRequest) -> Option<u64> {
+        Some(u64::from(self.window(request.context_window)))
+    }
+
     fn smaller_window(&self, current: Option<u32>) -> Option<WindowShrink> {
         let from = self.window(current);
         let to = (from / 2).max(SMALLEST_WINDOW);
