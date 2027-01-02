@@ -4,7 +4,7 @@ For current priorities and open tracking issues, see [roadmap status](status.md)
 
 Status: proposed, revised after a read-only Codex review. Milestone 3 (hooks, sessions, memory,
 `as_tool`, delegation, workflow) is on `main`. Tati now captures evaluation trajectories;
-reward export remains in Kritrim OS.
+reward export remains in the consuming application.
 
 ## Goal
 
@@ -90,7 +90,7 @@ Split in two.
 
 - Verify from the packaged crate, not the working tree: `cargo package`, model-free CI, doctests
   from a fresh checkout.
-- Scrub local paths, agentbyte and Kritrim references (`AGENTS.md` mentions a sibling Strands
+- Scrub local paths, agentbyte and private project references (`AGENTS.md` mentions a sibling Strands
   checkout). Replace the private remote with the public one.
 - Add public repository metadata, a CHANGELOG, Strands Apache-2.0 notice if material was copied,
   and check MIT ownership and provenance.
@@ -101,7 +101,7 @@ OpenAI and Anthropic are planned, not part of this milestone: see
 
 ## Out of scope
 
-Reward export (Kritrim OS), training, graphs and checkpoints in workflow, vector
+Reward export (host application), training, graphs and checkpoints in workflow, vector
 stores, cloud telemetry.
 
 ## Risks

@@ -9,7 +9,7 @@
 
 **Tag legend used throughout.** [S] verified in source and in a named test (TaTi tests were run; comparator tests were read, not run). [C] verified in source only, no test. [D] documented guarantee (docs or release notes). [E] example or sample code only, not an API guarantee. [I] my inference. [—] looked for and not found. A [—] marks a gap in my reading, not proof of absence.
 
-**Citation style.** TaTi: `file:line` or `file` + symbol, relative to `https://github.com/kritrim-intel/tati/blob/28e61342691d342916c0fdde21855963a04fc43c/`. Kritrim OS: `KO:path`. AgentByte and Strands Rust are local checkouts with no web URLs, cited as `agentbyte:path` and `strands:path`. External sources are linked inline and listed in section 13.
+**Citation style.** TaTi: `file:line` or `file` + symbol, relative to `https://github.com/kritrim-intel/tati/blob/28e61342691d342916c0fdde21855963a04fc43c/`. AgentByte and Strands Rust are local checkouts with no web URLs, cited as `agentbyte:path` and `strands:path`. External sources are linked inline and listed in section 13.
 
 ---
 
@@ -24,8 +24,6 @@
 **Pattern (b), reviewers: ship a `Review` combinator step with a deterministic reviewer by default and a model reviewer off by default.** The verdict is `Accept`, `Revise { feedback }` or `Reject { reason }`. A deterministic reviewer is the default, a model reviewer is opt-in, and a human reviewer uses the existing `Pause`. The defaults are `max_rounds` 2, an explicit exhaustion policy, stall detection, and a reviewer failure that fails closed. The evidence against small-model self-critique is strong. Without an external signal, self-correction lowered Llama-2's GSM8K score from **62.0 to 36.5** after two rounds ([Huang et al.](https://arxiv.org/html/2310.01798v2)). A Gemma-7B self-verifier added **+0.4 points** where a GPT-4 verifier added +6.2 ([arXiv 2404.17140](https://arxiv.org/html/2404.17140v2)). The model reviewer turns on in a preset only after a measured gate. The gate thresholds in section 5 are proposals that need owner confirmation.
 
 **Pattern (c), history and final answer: each of the owner's two claims holds only in part.** AgentByte's shared log does keep complete call/result pairs, and code enforces that. But its *default* handoff flattens history into one text transcript, which loses tool names and arguments. No API source found rejects a correctly paired full cycle. What gets rejected is a half cycle (orphan result or dangling call), a reasoning item sent to a different model, or, on Anthropic, tool blocks in a request that declares no tools. Ollama and llama.cpp check message shape, not tool identity, so their failure is silent quality loss rather than an HTTP 400. TaTi already strips half cycles and reasoning in `clean()`. It should add a `ToolExchanges { Keep, AsNotes, Drop }` setting beside `HistoryInheritance`, an opt-in `Summary` setting, an automatic `Keep -> AsNotes` downgrade when the receiver lacks the tools, and a `FinalResponder { LastAgent (default), Forward { from }, Synthesize }`. LangGraph measured that letting a supervisor paraphrase a worker was the main loss in its benchmark. Forwarding the worker's message verbatim gave a **nearly 50% improvement** ([LangChain](https://www.langchain.com/blog/benchmarking-multi-agent-architectures)).
-
-**Kritrim OS needs none of fan-out, handoff or final-responder logic today, and its first TaTi slice is unchanged.** Kritrim has no sub-agents, planner or handoff, its TaTi adoption was deferred on the record, and its Brain job queue already gives it per-item durability. The one new pattern with a plausible near-term fit is the `Review` combinator with deterministic, code-side checks for single-purpose Brain agents that today do "one checked call plus one corrective retry" [I]. The first proof is still a request-equality adapter test, followed by the fact extractor through a one-step TaTi workflow with byte-identical cassette replay.
 
 **Honest limits.** Every concurrency default, item cap, round cap and gate threshold here is an estimate, not a measurement. Five measured or exploratory tickets exist to replace them: GPU calibration, fan-out measurement, planner reliability, the reviewer gate, and live template replay on Qwen3.5 9B and Gemma 4 e2b. The Qwen3.5 and Gemma 4 chat templates could not be downloaded, several GitHub APIs were blocked, and many framework docs were read through summaries. Section 12 lists everything unverified.
 
@@ -559,70 +557,6 @@ let step = HandoffStep::new(registry)
 
 ---
 
-## 8. Kritrim OS adoption map: none of the three patterns is needed now; deterministic review is the nearest fit
-
-**Conclusion.** Very little of the Kritrim harness should be replaced, and the three new patterns do not change the migration order. Kritrim does not depend on TaTi. Its `crates/harness` has only `serde`, `serde_json` and `sha2`, and `import_direction.rs` fails the build if `tokio` or `reqwest` appear (KO:`crates/harness/tests/import_direction.rs`). TaTi can therefore live only in the root crate or a new adapter crate. Adoption was deferred on the record: Brain build-plan decision 18 (2026-12-15); spec 0005 row 2026-12-16 ("adopting tati would change request construction for every cassette"); spec 0022 row 2026-12-18, which was based on TaTi's own assessment, "not a head-to-head run", and states that nothing in S15c-S16 depends on it.
-
-### 8.1 Does Kritrim need each pattern now? (all inference [I])
-
-| Pattern | Kritrim need today | Reason |
-|---|---|---|
-| (a) Plan, map, synthesize | **No** | No planner or sub-agents in any spec. The Brain job queue (`brain_jobs`, leases, idempotency keys) already gives per-item durability across jobs; a TaTi map inside a job would duplicate it |
-| Handoff, `ToolExchanges`, `FinalResponder` | **No** | A specialist persona is prompt layering on one model call, not a transfer of control. The chat loop has one agent, so there is no history to hand over |
-| (b) `Review` with deterministic checks | **Plausible, after migration slice 2** | Brain agents already do "checked output plus one corrective retry" with code-side checks: the persona creator (checked JSON, banned-pattern lint, one retry, never persisted without user approval); the router chat arm (checked JSON, one retry); the rule proposer (verbatim-quote and number checks in code). The consumer notes list "a hard code-side validator hook" as a wanted capability. `Review(step, Validate(rule::check)).max_rounds(1)` is the same shape, and `Reviewer::Human` maps to the persona approval |
-| Model reviewer | **No** | Kritrim's rule is that code, not the model, validates proposals. That matches the evidence in 5.2 |
-
-Adopting `Review` in Kritrim has one hard condition: the corrective message must reproduce `ask_checked`'s fixed retry bytes exactly, or cassette replay breaks. It belongs after slice 2, behind the same byte-identical gate.
-
-### 8.2 Component map
-
-| Kritrim component | Nearest TaTi feature | Class |
-|---|---|---|
-| `harness::agent::{ask, ask_checked}` | `Agent`, `output_checked`; later `Review(Validate)` | **Keep now; adapt later** behind a flag. TaTi requests lack `num_ctx` and `priority` |
-| Model port `ChatModel`/`CompletionRequest` | `tati::model::ChatModel`, `ChatRequest.extra` | **Adapt**: TaTi `ChatModel` over Kritrim's gated model |
-| Native Ollama and llama.cpp adapters | `OpenAiCompatClient` | **Keep**: native `/api/chat` sets `num_ctx`/`think`/`format` |
-| Chat run loop, profiles, limits | `Agent::run`, `RunLimits`, hooks | **Keep** |
-| Context assembly (tiered, Soul/pins, Czech estimator) | `ContextPolicy`, `TokenEstimator` | **Keep**; inject Kritrim's estimator if TaTi agents are used |
-| Tool approval (10-minute in-memory wait) | `Pause`, durable answers | **Keep**; adapt only if approvals must survive restart (no spec requires it) |
-| Cancellation (`CancelToken`) | `CancellationToken` | **Adapt**: bridge both ways |
-| Run manager, SSE, session store, fenced commit | `Session`/`SessionStore` | **Keep** |
-| Job queue and leases | `CheckpointStore::claim`, idempotency key | **Keep queue; adapt** step execution |
-| `ModelGate` with priority and preemption | `ConcurrencyLimit` (FIFO) | **Keep**; wrap as `ChatModel` |
-| Retry (job attempts, `shrink_window`) | `Retry` middleware | **Keep**; do not stack both |
-| Single-purpose Brain agents with code validators | `Workflow` of `AgentStep`; `Review(Validate)` | **Keep validation code; adapt the shell** |
-| Deterministic blocking steps | `function_step` | **Keep** |
-| Cassette/bench and statistics | `MockModel`, `eval` | **Keep**; adapt only a trajectory recorder via `Hook` |
-| Content-free event surface | `AgentEvent`, `WorkflowEvent` | **Adapt**: filter at the adapter; new review/map events must stay content-free |
-| Persona policy, Soul, memory, proposals | `memory::*` | **Keep** |
-| Delegation, planner, handoff, map, final responder | Sections 3-6 | **None today** |
-
-### 8.3 What belongs in TaTi versus Kritrim
-
-| Belongs in TaTi (reusable) | Stays in Kritrim OS |
-|---|---|
-| Step-runner contract plus store conformance kit | Brain job kinds, ordering, key formats, `not_before`, dead letters, schema |
-| Typed handoff; bounded plan/validate/revise; `map`, join policies, synthesizer envelope | Persona and Soul layering, `ReadPolicy`, proposals, probation, delete-forever suppression |
-| `Review` combinator, `Verdict`, reviewer kinds, round cap, fail-closed rule | The validators themselves (`rule::check`, banned-pattern lint, verbatim-quote and number checks) |
-| Transfer contract: `HistoryInheritance` × `ToolExchanges`, `clean()` invariants, `FinalResponder` | Chat-over-background priority policy |
-| Propagated cancellation and budget accounting | Tiered context, Czech factor, executor leases, SSE, outbox, bench statistics |
-| Later: optional admission trait (default FIFO); model-call record/replay seam | Trajectory and reward export; native Ollama request shaping |
-
-### 8.4 Lowest-risk migration order (unchanged)
-
-| Step | Content | Gate | Risk |
-|---|---|---|---|
-| 0 | Decision record: missing spec 0005 entry for the TaTi dependency; acceptance contract (`cargo test -p kritrim --features bench --test extract_wrapper`; committed `scores.jsonl`/`result.json` replay byte for byte) | Owner decision | None |
-| 1 | Adapter crate, off by default: TaTi `ChatModel` over the gated model; prove a TaTi request maps to the same `CompletionRequest` bytes (`think`, temperature 0, seed 7, `num_ctx`, `max_output_tokens`, priority) | Request-equality test | Answers the riskiest question first |
-| 2 (**first slice**) | Fact extractor through a one-step TaTi workflow; `ask_checked`'s one retry reproduced exactly | S2 byte-identical replay | Low blast radius |
-| 3 | Host SQLite `CheckpointStore` (lease token as claim, `brain_jobs.idempotency_key` as key) | Existing runner preemption tests pass unchanged | Needs conformance kit (T6) |
-| 3b (optional, new) | One proposer or creator agent wrapped in `Review(Validate)` | Same replay gate; event surface stays content-free | Low-medium |
-| 4 (optional) | Two-step extract → episode workflow per tick | `restart_mid_job` double-episode fixture | Medium |
-| Never in phase one | Chat loop, approval, context assembly, executors, gate, bench port | n/a | n/a |
-
-Kritrim needs from TaTi, in priority order: a stable API or pinned revision; no default-feature dependency growth; native `num_ctx` (or confirmation that `extra` suffices, unverified); a per-step crash contract that maps to lease expiry and attempts; later an admission trait and a replay seam. reqwest 0.13 (TaTi) vs 0.12 (Kritrim, unverified) and sync Kritrim tools vs async TaTi tools remain unresolved.
-
----
-
 ## 9. Delivery plan: one dependency-ordered list of draft tickets
 
 **Conclusion.** The smallest slice that validates the architecture is still T2, the nested derived-run spike with a real kill test. Everything else builds on its outcome. History tickets (T7, T8) and the review combinator (T13) need no planner and can start early. Five tickets marked **[M]** are measured or exploratory, and they replace estimates with the owner's data. All are DRAFTS. "#13" is the existing one-line backlog issue; no existing ticket is edited. Every ticket keeps default behaviour unchanged, adds no dependency, and runs clippy and tests with and without `--all-features` (`AGENTS.md`).
@@ -654,8 +588,6 @@ Kritrim needs from TaTi, in priority order: a stable API or pinned revision; no 
 | T-X3 [M] | Fan-out measurement on a fixed 6-item extraction task | T10, T12, T-X1 | Wall time, tokens and score for single agent, sequential map + synthesizer, map at concurrency 2; concurrency default raised only if 2 beats sequential on wall time at equal score | Benchmark file | None to code |
 | T-X4 [M] | Planner reliability on both models, thinking on/off | T16, T-X1 | Proposed gate: one-sided lower bound ≥ 0.90 on "valid plan or typed terminal error, no hang or silent fallback", and 100% of failures typed; else ship planner as experimental | Benchmark | May fail on 2B model |
 | T-X5 [M] | Reviewer gate (R4) as in 5.6 | T13, T18, T-X1 | Committed plans and snapshots per model; comparison report; preset default changed only if the gate passes | `eval::benchmark` | Thresholds need owner sign-off |
-
-Kritrim-side work (steps 0-3b in 8.4) is owned in the Kritrim repo and is not a TaTi ticket.
 
 ---
 
@@ -734,7 +666,6 @@ Kritrim-side work (steps 0-3b in 8.4) is owned in the Kritrim repo and is not a 
 | `AsNotes` effect on task success; note format | No precedent; unmeasured | T-X2 |
 | Issue #13 content | One line read via summarising fetch | Owner |
 | Local checkout equals `main` | By size and mtime, not content diff; branches and stash unread | `git diff` |
-| Kritrim: `crates/brain`, `storage/runs.rs`, bench checkers, root `Cargo.toml` unread; `extra` carrying `num_ctx`; reqwest versions | Not read | Kritrim steps 1-2 |
 | Some TaTi docs are stale | Report follows code | T1 |
 
 ---
@@ -743,15 +674,13 @@ Kritrim-side work (steps 0-3b in 8.4) is owned in the Kritrim repo and is not a 
 
 The second round makes the design simpler, not larger. All three patterns are bounded combinators over one mechanism, derived resumable runs. Each borrows its safety from rules TaTi already enforces: at-least-once nodes, stable keys, `RecoveryRequired`, `clean()`, `Pause` v2. The real shift is in what "orchestration" should promise on a single consumer GPU. Not speed, because fan-out queues. Not self-improvement, because small models review leniently and break correct answers. Not faithful relaying, because paraphrase is where supervisor designs lose. What TaTi can honestly promise is context isolation, code-checked acceptance, and verbatim hand-back, each with a typed failure when it cannot deliver.
 
-That also reframes the owner's two observations. The failure to guard against is not passing "too much" history but passing *broken* or *foreign* history. And the last agent answering is the better default, not a quirk. For Kritrim, the practical consequence is restraint. Nothing here should move ahead of the adapter and byte-identical replay slices. The first orchestration piece worth adopting is the least glamorous one: a deterministic review loop around agents that already validate in code.
+That also reframes the owner's two observations. The failure to guard against is not passing "too much" history but passing *broken* or *foreign* history. And the last agent answering is the better default, not a quirk.
 
 ---
 
 ## 13. Sources
 
 **TaTi** (commit `28e6134…`), base `https://github.com/kritrim-intel/tati/blob/28e61342691d342916c0fdde21855963a04fc43c/`. Files: `src/workflow/{run,step,checkpoint,agent_step,schema,mod}.rs`; `src/agent/{mod,as_tool,delegate,subagent,history,builder,plugin}.rs`; `src/runtime/{executor,pause,hook,limits,context,event}.rs`; `src/session/{store,durable,journal,mod}.rs`; `src/tool/{mod,tree,middleware}.rs`; `src/model/{retry,router,openai,dialect}.rs`; `src/output.rs`; `src/eval.rs`, `src/eval/{pairwise,benchmark}.rs`; `docs/roadmap/*`; `docs/guide/5-multi-agent/03-workflow.md`; `docs/design.md`; `AGENTS.md`; tests named inline. Issue [#13](https://github.com/kritrim-intel/tati/issues/13).
-
-**Kritrim OS (local):** `crates/harness/{Cargo.toml,tests/import_direction.rs,src/agent,src/run,src/context}`; `apps/server/src/{brain_runner.rs,runs/{manager,gate}.rs,storage/store/brain_jobs.rs,exec.rs}`; specs 0005 and 0022; slice plans S15a/S15c; project doc `docs/design/brain-final-spec-and-build-plan.md`.
 
 **AgentByte** (`7b39454`; second-round files staged 2026-12-20): `orchestration/{handoff,plan,base,policies}.py`, `compaction/grouping.py`, `messages.py`, `agents/agent_as_tool.py`, `llm/ollama/chat.py`, `workflow/core/{runner,models}.py`, `workflow/steps/step.py`. **Strands Rust** (`7fbb3f8`): `multiagent/{mod,spec}.rs`, `vended_tools/subagent.rs`, `docs/{PARITY,DIVERGENCES}.md`.
 

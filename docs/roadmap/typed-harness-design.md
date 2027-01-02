@@ -19,7 +19,7 @@ This file is written for a coding agent (Claude, Codex) to implement from. Read 
 
 ## Goal
 
-TaTi is a framework for building harnesses. A harness (Kritrim OS, or the support harness used
+TaTi is a framework for building harnesses. A harness (a host application, or the support harness used
 as the reference example here) must be able to run a single agent, a handoff team or a workflow
 behind **one typed interface**, get a Rust value back, and tell invalid model output apart from
 a valid business decision. TaTi standardises mechanisms and saved formats; the harness owns
@@ -51,7 +51,7 @@ Consequences:
   which local servers may refuse together with tools.
 - The corrective retry text of `output_checked` is fixed
   (`src/runtime/executor.rs:1412-1417`: `"Your answer was rejected: {problem}. Reply again with only JSON in the required format."`).
-  Kritrim OS needs its own exact wording for byte-identical replay.
+  A host may need its own exact wording for byte-identical replay.
 
 ## Decision
 
@@ -257,11 +257,11 @@ once); earlier usage is marked incomplete (`run_resumable_measured`).
 ## Contracts TaTi standardises
 
 Each is a trait or versioned format with a default and a conformance test. Order of work is set
-by Kritrim OS adoption (byte-identical cassette replay first).
+by a host's adoption (byte-identical cassette replay first).
 
 | # | Contract | State today | Slice |
 | --- | --- | --- | --- |
-| 1 | Model seam: `ChatModel`, `ChatRequest` + `extra`, deterministic request mapping | Exists; byte mapping unproven | Kritrim adapter step |
+| 1 | Model seam: `ChatModel`, `ChatRequest` + `extra`, deterministic request mapping | Exists; byte mapping unproven | Host adapter step |
 | 2 | Record and replay of model calls as `ModelMiddleware` | Missing (`ModelMiddleware`, `logged` exist) | Separate ticket |
 | 3 | Typed result: `Runnable`, `TypedOutcome`, `FailureKind` | Missing | 1 |
 | 4 | Output validation with harness validator and harness-supplied correction text | Partial | 1 (`output_correction`), validator hook later (#35 review) |
@@ -355,15 +355,6 @@ match flow.run(&RunId::new("t-1042")?, &request, CancellationToken::new()).await
     other => handle(other),
 }
 ```
-
-## Kritrim OS adoption (consumer view)
-
-Kritrim adopts TaTi. Order: decision record and pinned revision with no default features; an
-adapter crate implementing `ChatModel` over its gated model with a request-equality test; the fact
-extractor as a one-step `TypedWorkflow<ExtractInput, Facts>` with Kritrim's validator and
-`output_correction` reproducing `ask_checked`'s bytes; later a SQLite `CheckpointStore` on Brain's
-job leases. Kritrim has no handoffs and needs no slice 2 or 3 in phase one.
-See `docs/roadmap/orchestration-design.md` section 8.
 
 ## Docs to update with each slice
 
