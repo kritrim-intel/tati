@@ -35,6 +35,12 @@ pub(super) trait Wire: fmt::Debug + Send + Sync {
         None
     }
 
+    /// The most prompt tokens a reply to `request` may report. More means the server read
+    /// past the window it was asked for, so the reply is refused as an overflow.
+    fn prompt_limit(&self, _request: &ChatRequest) -> Option<u64> {
+        None
+    }
+
     /// Path that counts a request's tokens, if this server can.
     fn count_path(&self) -> Option<&'static str>;
 

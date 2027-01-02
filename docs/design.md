@@ -572,9 +572,11 @@ let response = agent.run("task", &mut ctx).await?;
   summary is made after it, and the reply limit takes at most half the window. With a
   `ContextPolicy` the history is trimmed to the new window. Without one nothing is trimmed,
   since the agent was told to send the whole history, and the call is retried only if the
-  estimate says it fits. Limit: Ollama 0.40.16 keeps an MLX model's window while it stays
-  loaded, so there the smaller window counts only from the next load; TaTi does not unload a
-  model, which other runs may be using. A run that cannot recover ends with the first `OutOfMemory`.
+  estimate says it fits. Limit: Ollama 0.40.16 does not enforce
+  the window of an MLX model, not even on a fresh load, so there only a trimmed history makes
+  the retry smaller. TaTi unloads no model, which would not help and could disturb other runs.
+  For the same reason `OllamaClient` refuses, as `ContextOverflow`, a reply whose reported
+  prompt tokens are more than the window it asked for. A run that cannot recover ends with the first `OutOfMemory`.
   `AgentEvent::WindowShrunk` reports the change.
 - **Approval and interrupts.** Tools (`Approval::Always`, `ToolContext::interrupt`) and
   before-call hooks (`HookOutcome::Interrupt`) pause a run, as Strands interrupts do. The paused

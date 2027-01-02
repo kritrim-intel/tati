@@ -75,10 +75,18 @@ let client = OllamaClient::builder("qwen3.5:4b")
 Use it when the window matters:
 
 - **The window is set by the client.** The compatible address has no field for it. Changing
-  the size makes Ollama load the model again, so it belongs to the client, not the request.
+  the size makes Ollama load a llama.cpp (GGUF) model again, so it belongs to the client, not
+  the request.
 - **Nothing is cut in silence.** Every request carries `truncate: false` and `shift: false`, so
   a prompt that does not fit is `ModelError::ContextOverflow` and the agent loop can trim and
   retry.
+- **The MLX runner does not enforce the window.** Seen on Ollama 0.40.16 with Qwen3.5 2B: a
+  longer prompt is read and answered, even straight after loading, and a loaded model keeps the
+  window it shows in `ollama ps`. The client therefore also returns `ContextOverflow` when the
+  server reports more prompt tokens than the window asked for. That comes after the server
+  has answered, so an agent run does not try it again: it ends with `ContextWindowExceeded`
+  with a context policy, and with `Error` without one. Set a [`ContextPolicy`](../3-context/01-context-management.md) to stay inside the
+  window in the first place.
 - **`top_k` and `min_p` work.** The compatible address ignores them.
 - **`model_info`** reads `/api/show`: vision, thinking and tools, and as the window the size
   you set, or the model's own limit if that is smaller.
@@ -96,10 +104,8 @@ happens before any output, an agent using `OllamaClient` halves the window (neve
 tokens) and tries once more, and reports `AgentEvent::WindowShrunk { from, to, .. }`.
 
 - The smaller window lasts for that run. The next run asks for the client's window again.
-- Ollama must load the model again for the new size to count. Seen on Ollama 0.40.16 with an
-  MLX model (Qwen3.5 2B): a model already loaded keeps its window, whatever a later request
-  asks. The retry then helps only if the failure left the model unloaded. Other runners were
-  not checked.
+- On the MLX runner the smaller window limits nothing on the server. With a context policy
+  the retry still sends less history; without one it sends the same history again.
 - With a [`ContextPolicy`](../3-context/01-context-management.md) the history is trimmed to the
   new window, and the reply reserve takes at most half of it. No new summary is made.
 - Without a policy nothing is trimmed. The call is tried again only if the whole history, recalled memory and

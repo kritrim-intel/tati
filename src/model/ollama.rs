@@ -22,7 +22,8 @@ builder_settings!(OllamaBuilder);
 
 impl OllamaBuilder {
     /// The window, in tokens, Ollama loads the model with (`num_ctx`). Required. It belongs to
-    /// the client: a different size makes Ollama load the model again.
+    /// the client: a different size makes Ollama load a llama.cpp model again. Ollama's MLX runner does not
+    /// enforce it, so a reply whose prompt count is past it is `ContextOverflow`.
     pub fn context_size(mut self, tokens: u32) -> Self {
         self.context_size = Some(tokens);
         self

@@ -9,15 +9,17 @@ use std::time::Duration;
 use common::{StubReply, StubServer};
 use serde_json::{Value, json};
 use tati::{
+    agent::{Agent, Context},
     error::ModelError,
     message::{
         ContentBlock, DocumentFormat, DocumentSource, ImageFormat, ImageSource, Message, ToolCall,
     },
     model::{
         ChatModel, ChatRequest, ChatResponse, FinishReason, GenerationOptions, ModelInfo,
-        OllamaBuilder, OllamaClient, ResponseFormat, StreamAccumulator, Thinking, ToolChoice,
-        ToolSpec,
+        OllamaBuilder, OllamaClient, ResponseFormat, StreamAccumulator, StreamEvent, Thinking,
+        ToolChoice, ToolSpec,
     },
+    runtime::{ContextBudget, ContextPolicy},
 };
 
 fn builder(stub: &StubServer) -> OllamaBuilder {
@@ -40,6 +42,10 @@ fn lines(fixture: &str) -> StubReply {
         packets: fixture.as_bytes().chunks(17).map(<[u8]>::to_vec).collect(),
         gap: Duration::ZERO,
     }
+}
+
+fn lines_of(text: String) -> StubReply {
+    StubReply::sse_raw(vec![text.into_bytes()])
 }
 
 fn body(status: u16, text: &str) -> StubReply {
@@ -366,4 +372,72 @@ async fn a_binary_document_that_is_not_sent_is_not_counted() {
     let noted = count(note).await;
     assert_eq!(count(pdf("AAAA".into())).await, noted);
     assert_eq!(count(pdf("A".repeat(1 << 20))).await, noted);
+}
+
+/// A reply whose server reports a prompt of `prompt` tokens.
+fn counted(prompt: u64) -> String {
+    format!(
+        "{}\n",
+        json!({"model": "qwen3.5:4b", "done": true, "done_reason": "stop",
+               "message": {"role": "assistant", "content": "ready"},
+               "prompt_eval_count": prompt, "eval_count": 2})
+    )
+}
+
+/// The MLX runner reads a prompt past `num_ctx` instead of refusing it.
+#[tokio::test]
+async fn a_prompt_counted_past_the_window_is_an_overflow() {
+    let error = whole(200, &counted(4_097)).await.unwrap_err();
+    assert!(matches!(error, ModelError::ContextOverflow(_)), "{error}");
+    assert!(whole(200, &counted(4_096)).await.is_ok());
+
+    let stub = StubServer::start(vec![lines_of(counted(4_097))]).await;
+    let mut stream = client(&stub).chat_stream(hi()).await.unwrap();
+    let mut input = 0;
+    let mut failure = None;
+    while let Some(event) = poll_fn(|cx| stream.as_mut().poll_next(cx)).await {
+        match event {
+            Ok(StreamEvent::Usage(usage)) => input = usage.input_tokens,
+            Ok(_) => {}
+            Err(error) => failure = Some(error),
+        }
+    }
+    assert!(matches!(failure, Some(ModelError::ContextOverflow(_))));
+    // The server spent the tokens.
+    assert_eq!(input, 4_097);
+}
+
+#[tokio::test]
+async fn the_window_a_request_asks_for_is_the_one_that_bounds_it() {
+    let stub = StubServer::start(vec![body(200, &counted(3_000))]).await;
+    let mut request = hi();
+    request.context_window = Some(2_048);
+    let error = client(&stub).chat(request).await.unwrap_err();
+    assert!(matches!(error, ModelError::ContextOverflow(_)), "{error}");
+}
+
+/// Found only after the server answered, so the agent does not try again.
+#[tokio::test]
+async fn an_agent_ends_a_run_whose_reply_was_past_the_window() {
+    for (policy, finish) in [
+        (
+            Some(ContextPolicy::new(ContextBudget::new(4_096, 512))),
+            FinishReason::ContextWindowExceeded,
+        ),
+        (None, FinishReason::Error),
+    ] {
+        let stub = StubServer::start(vec![lines_of(counted(4_097))]).await;
+        let mut builder =
+            Agent::builder("helper", std::sync::Arc::new(client(&stub))).instructions("Be brief.");
+        if let Some(policy) = policy {
+            builder = builder.context_policy(policy);
+        }
+
+        let agent = builder.build().unwrap();
+        let response = agent.run("hi", Context::new()).await.unwrap();
+
+        assert_eq!(response.finish_reason, finish);
+        assert_eq!(response.usage.input_tokens, 4_097);
+        assert_eq!(stub.requests().len(), 1);
+    }
 }
