@@ -64,7 +64,7 @@ pub use stream::{
 };
 pub use types::{
     ChatRequest, ChatResponse, FinishReason, GenerationOptions, ModelInfo, ResponseFormat,
-    ServerTiming, Thinking, Timing, TokenCount, ToolChoice, ToolSpec,
+    ServerTiming, Thinking, Timing, TokenCount, ToolChoice, ToolSpec, WindowShrink,
 };
 
 use crate::error::ModelError;
@@ -114,6 +114,13 @@ pub trait ChatModel: Send + Sync {
     /// much; a wrapper forwards to the model it wraps.
     fn sends_reasoning(&self) -> bool {
         true
+    }
+
+    /// A smaller context window this request could run in, for a second try after
+    /// [`ModelError::OutOfMemory`]. The default says there is none. Only a client that sets
+    /// the window itself can offer one; a wrapper forwards to the model it wraps.
+    fn smaller_window(&self, _request: &ChatRequest) -> Option<WindowShrink> {
+        None
     }
 
     /// Send a request and stream the reply as granular events.

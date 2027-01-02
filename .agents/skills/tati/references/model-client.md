@@ -61,7 +61,7 @@ Every other preset refuses `context_size` and `keep_alive`. Live tests:
 
 ## Errors
 
-`ModelError`: `RateLimit { retry_after, .. }` (from `Retry-After`), `ContextOverflow`, `OutOfMemory` (not retried),
+`ModelError`: `RateLimit { retry_after, .. }` (from `Retry-After`), `ContextOverflow`, `OutOfMemory` (not retried by `Retry`; the agent loop tries once in half the window, `OllamaClient` only, floor 2048, without a `ContextPolicy` only if the whole history fits; `AgentEvent::WindowShrunk`; wrappers forward `ChatModel::smaller_window`),
 `Auth`, `InvalidRequest`, `Api { status, body, retry_after }`, `Transport` (connect, timeout, stalled
 stream), `Decode` (bad body, bad tool arguments, stream without a finish reason).
 `chat_stream` returns pre-stream failures from the call and later ones as an `Err` item

@@ -1,6 +1,7 @@
 //! What differs between wire formats: the path, the request body, the reply and the stream.
 //! Private, so it can change freely; the client above it shares everything else.
 
+use super::types::WindowShrink;
 use std::fmt;
 
 use serde_json::Value;
@@ -28,6 +29,11 @@ pub(super) trait Wire: fmt::Debug + Send + Sync {
 
     /// Remove from `request` what this format would not send.
     fn project(&self, model: &str, request: &mut ChatRequest);
+
+    /// A smaller window for a request now asking for `current`, if the client sets it.
+    fn smaller_window(&self, _current: Option<u32>) -> Option<WindowShrink> {
+        None
+    }
 
     /// Path that counts a request's tokens, if this server can.
     fn count_path(&self) -> Option<&'static str>;

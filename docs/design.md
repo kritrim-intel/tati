@@ -565,7 +565,17 @@ let response = agent.run("task", &mut ctx).await?;
   used the whole reply limit gets the same retry; if that cannot run or is cut again, the run
   stays `MaxTokens`.
 - **Out of memory.** `ModelError::OutOfMemory` is read from the server's error text and is never
-  retried or routed to the next candidate by default.
+  retried or routed to the next candidate by default. The agent loop alone recovers, once per
+  run and only before any output: `ChatModel::smaller_window` offers half the window (floor
+  2,048; only `OllamaClient` sets one), the request carries it in `ChatRequest::context_window`,
+  and it holds for the rest of the run, so one run never changes another on a shared client. No
+  summary is made after it, and the reply limit takes at most half the window. With a
+  `ContextPolicy` the history is trimmed to the new window. Without one nothing is trimmed,
+  since the agent was told to send the whole history, and the call is retried only if the
+  estimate says it fits. Limit: Ollama 0.40.16 keeps an MLX model's window while it stays
+  loaded, so there the smaller window counts only from the next load; TaTi does not unload a
+  model, which other runs may be using. A run that cannot recover ends with the first `OutOfMemory`.
+  `AgentEvent::WindowShrunk` reports the change.
 - **Approval and interrupts.** Tools (`Approval::Always`, `ToolContext::interrupt`) and
   before-call hooks (`HookOutcome::Interrupt`) pause a run, as Strands interrupts do. The paused
   batch is a versioned record in `Context::pause`, outside the history, holding finished sibling

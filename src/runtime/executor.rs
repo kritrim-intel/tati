@@ -31,6 +31,7 @@ use super::{
 use crate::error::ModelError;
 use crate::memory::{MemoryEntry, Recall, render};
 use crate::message::{Message, ToolCall, Usage, call_note, reply_text};
+use crate::model::WindowShrink;
 use crate::model::refuses_thinking_off;
 use crate::model::request_tokens;
 use crate::model::{
@@ -312,6 +313,7 @@ fn spawn_run(
             repairs: 0,
             output_repairs: 0,
             summary_failed: Vec::new(),
+            shrunk: None,
             tool_retries: 0,
             tools: config.tools.snapshot(),
             config,
@@ -533,6 +535,14 @@ enum Refit {
     Cancelled,
 }
 
+/// The outcome of a call that may have been a second try: a failure reports the first one.
+fn first_failure(call: Call, first: Option<ModelError>) -> Call {
+    match (call, first) {
+        (Call::Failed(_), Some(first)) => Call::Failed(first),
+        (call, _) => call,
+    }
+}
+
 enum Call {
     Cancelled,
     Failed(ModelError),
@@ -542,6 +552,13 @@ enum Call {
     Limit {
         sent: bool,
     },
+}
+
+/// The smaller window of a run that ran out of memory.
+struct Shrunk {
+    window: u32,
+    /// The agent's context policy, fitted to the window.
+    policy: Option<ContextPolicy>,
 }
 
 struct Run {
@@ -560,6 +577,8 @@ struct Run {
     output_repairs: usize,
     /// The coverage of a summary that failed in this run, so it is not tried again.
     summary_failed: Vec<usize>,
+    /// Set once this run has shrunk the window after running out of memory.
+    shrunk: Option<Shrunk>,
     /// The tools offered to the current model call and used for its batch.
     tools: Arc<ToolSet>,
     /// Tool calls hooks have had run again so far.
@@ -1558,6 +1577,10 @@ impl Run {
         finalizing: bool,
         extra: &str,
     ) -> Result<(), Stop> {
+        // After running out of memory no more is asked of the server than the retry needs.
+        if self.shrunk.is_some() {
+            return Ok(());
+        }
         let Some(policy) = self.config.context_policy.clone() else {
             return Ok(());
         };
@@ -1716,6 +1739,14 @@ impl Run {
         (instructions, tools)
     }
 
+    /// The context policy in force: the agent's, or its fit to a shrunk window.
+    fn policy(&self) -> Option<&ContextPolicy> {
+        match &self.shrunk {
+            Some(shrunk) => shrunk.policy.as_ref(),
+            None => self.config.context_policy.as_ref(),
+        }
+    }
+
     /// The request for one model call. With a context policy the history is projected
     /// (trimmed) to the budget at overflow-recovery `level`; the canonical history is not
     /// touched. `Err` means the protected payload alone exceeds the budget.
@@ -1734,7 +1765,7 @@ impl Run {
         let mut limit = usize::MAX;
         let mut recalled = false;
         let mut inserted = 0;
-        let history = match &self.config.context_policy {
+        let history = match self.policy() {
             None => {
                 let block = with_recall
                     .then(|| self.recall_block(&CharTokenEstimator::default(), usize::MAX))
@@ -1816,6 +1847,15 @@ impl Run {
         if self.without_thinking {
             request.options.thinking = Some(Thinking::Off);
         }
+        if let Some(shrunk) = &self.shrunk {
+            request.context_window = Some(shrunk.window);
+            // A reply limit, the client's default included, takes at most half the window.
+            let half = shrunk.window / 2;
+            let wire = self.config.model.wire_request(&request).ok();
+            if wire.and_then(|wire| wire.options.max_tokens) > Some(half) {
+                request.options.max_tokens = Some(half);
+            }
+        }
         Ok(Prepared {
             request,
             tokens,
@@ -1842,7 +1882,7 @@ impl Run {
         // pushed it over the budget (dropping or refitting changed what the adapter adds),
         // send the request without recall instead.
         if prepared.recalled
-            && let (Some(policy), Some(view)) = (&self.config.context_policy, &wire)
+            && let (Some(policy), Some(view)) = (self.policy(), &wire)
             && request_tokens(
                 policy.estimator(),
                 view,
@@ -1877,7 +1917,7 @@ impl Run {
         cap: Option<usize>,
         again: bool,
     ) -> Result<Refit, Stop> {
-        let Some(policy) = &self.config.context_policy else {
+        let Some(policy) = self.policy() else {
             return Ok(Refit::Fits);
         };
         let budget = policy.budget();
@@ -1944,7 +1984,7 @@ impl Run {
             return Ok((prepared, None));
         }
         let mut wire = self.config.model.wire_request(&prepared.request).ok();
-        if let (Some(policy), Some(view)) = (&self.config.context_policy, &wire) {
+        if let (Some(policy), Some(view)) = (self.policy(), &wire) {
             let estimator = policy.estimator();
             let overhead = request_tokens(estimator, view, self.config.model.sends_reasoning())
                 .saturating_sub(request_tokens(
@@ -1980,6 +2020,8 @@ impl Run {
         let mut level = 0;
         let mut cap = None;
         let mut overflow: Option<ModelError> = None;
+        // The out-of-memory failure being retried: what the run ends with if that fails too.
+        let mut out_of_memory: Option<ModelError> = None;
         let mut sent = usize::MAX;
         let mut attempt = 0;
         loop {
@@ -1992,7 +2034,7 @@ impl Run {
                 }) => {
                     // After a refused attempt, a protected payload that no longer fits
                     // means the request cannot shrink: report the server's overflow.
-                    return Ok(Call::Failed(overflow.unwrap_or(
+                    return Ok(Call::Failed(out_of_memory.or(overflow).unwrap_or(
                         ModelError::ContextBudgetExceeded {
                             required,
                             available,
@@ -2001,7 +2043,7 @@ impl Run {
                 }
             };
             if let Some(error) = overflow.take_if(|_| fitted.0.tokens >= sent) {
-                return Ok(Call::Failed(error));
+                return Ok(Call::Failed(out_of_memory.unwrap_or(error)));
             }
             // Hooks see a request before anything of it leaves, also for counting, so one
             // that a count made smaller is sized and shown to them again.
@@ -2009,7 +2051,7 @@ impl Run {
             let mut cancelled = false;
             let prepared = loop {
                 let (prepared, wire) = fitted;
-                if self.config.context_policy.is_some() {
+                if self.policy().is_some() {
                     self.emit(AgentEvent::RequestSized {
                         iteration: self.iterations,
                         estimated_tokens: prepared.tokens,
@@ -2046,6 +2088,11 @@ impl Run {
                 refits += 1;
             };
             self.recall_inserted(prepared.inserted);
+            // Asked before the request is moved into the call.
+            let shrink = match self.shrunk {
+                None => self.config.model.smaller_window(&prepared.request),
+                Some(_) => None,
+            };
             let mut forwarded = false;
             // Usage of a reply that failed: the server still spent it.
             let mut wasted = Usage::default();
@@ -2128,8 +2175,10 @@ impl Run {
             })
             .await?;
             if let Call::Failed(ModelError::ContextOverflow(message)) = &call {
-                let recovering = self.config.context_policy.as_ref().is_some_and(|policy| {
-                    !forwarded && (level as usize) < policy.max_overflow_retries()
+                let recovering = self.policy().is_some_and(|policy| {
+                    out_of_memory.is_none()
+                        && !forwarded
+                        && (level as usize) < policy.max_overflow_retries()
                 });
                 self.fire(attempt, None, || HookKind::ContextOverflow {
                     message: message.clone(),
@@ -2137,15 +2186,34 @@ impl Run {
                 })
                 .await?;
             }
+            if let Call::Failed(error @ ModelError::OutOfMemory(_)) = &call
+                && let Some(shrink) = shrink
+                && !forwarded
+                && !self.meter.exhausted()
+                && self.shrink_window(shrink, finalizing, extra)
+            {
+                out_of_memory = Some(error.clone());
+                self.emit(AgentEvent::WindowShrunk {
+                    iteration: self.iterations,
+                    from: shrink.from,
+                    to: shrink.to,
+                })
+                .await?;
+                continue;
+            }
             let (Call::Failed(error @ ModelError::ContextOverflow(_)), Some(policy)) =
-                (&call, &self.config.context_policy)
+                (&call, self.policy())
             else {
-                return Ok(call);
+                return Ok(first_failure(call, out_of_memory));
             };
             // Once any event reached the caller, a replacement answer would mix with the
             // partial one, so only a refusal before the first event is retried.
-            if forwarded || level as usize >= policy.max_overflow_retries() {
-                return Ok(call);
+            // Out of memory is tried once more only, so no overflow recovery behind it.
+            if out_of_memory.is_some()
+                || forwarded
+                || level as usize >= policy.max_overflow_retries()
+            {
+                return Ok(first_failure(call, out_of_memory));
             }
             // The estimate was too low. Retry only with a request that is smaller than the
             // one the server just refused.
@@ -2154,6 +2222,40 @@ impl Run {
             level += 1;
             cap = Some(prepared.tokens * 3 / 4);
         }
+    }
+
+    /// Move this run to the smaller window, if a request can be made to fit it. With a
+    /// context policy the history is trimmed to it; without one nothing is trimmed, so the
+    /// whole history and any reply limit must fit by estimate.
+    fn shrink_window(&mut self, shrink: WindowShrink, finalizing: bool, extra: &str) -> bool {
+        let policy = self.config.context_policy.as_ref();
+        self.shrunk = Some(Shrunk {
+            window: shrink.to,
+            policy: policy.map(|p| p.shrunk(shrink.to as usize)),
+        });
+        let fits = self
+            .prepare(finalizing, extra, 0, None, true)
+            .is_ok_and(|(prepared, _)| {
+                if self.config.context_policy.is_some() {
+                    return true;
+                }
+                self.config
+                    .model
+                    .wire_request(&prepared.request)
+                    .is_ok_and(|wire| {
+                        let reply = wire.options.max_tokens.unwrap_or(0) as usize;
+                        let history = request_tokens(
+                            &CharTokenEstimator::default(),
+                            &wire,
+                            self.config.model.sends_reasoning(),
+                        );
+                        history.saturating_add(reply) <= shrink.to as usize
+                    })
+            });
+        if !fits {
+            self.shrunk = None;
+        }
+        fits
     }
 
     /// Send one request, streamed and folded into a response. `forwarded` is set once a

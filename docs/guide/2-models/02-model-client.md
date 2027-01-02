@@ -89,6 +89,29 @@ not a URL; a forced tool choice is refused; there is no `dialect` or `stream_usa
 `tests/fixtures/ollama/`. Live tests use this client with `TATI_LIVE_OLLAMA_API=native`, the
 eval runner with `TATI_BACKEND=ollama-native`.
 
+## Out of memory
+
+A server that cannot fit the model in memory answers `ModelError::OutOfMemory`. If that
+happens before any output, an agent using `OllamaClient` halves the window (never below 2,048
+tokens) and tries once more, and reports `AgentEvent::WindowShrunk { from, to, .. }`.
+
+- The smaller window lasts for that run. The next run asks for the client's window again.
+- Ollama must load the model again for the new size to count. Seen on Ollama 0.40.16 with an
+  MLX model (Qwen3.5 2B): a model already loaded keeps its window, whatever a later request
+  asks. The retry then helps only if the failure left the model unloaded. Other runners were
+  not checked.
+- With a [`ContextPolicy`](../3-context/01-context-management.md) the history is trimmed to the
+  new window, and the reply reserve takes at most half of it. No new summary is made.
+- Without a policy nothing is trimmed. The call is tried again only if the whole history, recalled memory and
+  any reply limit fit the new window by estimate: short chats recover, long ones do not.
+- A reply limit larger than half the new window is lowered to it.
+- The run ends with the first `OutOfMemory` if the window cannot shrink, the request does not
+  fit, or the second try fails. Other clients cannot shrink, so they are never retried.
+
+A wrapper of your own forwards `ChatModel::smaller_window`; `Router` shrinks only if every
+candidate for the request can. A direct `chat` call is never retried: set
+`ChatRequest::context_window` yourself if you want a smaller window.
+
 ## What works where
 
 Measured with `cargo run --example client_scenarios` on Qwen3.5 4B, Ollama 0.40.26 and

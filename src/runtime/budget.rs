@@ -190,6 +190,16 @@ impl ContextPolicy {
         self
     }
 
+    /// This policy for a window shrunk to `window` tokens: the window never grows, and the
+    /// reply reserve takes at most half of it.
+    pub(crate) fn shrunk(&self, window: usize) -> Self {
+        let mut policy = self.clone();
+        let budget = &mut policy.budget;
+        budget.context_window = budget.context_window.min(window);
+        budget.generation_reserve = budget.generation_reserve.min(budget.context_window / 2);
+        policy
+    }
+
     /// The budget.
     pub fn budget(&self) -> &ContextBudget {
         &self.budget

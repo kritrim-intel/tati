@@ -10,6 +10,7 @@
 //! output) is declared so and is skipped, not tried. A call falls back only on an error the
 //! strategy accepts, and a stream only before its first event reached the caller.
 
+use super::types::WindowShrink;
 use super::types::{ModelInfo, TokenCount};
 use std::collections::HashSet;
 use std::fmt;
@@ -425,6 +426,20 @@ impl ChatModel for Router {
     /// Whether any candidate sends reasoning back: counting too much is safe.
     fn sends_reasoning(&self) -> bool {
         self.candidates.iter().any(|c| c.model.sends_reasoning())
+    }
+
+    /// Only if every candidate that may serve the request can shrink: the smallest of
+    /// their windows, so that it holds whichever candidate answers.
+    fn smaller_window(&self, request: &ChatRequest) -> Option<WindowShrink> {
+        let mut all: Option<WindowShrink> = None;
+        for candidate in self.plan(request) {
+            let next = candidate.model.smaller_window(request)?;
+            all = Some(all.map_or(next, |a| WindowShrink {
+                from: a.from.min(next.from),
+                to: a.to.min(next.to),
+            }));
+        }
+        all.filter(|shrink| shrink.to < shrink.from)
     }
 
     async fn chat(&self, request: ChatRequest) -> Result<ChatResponse, ModelError> {

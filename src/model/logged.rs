@@ -1,5 +1,6 @@
 //! [`Logged`]: a `tracing` span around the calls of any [`ChatModel`].
 
+use super::types::WindowShrink;
 use super::types::{ModelInfo, TokenCount};
 use std::fmt;
 use std::pin::Pin;
@@ -67,6 +68,10 @@ impl ChatModel for Logged {
 
     fn sends_reasoning(&self) -> bool {
         self.inner.sends_reasoning()
+    }
+
+    fn smaller_window(&self, request: &ChatRequest) -> Option<WindowShrink> {
+        self.inner.smaller_window(request)
     }
 
     async fn chat(&self, mut request: ChatRequest) -> Result<ChatResponse, ModelError> {

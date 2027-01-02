@@ -72,5 +72,7 @@ a trimmed request.
 
 - Set the window to the server's real context, and the reserve at least `max_tokens`.
 - Without a policy a `ContextOverflow` stays `FinishReason::Error`.
+- Out of memory is separate: one retry in a smaller window (see `model-client.md`). The
+  policy is then fitted to that window for the rest of the run, without new summaries.
 - Do not add tool schema size to the protocol overhead; schemas are counted already.
 - Sliding-window trimming and opt-in summarization are available.

@@ -1,6 +1,7 @@
 //! Ollama's own `/api/chat` format: request body, reply and the stream of JSON lines. Pure
 //! functions and a small state machine, no I/O.
 
+use super::types::WindowShrink;
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
@@ -53,11 +54,19 @@ pub(super) struct OllamaWire {
     pub(super) keep_alive: Option<Duration>,
 }
 
+/// The smallest window a client is shrunk to.
+const SMALLEST_WINDOW: u32 = 2_048;
+
 impl OllamaWire {
+    /// The client's window, or the smaller one the request asks for.
+    fn window(&self, asked: Option<u32>) -> u32 {
+        asked.map_or(self.context_size, |w| w.min(self.context_size))
+    }
+
     fn options(&self, request: &ChatRequest) -> Value {
         let o = &request.options;
         let mut out = Map::new();
-        out.insert("num_ctx".into(), json!(self.context_size));
+        out.insert("num_ctx".into(), json!(self.window(request.context_window)));
         let mut set = |key: &str, value: Option<Value>| {
             if let Some(value) = value {
                 out.insert(key.into(), value);
@@ -479,6 +488,12 @@ fn frame(line: &[u8]) -> Option<String> {
 }
 
 impl Wire for OllamaWire {
+    fn smaller_window(&self, current: Option<u32>) -> Option<WindowShrink> {
+        let from = self.window(current);
+        let to = (from / 2).max(SMALLEST_WINDOW);
+        (to < from).then_some(WindowShrink { from, to })
+    }
+
     fn path(&self) -> &'static str {
         "/api/chat"
     }

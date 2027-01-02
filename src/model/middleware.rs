@@ -1,6 +1,7 @@
 //! Model middleware: code around every model call an agent makes.
 
 use super::estimate::{CharTokenEstimator, request_tokens};
+use super::types::WindowShrink;
 use super::types::{ModelInfo, TokenCount};
 use std::collections::VecDeque;
 use std::future::{Future, poll_fn};
@@ -264,6 +265,10 @@ impl ChatModel for Wrapped {
 
     fn sends_reasoning(&self) -> bool {
         self.model.sends_reasoning()
+    }
+
+    fn smaller_window(&self, request: &ChatRequest) -> Option<WindowShrink> {
+        self.model.smaller_window(request)
     }
 
     async fn chat_stream(&self, request: ChatRequest) -> Result<ChatStream, ModelError> {

@@ -121,6 +121,16 @@ pub enum AgentEvent {
         /// Tool results shortened in the request.
         shortened_results: usize,
     },
+    /// A model call ran out of memory and is tried once more in a smaller context window,
+    /// which then holds for the rest of the run. Emitted after `ModelCall`.
+    WindowShrunk {
+        /// Iteration of the model call.
+        iteration: usize,
+        /// The window that did not fit, in tokens.
+        from: u32,
+        /// The window of the retry and of the later calls of this run.
+        to: u32,
+    },
     /// Old turns were summarised (see `ContextPolicy::with_summarizer`). Canonical history is
     /// untouched; requests now send the summary in place of those messages. Emitted before
     /// the model call it was made for.
